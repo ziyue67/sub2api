@@ -20,7 +20,8 @@ func regionalForkCompatRecord(strategy string) RegionalAuthRecord {
 	key := record.APIKey
 	key.GroupIDs = []int64{3, 99}
 	key.QuotaUsed = 12.34
-	key.Usage5h = 4
+	key.RateLimit5h, key.RateLimit1d, key.RateLimit7d = 8, 16, 32
+	key.Usage5h, key.Usage1d, key.Usage7d = 4, 6, 7
 	key.ModelMapping = map[string]string{"client-model": "upstream-model"}
 	fallback := int64(99)
 	key.Group.FallbackGroupID = &fallback
@@ -59,6 +60,9 @@ func regionalForkCompatFixture(t *testing.T) (*APIKeyService, func(uint64, []Reg
 		doc.APIKeyMultiGroupEnabled = enabled
 		payload, err = json.Marshal(doc)
 		require.NoError(t, err)
+		for _, field := range []string{`"usage_5h"`, `"usage_1d"`, `"usage_7d"`} {
+			require.NotContains(t, string(payload), field, "live rate-limit usage must not be frozen into signed auth")
+		}
 		now := time.Now()
 		require.NoError(t, replica.Publish(ctx, "test", revision, now, now.Add(time.Minute), payload))
 	}
@@ -84,7 +88,13 @@ func TestRegionalMultiGroupForkCompatValidRoutesUseSignedPolicyAndKeepIdentity(t
 					require.Equal(t, int64(3), *key.GroupID)
 					require.Equal(t, int64(3), key.Group.ID)
 					require.Equal(t, 12.34, key.QuotaUsed)
-					require.Equal(t, float64(4), key.Usage5h)
+					require.Equal(t, float64(8), key.RateLimit5h)
+					require.Equal(t, float64(16), key.RateLimit1d)
+					require.Equal(t, float64(32), key.RateLimit7d)
+					// Auth snapshots carry limits; live usage is read at check time.
+					require.Zero(t, key.Usage5h)
+					require.Zero(t, key.Usage1d)
+					require.Zero(t, key.Usage7d)
 					require.Zero(t, key.PrimaryOnlyGroupID())
 					require.Equal(t, record.APIKey.GroupRouting, key.GroupRouting)
 					require.Equal(t, record.APIKey.GroupRoutes, key.GroupRoutes)
