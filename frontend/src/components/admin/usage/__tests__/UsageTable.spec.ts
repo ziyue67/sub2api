@@ -415,21 +415,59 @@ describe('admin UsageTable tooltip', () => {
     wrapper.unmount()
   })
 
-  it('keeps cost details accessible in a dialog on a narrow mobile viewport', async () => {
+  it('clamps the desktop cost tooltip at the narrowest desktop viewport and uses a dialog on mobile', async () => {
     const originalWidth = window.innerWidth
-    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
-    const wrapper = mount(UsageTable, {
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      // 浮层宽 260，触发图标贴在桌面视口右侧
+      if (this.classList.contains('fixed')) return { left: 0, top: 0, right: 260, bottom: 200, width: 260, height: 200 } as DOMRect
+      return { left: 720, top: 100, right: 736, bottom: 116, width: 16, height: 16 } as DOMRect
+    })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 768 })
+    let wrapper = mount(UsageTable, {
       props: { data: [{ ...baseImageRow, billing_mode: 'token', image_count: 0, input_cost: 0.01, input_tokens: 100 }], loading: false, columns: [] },
       global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
     })
     try {
-      await wrapper.get('button[aria-label="Cost Breakdown"]').trigger('click')
+      const triggers = wrapper.findAll('.group.relative')
+      await triggers[triggers.length - 1].trigger('mouseenter')
       await nextTick()
-      expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
-      expect(wrapper.get('[role="dialog"]').text()).toContain('Cost Breakdown')
+      await nextTick()
+      const style = wrapper.get('.fixed').attributes('style') ?? ''
+      const left = Number(style.match(/left:\s*([\d.]+)px/)?.[1])
+      const top = Number(style.match(/top:\s*([\d.]+)px/)?.[1])
+      expect(left).toBe(720 - 8 - 260)
+      expect(left + 260).toBeLessThanOrEqual(768 - 8)
+      // 与图标垂直居中（108 - 100），再夹到视口上边距 8
+      expect(top).toBe(8)
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1024 })
+      window.dispatchEvent(new Event('resize'))
+      await nextTick()
+      await nextTick()
+      const resizedPanel = wrapper.get('.fixed').element as HTMLElement
+      expect(parseFloat(resizedPanel.style.left)).toBe(736 + 8)
+      expect(parseFloat(resizedPanel.style.left) + 260).toBeLessThanOrEqual(1024 - 8)
+      expect(parseFloat(resizedPanel.style.top)).toBe(8)
+
+      // At 375px the fork intentionally switches to BaseDialog rather than a fixed popover.
+      wrapper.unmount()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+      wrapper = mount(UsageTable, {
+        props: { data: [{ ...baseImageRow, billing_mode: 'token', image_count: 0, input_cost: 0.01, input_tokens: 100 }], loading: false, columns: [] },
+        global: { stubs: { DataTable: DataTableStub, EmptyState: true, Icon: true, Teleport: true } },
+      })
+      const mobileTrigger = wrapper.find('button[aria-label="Cost Breakdown"]')
+      await mobileTrigger.trigger('click')
+      await nextTick()
+      const mobileDialog = wrapper.get('[role="dialog"]')
+      expect(mobileDialog.text()).toContain('Cost Breakdown')
+      expect(mobileDialog.get('.modal-body').text()).toContain('$0.01000000')
       expect(wrapper.find('[role="tooltip"]').exists()).toBe(false)
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await nextTick()
+      expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
     } finally {
       wrapper.unmount()
+      rectSpy.mockRestore()
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth })
     }
   })
