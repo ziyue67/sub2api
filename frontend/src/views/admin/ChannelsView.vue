@@ -281,6 +281,7 @@
                   class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
                 />
                 <span class="input-label mb-0">{{ t('admin.channels.form.exposeResponseModel', 'Show Actual Model to Users') }}</span>
+                <NewFeatureBadge v-if="authStore.isAdmin" :notice-id="NEW_FEATURE_NOTICES.channelResponseModel" :user-id="authStore.user?.id" />
               </label>
               <p class="mt-1 ml-6 text-xs text-gray-400">
                 {{ t('admin.channels.form.exposeResponseModelHint') }}
@@ -724,6 +725,7 @@
 </template>
 
 <script setup lang="ts">
+
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useAuthStore } from '@/stores/auth'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
@@ -763,11 +765,9 @@ const { t } = useI18n()
 const appStore = useAppStore()
 
 // Web Search global enabled state (loaded once on mount)
-// Platforms that support the account-level Web Search emulation toggle
-// (must stay in sync with the backend account-level whitelist in
-// backend/internal/service/account.go webSearchEmulationPlatformEnabled).
-// Both the rendering and the submit path use this set, so a platform added to
-// the backend whitelist automatically becomes configurable here.
+// Channel dimensions supported by the Anthropic-compatible gateway paths.
+// Keep render/submit in sync; backend merge preserves dimensions unknown to this
+// editor. Account-level overrides retain their separate platform/type guards.
 const WEB_SEARCH_EMULATION_PLATFORMS: ReadonlySet<string> = new Set([
   'anthropic',
   'openai',

@@ -157,6 +157,7 @@ func startOpenAIHeaderWaitKeepaliveInterval(c *gin.Context, w *openAIHeaderWaitW
 			k.mu.Lock()
 			started := k.started
 			k.mu.Unlock()
+			// Request-scoped compact accounting survives Stop; do not count it twice.
 			if started && w.Status() == http.StatusOK && strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
 				w.committed = true
 			}

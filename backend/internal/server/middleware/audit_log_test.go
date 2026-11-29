@@ -375,6 +375,7 @@ func TestIPAuditRecoveryOperatorAuditsWithoutRequestBody(t *testing.T) {
 	require.Equal(t, "released", repository.logs[0].Extra["result"])
 }
 
+// MCP OAuth 是机器凭证：只读工具同样可以批量读取邮箱等数据，必须全部入审计并带上 grant。
 func TestAuditRecordsEveryMCPOAuthReadWithGrant(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repository := &auditCaptureRepository{}

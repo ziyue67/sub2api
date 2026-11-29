@@ -164,10 +164,10 @@ docs/*
 !docs/openai-outbound-identity.md
 !docs/openai-2fa-dual-oauth.md
 !docs/openai-siwc.md
-!docs/agent-resource-safety.md!docs/admin-api-keys.md
 !docs/agent-resource-safety.md
 !docs/moego-json-batching.md
-!docs/admin-api-keys.md!docs/mcp.md
+!docs/admin-api-keys.md
+!docs/mcp.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
 !docs/easypay-confirmation-recovery.md
@@ -270,3 +270,4 @@ frontend/src/**/*.js.map
 !/.github/scripts/free-ultrafast-browser.mjs
 
 !docs/smart-ops-retirement.md
+!docs/upstream-rejection-matcher.md

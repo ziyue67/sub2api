@@ -304,7 +304,12 @@ func applyAccountStatsCost(
 	if usageLog.ServiceTier != nil {
 		serviceTier = *usageLog.ServiceTier
 	}
-	if usageLog.ReasoningEffort != nil {
+	// Use the same pre-discount Standard quote as the customer calculation.
+	// Custom account pricing still takes precedence in resolveAccountStatsCost.
+	if details := usageLog.CustomerCostDetails; details != nil && (details.FreeFast || details.FreeUltrafast) {
+		serviceTier = ""
+	}
+	if usageLog != nil && usageLog.ReasoningEffort != nil {
 		reasoningEffort = *usageLog.ReasoningEffort
 	}
 	// 工具附加费单独计列，账号统计成本不含这部分，避免与用户侧口径重复。

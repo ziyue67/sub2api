@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 	"unicode/utf8"
 	"unsafe"
 
@@ -260,4 +261,43 @@ func flushToolNameCarry(c *gin.Context, wrote bool, r *toolNameStreamRestorer, h
 		}
 		handle(&event)
 	}
+}
+
+// restoreToolNameSSEBlocks preserves frame metadata while restoring split names.
+// The native stream still observes usage once and enforces its terminal/cancel gates.
+func restoreToolNameSSEBlocks(restorer *toolNameStreamRestorer, blocks []string) []string {
+	if restorer == nil {
+		return blocks
+	}
+	result := make([]string, 0, len(blocks))
+	for _, block := range blocks {
+		dataAt := strings.Index(block, "data:")
+		if dataAt < 0 {
+			result = append(result, block)
+			continue
+		}
+		start := dataAt + len("data:")
+		if start < len(block) && block[start] == ' ' {
+			start++
+		}
+		end := len(block) - len("\n\n")
+		if end < start {
+			end = len(block)
+		}
+		payload := streamEventBytes(block[start:end])
+		var restored [2][]byte
+		n := restorer.restoreInto(payload, &restored)
+		for i, event := range restored[:n] {
+			if i == n-1 && bytes.Equal(event, payload) {
+				result = append(result, block)
+				continue
+			}
+			prefix := block[:start]
+			if i == 0 && n == 2 {
+				prefix = "event: content_block_delta\ndata: "
+			}
+			result = append(result, prefix+string(event)+"\n\n")
+		}
+	}
+	return result
 }

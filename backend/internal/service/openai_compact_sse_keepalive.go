@@ -55,7 +55,8 @@ type openAICompactSSEKeepalive struct {
 	writer  gin.ResponseWriter
 	started bool
 	stopped bool
-	paused  bool
+	// Pause heartbeats while test streams mutate response headers.
+	paused bool
 	// accounting 是本请求所有心跳器已写出的注释字节累计（跨重试/嵌套实例
 	// 共享）。心跳不构成语义响应，handler 的"Forward 期间是否已写响应"判定
 	// （failover 放弃换号的依据）必须扣除这部分字节，见

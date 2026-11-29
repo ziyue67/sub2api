@@ -21,8 +21,9 @@ var ErrRegionalAuthUnavailable = errors.New("regional authorization unavailable"
 // API keys and password hashes never enter this document. Monetary fields in the
 // reused projection are informational, never a regional spending authorization.
 type RegionalAuthDocument struct {
-	Version int                 `json:"version"`
-	Entries []RegionalAuthEntry `json:"entries"`
+	APIKeyMultiGroupEnabled *bool               `json:"api_key_multi_group_enabled,omitempty"`
+	Version                 int                 `json:"version"`
+	Entries                 []RegionalAuthEntry `json:"entries"`
 }
 type RegionalAuthEntry struct {
 	Digest       string                    `json:"digest"`
@@ -63,6 +64,13 @@ func ExportRegionalAuth(ctx context.Context, source RegionalAuthSource, allowed 
 		return nil, err
 	}
 	doc := RegionalAuthDocument{Version: 1, Entries: make([]RegionalAuthEntry, 0, len(records))}
+	if policy, ok := source.(APIKeyGroupPolicy); ok {
+		enabled, err := policy.APIKeyMultiGroupEnabled(ctx)
+		if err != nil {
+			return nil, err
+		}
+		doc.APIKeyMultiGroupEnabled = &enabled
+	}
 	mapper := &APIKeyService{}
 	for _, record := range records {
 		key := record.APIKey
@@ -139,6 +147,14 @@ func RegionalAuthValidator(allowedIDs []int64) regional.PayloadValidator {
 	}
 }
 
+// regionalAuthGroupPolicy is fixed by the signed replica document. Applying the
+// shared group rules must never consult primary settings from regional auth.
+type regionalAuthGroupPolicy bool
+
+func (p regionalAuthGroupPolicy) APIKeyMultiGroupEnabled(context.Context) (bool, error) {
+	return bool(p), nil
+}
+
 type RegionalAuthReader struct {
 	replica   *regional.Replica
 	lookupKey []byte
@@ -174,7 +190,7 @@ func (r *RegionalAuthReader) GetByKey(ctx context.Context, key string) (*APIKey,
 		if entry.Digest != digest {
 			continue
 		}
-		mapper := &APIKeyService{}
+		mapper := &APIKeyService{groupPolicy: regionalAuthGroupPolicy(doc.APIKeyMultiGroupEnabled == nil || *doc.APIKeyMultiGroupEnabled)}
 		auth := mapper.snapshotToAPIKey(key, entry.Snapshot)
 		now := time.Now()
 		if !now.Before(snapshot.ExpiresAt) {
@@ -195,6 +211,16 @@ func (r *RegionalAuthReader) GetByKey(ctx context.Context, key string) (*APIKey,
 			} else if !auth.User.CanBindGroup(auth.Group.ID, auth.Group.IsExclusive) {
 				return nil, ErrAPIKeyNotFound
 			}
+		}
+		auth, err = mapper.applyGroupPolicy(ctx, auth)
+		if err != nil {
+			return nil, ErrAPIKeyNotFound
+		}
+		// Regional auth cannot reselect or hydrate another route from primary.
+		// The current billing group must still be an enabled configured route.
+		if (auth.GroupRouting != nil || len(auth.GroupRoutes) > 0) &&
+			(auth.GroupID == nil || auth.Group == nil || !apiKeyGroupBindingAllows(auth, *auth.GroupID)) {
+			return nil, ErrAPIKeyNotFound
 		}
 		mapper.compileAPIKeyIPRules(auth)
 		if err := ctx.Err(); err != nil {

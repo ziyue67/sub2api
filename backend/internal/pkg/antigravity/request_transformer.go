@@ -324,6 +324,8 @@ func NeutralizeSystemIdentity(text string) string {
 	return text
 }
 
+func neutralizeClaudeIdentity(text string) string { return NeutralizeSystemIdentity(text) }
+
 func stripClaudeAttribution(text string) string {
 	trimmed := strings.TrimLeft(text, " \t\r\n")
 	if !strings.HasPrefix(trimmed, "x-anthropic-billing-header:") {
@@ -598,10 +600,11 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 				for _, part := range media {
 					response.Parts = append(response.Parts, GeminiFunctionResponsePart{InlineData: part.InlineData})
 				}
-			} else {
-				toolMediaParts = append(toolMediaParts, media...)
 			}
 			toolResults = append(toolResults, GeminiPart{FunctionResponse: response})
+			if !multimodalToolResults {
+				toolMediaParts = append(toolMediaParts, media...)
+			}
 		}
 	}
 

@@ -127,10 +127,9 @@ func (h *UsageHandler) userUsageLogs(c *gin.Context, records []service.UsageLog)
 		exposed = h.channelService.ResponseModelExposedChannels(c.Request.Context(), ids)
 	}
 
-	acceptLanguage := c.GetHeader("Accept-Language")
 	out := make([]dto.UsageLog, 0, len(records))
 	for i := range records {
-		item := dto.UsageLogFromServiceForUser(&records[i], h.userMaySeeUpstreamResponseModel(c)).Localized(acceptLanguage)
+		item := h.userUsageLogDTO(c, &records[i], h.userMaySeeUpstreamResponseModel(c))
 		if records[i].ChannelID != nil && exposed[*records[i].ChannelID] {
 			item.ApplyResponseModel(&records[i])
 		}

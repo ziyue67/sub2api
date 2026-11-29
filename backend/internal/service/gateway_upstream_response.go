@@ -1373,7 +1373,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		if clientDisconnected {
 			return nil
 		}
-		for _, block := range outputBlocks {
+		for _, block := range restoreToolNameSSEBlocks(toolNameRestorer, outputBlocks) {
 			if hold {
 				if len(block) > 2*maxLineSize-terminalFrames.Len() {
 					return errAnthropicSSEFrameTooLarge
@@ -1381,21 +1381,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				_, _ = terminalFrames.WriteString(block)
 				continue
 			}
-			if toolNameRestorer == nil || data == "" {
-				writeBlock(block)
-				continue
-			}
-			payload := streamEventBytes(data)
-			var restored [2][]byte
-			n := toolNameRestorer.restoreInto(payload, &restored)
-			for i, event := range restored[:n] {
-				if i == n-1 && bytes.Equal(event, payload) {
-					writeBlock(block)
-					continue
-				}
-				eventName := gjson.GetBytes(event, "type").String()
-				writeBlock("event: " + eventName + "\ndata: " + string(event) + "\n\n")
-			}
+			writeBlock(block)
 		}
 		return nil
 	}
@@ -1611,12 +1597,6 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		}
 
 		patch := extractAnthropicPromptPatch(usageObj)
-		// message_start may already meter output tokens. Preserve them when
-		// the client disconnects before the cumulative message_delta arrives.
-		if v, ok := parseSSEUsageInt(usageObj["output_tokens"]); ok {
-			patch.outputTokens = v
-			patch.hasOutputTokens = true
-		}
 		patch.hasInputTokens = true
 		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok {
 			patch.inputTokens = v
@@ -1630,6 +1610,12 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 			patch.hasCacheReadInput = true
 		}
 		applyAnthropicCacheReadAliases(patch, usageObj)
+		// message_start may already meter output tokens, including explicit zero.
+		// A later message_delta reports the cumulative count and replaces this value.
+		if v, ok := parseSSEUsageInt(usageObj["output_tokens"]); ok && v >= 0 {
+			patch.outputTokens = v
+			patch.hasOutputTokens = true
+		}
 		if cc, ok := usageObj["cache_creation"].(map[string]any); ok {
 			if v, exists := parseSSEUsageInt(cc["ephemeral_5m_input_tokens"]); exists {
 				patch.cacheCreation5mTokens = v
