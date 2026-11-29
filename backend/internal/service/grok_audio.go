@@ -228,7 +228,7 @@ func (s *OpenAIGatewayService) openGrokVoiceWebSocket(ctx context.Context, accou
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(u.String()) {
 		applyGrokCLIHeaders(headers)
 	}
-	account.ApplyHeaderOverrides(headers)
+	account.ApplyHeaderOverridesWithContext(ctx, headers)
 	// 代理取 Fork 的车道感知 AccountProxyURL；握手响应头由 dialer 返回，
 	// 下面的 grokRealtimeHandshakeEvidence 需要 respHeaders。
 	proxyURL := AccountProxyURL(account)
@@ -424,7 +424,7 @@ func (s *OpenAIGatewayService) ProbeGrokRealtime(ctx context.Context, account *A
 	if account.IsGrokOAuth() && isGrokCLIProxyTarget(u.String()) {
 		applyGrokCLIHeaders(headers)
 	}
-	account.ApplyHeaderOverrides(headers)
+	account.ApplyHeaderOverridesWithContext(ctx, headers)
 	proxyURL := AccountProxyURL(account)
 	dialer := s.getOpenAIWSPassthroughDialer()
 	conn, _, _, err := dialer.Dial(ctx, u.String(), headers, proxyURL)

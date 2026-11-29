@@ -252,6 +252,8 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	// Mistral answers 400 for efforts outside the model allow-list. Every caller
 	// already normalizes; this keeps any future CC send path safe as well.
 	body = enforceMistralChatReasoningEffort(account, body)
+	// AI Studio rejects replayed tool calls without a Gemini thought signature.
+	body = ensureGeminiChatThoughtSignatures(account, body)
 	// Check after every conversion and account model mapping, including hidden
 	// reasoning replay and the provider-specific placeholders added above.
 	if err := s.checkAPIKeyLongContextBeforeSend(context.WithoutCancel(ctx), c, body, extractOpenAICodexTicketModel(body)); err != nil {

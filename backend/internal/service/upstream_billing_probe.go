@@ -1,7 +1,6 @@
 package service
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -853,7 +852,7 @@ func (s *UpstreamBillingProbeService) fetchUpstreamProbeBody(
 ) upstreamBillingProbeHTTPResult {
 	probeCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, requestURL, bytes.NewReader(nil))
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, requestURL, nil)
 	if err != nil {
 		return upstreamBillingProbeHTTPResult{failure: "request_build_failed"}
 	}

@@ -627,6 +627,7 @@ import { observerUsageContext } from './observerUsageContext'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { formatDateTime, formatReasoningEffort, reasoningEffortValuesEqual } from '@/utils/format'
+import { getTooltipPosition } from '@/utils/floatingPanel'
 import { formatCacheTokens, formatMultiplier } from '@/utils/formatters'
 import { formatTokenPricePerMillion } from '@/utils/usagePricing'
 import { getUsageServiceTierLabel } from '@/utils/usageServiceTier'
@@ -953,6 +954,7 @@ const showTooltip = (event: Event, row: AdminUsageLog) => {
   tooltipAnchor.value = (event.currentTarget as HTMLElement).getBoundingClientRect()
   tooltipData.value = row
   tooltipVisible.value = true
+  placeTooltip(rect, tooltipEl, tooltipPosition)
 }
 const showTokenTooltip = (event: Event, row: AdminUsageLog) => {
   cancelHide()
@@ -960,5 +962,6 @@ const showTokenTooltip = (event: Event, row: AdminUsageLog) => {
   tokenTooltipAnchor.value = (event.currentTarget as HTMLElement).getBoundingClientRect()
   tokenTooltipData.value = row
   tokenTooltipVisible.value = true
+  placeTooltip(rect, tokenTooltipEl, tokenTooltipPosition)
 }
 </script>
