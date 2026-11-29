@@ -1613,7 +1613,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		patch := extractAnthropicPromptPatch(usageObj)
 		// message_start may already meter output tokens. Preserve them when
 		// the client disconnects before the cumulative message_delta arrives.
-		if v, ok := parseSSEUsageInt(usageObj["output_tokens"]); ok {
+		if v, ok := parseSSEUsageInt(usageObj["output_tokens"]); ok && v >= 0 {
 			patch.outputTokens = v
 			patch.hasOutputTokens = true
 		}
