@@ -198,7 +198,7 @@
                 <span v-else class="text-sm text-gray-400 dark:text-dark-500">{{
                   t('keys.noGroup')
                 }}</span>
-                <span v-if="(row.group_ids?.length ?? 0) > 1" class="key-group-hint text-xs text-primary-600">{{ t('keys.multiGroupCount', { count: row.group_ids.length }) }}</span>
+                <span v-if="multiGroupEnabled && (row.group_ids?.length ?? 0) > 1" class="key-group-hint text-xs text-primary-600">{{ t('keys.multiGroupCount', { count: row.group_ids.length }) }}</span>
                 <span v-else class="key-group-hint text-xs text-gray-500 dark:text-gray-400">{{ t('keys.selectGroup') }}</span>
                 <svg
                   class="h-3.5 w-3.5 text-gray-400 opacity-60 transition-opacity group-hover/dropdown:opacity-100"
@@ -1583,6 +1583,7 @@ const selectedCodexQuickConfigPlatform = computed(() => {
 const copiedKeyId = ref<number | null>(null)
 const groupSelectorKeyId = ref<number | null>(null)
 const publicSettings = ref<PublicSettings | null>(null)
+const multiGroupEnabled = computed(() => publicSettings.value?.api_key_multi_group_enabled !== false)
 const publicSettingsLoading = ref(true)
 const dropdownRef = ref<HTMLElement | null>(null)
 const columnDropdownRef = ref<HTMLElement | null>(null)
@@ -2006,7 +2007,10 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
     const groupRoutes = key.group_routes?.length
       ? syncPrimaryGroupRoute(newGroupId, key.group_routes)
       : undefined
-    const updates: UpdateApiKeyRequest = { group_id: newGroupId, group_ids: newGroupId === null ? [] : [newGroupId] }
+    const updates: UpdateApiKeyRequest = {
+      group_id: newGroupId,
+      ...(multiGroupEnabled.value ? { group_ids: newGroupId === null ? [] : [newGroupId] } : {})
+    }
     if (groupRoutes) updates.group_routes = groupRoutes
     const updatedKey = await keysAPI.update(key.id, updates)
     const rowIndex = apiKeys.value.findIndex((item) => item.id === key.id)

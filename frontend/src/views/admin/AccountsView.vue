@@ -17,6 +17,7 @@
             @create="showCreate = true"
           >
             <template #after>
+              <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.accountUpstreamErrors" :user-id="authStore.user?.id" />
               <a href="/admin/upstream-channels" class="btn btn-secondary" data-testid="manage-upstream-channels">{{ t('upstreamEntities.manage') }}</a>
               <!-- Auto Refresh Dropdown -->
               <div class="relative" ref="autoRefreshDropdownRef" data-testid="account-auto-refresh">
@@ -676,29 +677,6 @@ const loadConcurrencyUpgradeState = async () => {
 const proxies = ref<AccountProxy[]>([])
 const proxiesLoading = ref(true)
 const proxiesLoadError = ref(false)
-let proxiesLoadSeq = 0
-let proxiesAppliedSeq = 0
-const loadProxyCatalog = async () => {
-  if (accountViewDisposed) return
-  const seq = ++proxiesLoadSeq
-  proxiesLoading.value = true
-  proxiesLoadError.value = false
-  try {
-    const result = await adminAPI.proxies.getAllWithCount()
-    if (!accountViewDisposed && seq > proxiesAppliedSeq) {
-      proxiesAppliedSeq = seq
-      proxies.value = result
-    }
-  } catch (error) {
-    if (!accountViewDisposed && seq === proxiesLoadSeq) proxiesLoadError.value = true
-    console.error('Failed to load proxies:', error)
-  } finally {
-    if (!accountViewDisposed && seq === proxiesLoadSeq) proxiesLoading.value = false
-  }
-}
-const retryProxyCatalog = () => {
-  if (!proxiesLoading.value) void loadProxyCatalog()
-}
 const groups = ref<AdminGroup[]>([])
 const groupsByID = computed(() => new Map(groups.value.map(group => [group.id, group])))
 const accountGroupsForRow = (account: Pick<AccountListItem, 'group_ids'>): AdminGroup[] => {
@@ -775,15 +753,48 @@ const showIQTest = ref(false)
 const showErrorPassthrough = ref(false)
 const showTLSFingerprintProfiles = ref(false)
 
-// Refresh counts when a proxy-picking dialog opens or accounts are created.
+// Proxy account counts change whenever accounts are created, deleted, imported
+// or rebound, so reload them each time a proxy-picking dialog opens. Only a
+// response newer than the last applied one is used, so a slow older response
+// never overwrites fresher counts, while a failed newer request does not
+// discard an older success; a failed refresh keeps the previous list.
+let proxiesLoadSeq = 0
+let proxiesAppliedSeq = 0
+const loadProxies = async (): Promise<void> => {
+  if (accountViewDisposed) return
+  proxiesLoading.value = true
+  proxiesLoadError.value = false
+  const seq = ++proxiesLoadSeq
+  try {
+    const list: AccountProxy[] = await adminAPI.proxies.getAllWithCount()
+    if (!accountViewDisposed && seq > proxiesAppliedSeq) {
+      proxiesAppliedSeq = seq
+      proxies.value = list
+    }
+  } catch (error: unknown) {
+    if (!accountViewDisposed && seq === proxiesLoadSeq) proxiesLoadError.value = true
+    console.error('Failed to load proxies:', error)
+  } finally {
+    if (!accountViewDisposed && seq === proxiesLoadSeq) proxiesLoading.value = false
+  }
+}
+// Coalesce explicit retry clicks from the two mounted dialogs; opening a
+// different dialog still fetches fresh counts and retains sequence protection.
+let proxyRetryPending: Promise<void> | null = null
+const retryProxyCatalog = (): Promise<void> => {
+  if (!proxyRetryPending) {
+    proxyRetryPending = loadProxies().finally(() => { proxyRetryPending = null })
+  }
+  return proxyRetryPending
+}
 watch([showCreate, showEdit, showBulkEdit], (open: boolean[], wasOpen: boolean[] | undefined) => {
-  if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxyCatalog()
+  if (open.some((isOpen: boolean, i: number) => isOpen && !wasOpen?.[i])) void loadProxies()
 })
 // Batch creation can partially succeed and keep the dialog open for the
 // remaining items, so refresh counts on every successful creation too.
 const handleAccountsCreated = (): void => {
   void reload()
-  void loadProxyCatalog()
+  void loadProxies()
 }
 
 const edAcc = ref<Account | null>(null)
@@ -3131,7 +3142,7 @@ onMounted(async () => {
   void loadPerformanceErrorThreshold()
   loadUpstreamBillingProbeGlobalState()
   const [, groupsResult] = await Promise.allSettled([
-    loadProxyCatalog(),
+    loadProxies(),
     adminAPI.groups.getAll()
   ])
   // Catalog requests can finish after scope disposal; never reattach listeners

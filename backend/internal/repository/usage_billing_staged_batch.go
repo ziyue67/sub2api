@@ -224,7 +224,7 @@ func readStagedBillingRows(ctx context.Context, tx *sql.Tx, owner string, keys [
 		if err := result.Scan(&row.key.RequestID, &row.key.APIKeyID, &version, &raw, &row.state, &stored, &fingerprint); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(raw, &row.recovered.Event); err != nil {
+		if err := unmarshalUsageBillingJournalEvent(raw, &row.recovered.Event); err != nil {
 			return nil, err
 		}
 		if version != row.recovered.Event.Version {

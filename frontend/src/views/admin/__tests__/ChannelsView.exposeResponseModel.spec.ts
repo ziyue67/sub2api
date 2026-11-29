@@ -1,3 +1,4 @@
+import { createPinia } from 'pinia'
 import { defineComponent } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,7 +23,6 @@ vi.mock('@/api/admin', () => ({
 }))
 
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showSuccess, showError }) }))
-vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ user: { id: 41 } }) }))
 
 vi.mock('vue-i18n', async () => ({
   ...await vi.importActual<typeof import('vue-i18n')>('vue-i18n'),
@@ -32,6 +32,7 @@ vi.mock('vue-i18n', async () => ({
 function mountView() {
   return mount(ChannelsView, {
     global: {
+      plugins: [createPinia()],
       stubs: {
         AppLayout: defineComponent({ template: '<main><slot /></main>' }),
         TablePageLayout: defineComponent({

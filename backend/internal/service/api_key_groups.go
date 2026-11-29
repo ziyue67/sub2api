@@ -82,14 +82,13 @@ func (s *APIKeyService) validateAPIKeyGroups(ctx context.Context, user *User, id
 // PinAPIKeyGroup preserves a request's chosen billing identity across queue/WS
 // revalidation. Never reselect underneath a request that already reserved funds.
 func (s *APIKeyService) PinAPIKeyGroup(ctx context.Context, key *APIKey, id int64) (*APIKey, error) {
-	bound := false
-	for _, candidate := range key.ConfiguredGroupIDs() {
-		if candidate == id {
-			bound = true
-			break
-		}
+	// Capture policy before replacing GroupID with the selected billing group.
+	// Reapplying the site switch afterward could treat an extra as the primary.
+	key, primaryOnly, err := s.apiKeyGroupPolicyView(ctx, key)
+	if err != nil {
+		return nil, err
 	}
-	if !bound {
+	if !apiKeyGroupBindingAllows(key, id) {
 		return nil, infraerrors.ServiceUnavailable("API_KEY_GROUP_CHANGED", "API key groups changed; please retry")
 	}
 	group, err := s.groupRepo.GetByIDLite(ctx, id)
@@ -99,7 +98,14 @@ func (s *APIKeyService) PinAPIKeyGroup(ctx context.Context, key *APIKey, id int6
 	if key.User == nil || !group.IsActive() || !s.canUserBindGroup(ctx, key.User, group) {
 		return nil, ErrGroupNotAllowed
 	}
-	return s.apiKeyWithGroup(ctx, key, group)
+	selected, err := s.apiKeyWithGroup(ctx, key, group)
+	if err != nil {
+		return nil, err
+	}
+	if primaryOnly {
+		return primaryGroupOnly(selected)
+	}
+	return selected, nil
 }
 
 func (s *APIKeyService) apiKeyWithGroup(ctx context.Context, key *APIKey, group *Group) (*APIKey, error) {
@@ -128,6 +134,11 @@ func (s *APIKeyService) apiKeyWithGroup(ctx context.Context, key *APIKey, group 
 // BillingGroups exposes only groups bound to this key and still permitted for
 // its owner. Inactive groups remain visible with their status in the declaration.
 func (s *APIKeyService) BillingGroups(ctx context.Context, key *APIKey) ([]*APIKey, error) {
+	var policyErr error
+	key, policyErr = s.applyGroupPolicy(ctx, key)
+	if policyErr != nil {
+		return nil, policyErr
+	}
 	var out []*APIKey
 	for _, id := range key.ConfiguredGroupIDs() {
 		group, err := s.groupRepo.GetByIDLite(ctx, id)
@@ -161,6 +172,11 @@ type apiKeyGroupCandidate struct {
 // group, probes capacity, loads prices, or recovers credit. Each candidate owns
 // its User snapshot so per-group restrictions cannot contaminate auth caches.
 func (s *APIKeyService) ModelListingGroups(ctx context.Context, key *APIKey, accepts func(*APIKey) bool) ([]*APIKey, error) {
+	var policyErr error
+	key, policyErr = s.applyGroupPolicy(ctx, key)
+	if policyErr != nil {
+		return nil, policyErr
+	}
 	if key == nil || key.User == nil || s.groupRepo == nil || s.userGroupRateRepo == nil || s.localAuth != nil {
 		return nil, infraerrors.ServiceUnavailable("MODEL_LISTING_UNAVAILABLE", "Model listing authorization is unavailable")
 	}
@@ -221,7 +237,15 @@ func (s *APIKeyService) SelectRequestGroup(ctx context.Context, key *APIKey, mod
 }
 
 func (s *APIKeyService) selectRequestGroup(ctx context.Context, key *APIKey, models []string, kind string, subscriptions *SubscriptionService, accepts func(*APIKey) bool, checkBilling bool) (*APIKey, error) {
-	if key == nil || !key.UsesRequestGroupSelection() {
+	if key == nil {
+		return nil, nil
+	}
+	var policyErr error
+	key, policyErr = s.applyGroupPolicy(ctx, key)
+	if policyErr != nil {
+		return nil, policyErr
+	}
+	if !key.UsesRequestGroupSelection() {
 		return key, nil
 	}
 	if s.groupRouter == nil || s.localAuth != nil {

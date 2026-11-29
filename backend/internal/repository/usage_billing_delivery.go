@@ -11,6 +11,23 @@ import (
 
 var _ service.DurableUsageBillingRepository = (*usageBillingRepository)(nil)
 
+// Keep journal-only metadata separate from UsageLog's public JSON representation.
+// Old events omit the sidecar and retain the historical default of false.
+type usageBillingJournalEvent struct {
+	service.UsageBillingEvent
+	SLAExcluded bool `json:"sla_excluded"`
+}
+
+func unmarshalUsageBillingJournalEvent(raw []byte, event *service.UsageBillingEvent) error {
+	var stored usageBillingJournalEvent
+	if err := json.Unmarshal(raw, &stored); err != nil {
+		return err
+	}
+	*event = stored.UsageBillingEvent
+	event.Usage.SLAExcluded = stored.SLAExcluded
+	return nil
+}
+
 func (r *usageBillingRepository) StageUsageBilling(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) error {
 	_, err := r.StageUsageBillingForReceipt(ctx, cmd, usage)
 	return err
@@ -32,7 +49,10 @@ func (r *usageBillingRepository) StageUsageBillingForReceipt(ctx context.Context
 	if e.Usage.CreatedAt.IsZero() {
 		e.Usage.CreatedAt = time.Now().UTC()
 	}
-	raw, err := json.Marshal(e)
+	raw, err := json.Marshal(usageBillingJournalEvent{
+		UsageBillingEvent: e,
+		SLAExcluded:       e.Usage.SLAExcluded,
+	})
 	if err != nil {
 		return false, err
 	}
@@ -191,7 +211,7 @@ func (r *usageBillingRepository) applyStagedUsageBillingOne(ctx context.Context,
 		return nil, err
 	}
 	recovered := &service.UsageBillingRecovery{}
-	if err = json.Unmarshal(raw, &recovered.Event); err != nil {
+	if err = unmarshalUsageBillingJournalEvent(raw, &recovered.Event); err != nil {
 		return nil, err
 	}
 	if version != recovered.Event.Version {

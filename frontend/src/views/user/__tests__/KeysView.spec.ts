@@ -1659,3 +1659,116 @@ describe('user KeysView column settings', () => {
     })
   })
 })
+
+describe('Issue1081 multi-group site policy', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+  beforeEach(() => {
+    auth.isAdmin = false
+    showError.mockReset(); showSuccess.mockReset(); isCurrentStep.mockReturnValue(false)
+    localStorage.clear()
+    getAvailableGroups.mockResolvedValue([
+      { id: 42, name: 'Primary', platform: 'openai' },
+      { id: 43, name: 'Extra', platform: 'openai' },
+    ])
+    getUserGroupRates.mockResolvedValue({})
+    getDashboardApiKeysUsage.mockResolvedValue({ stats: {} })
+    getConcurrency.mockResolvedValue({ items: [] })
+    createKey.mockReset().mockResolvedValue(createApiKey())
+    updateKey.mockReset().mockResolvedValue(createApiKey())
+  })
+
+  it.each([undefined, true, false])('edits and creates valid unified routing for setting=%s without legacy binding fields', async enabled => {
+    const originalPolicy = routingPolicy(42, 43)
+    const originalKey = { ...createApiKey(), group_id: 42, group_ids: [42, 43], group_routing: originalPolicy }
+    listKeys.mockReset().mockResolvedValue({ items: [originalKey], total: 1 })
+    getPublicSettings.mockReset().mockResolvedValue(enabled === undefined ? {} : { api_key_multi_group_enabled: enabled })
+
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    const editEditor = wrapper.getComponent(KeyGroupRoutingEditor)
+    expect(editEditor.props('modelValue')).toEqual(originalPolicy)
+    await chooseRouting(wrapper, 42, 43)
+    expect(wrapper.getComponent(KeyGroupRoutingEditor).props('modelValue')).toEqual(originalPolicy)
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+
+    const updatePayload = updateKey.mock.calls[0]?.[1]
+    expect(updatePayload.group_routing).toEqual(originalPolicy)
+    expect(updatePayload).not.toHaveProperty('group_id')
+    expect(updatePayload).not.toHaveProperty('group_ids')
+    expect(updatePayload).not.toHaveProperty('group_routes')
+    expect(originalKey.group_routing).toBe(originalPolicy)
+    expect(originalKey.group_ids).toEqual([42, 43])
+    expect(originalPolicy).toEqual(routingPolicy(42, 43))
+
+    createKey.mockClear()
+    await getButtonByText(wrapper, 'Create API Key').trigger('click')
+    await wrapper.get('[data-tour="key-form-name"]').setValue('fixture-created')
+    await chooseRouting(wrapper, 42, 43)
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+
+    const createArgs = createKey.mock.calls[0]
+    expect(createArgs[1]).toBeUndefined()
+    expect(createArgs[9]).toBeUndefined()
+    expect(createArgs[10]).toBeUndefined()
+    expect(createArgs[11]).toEqual(originalPolicy)
+    wrapper.unmount()
+  })
+
+  it('keeps legacy group_ids unchanged while allowing explicit valid unified migration after re-enable', async () => {
+    const legacyKey = { ...createApiKey(), group_id: 42, group_ids: [42, 43] }
+    listKeys.mockReset().mockResolvedValue({ items: [legacyKey], total: 1 })
+    getPublicSettings.mockReset().mockResolvedValueOnce({ api_key_multi_group_enabled: false })
+
+    const disabled = await mountView()
+    await getButtonByText(disabled, 'common.edit').trigger('click')
+    const disabledEditor = disabled.getComponent(KeyGroupRoutingEditor)
+    expect(disabledEditor.props('modelValue')).toBeNull()
+    expect(disabledEditor.props('legacy')).toMatchObject({
+      strategy: 'lowest_rate',
+      failover: false,
+      routes: [
+        expect.objectContaining({ group_id: 42, priority: 1, enabled: true }),
+        expect.objectContaining({ group_id: 43, priority: 2, enabled: true }),
+      ],
+    })
+    await disabled.get('#key-form').trigger('submit')
+    await flushPromises()
+    const legacyPayload = updateKey.mock.calls[0]?.[1]
+    expect(legacyPayload).not.toHaveProperty('group_id')
+    expect(legacyPayload).not.toHaveProperty('group_ids')
+    expect(legacyPayload).not.toHaveProperty('group_routes')
+    expect(legacyPayload).not.toHaveProperty('group_routing')
+    expect(legacyKey.group_ids).toEqual([42, 43])
+    disabled.unmount()
+
+    updateKey.mockClear()
+    getPublicSettings.mockResolvedValueOnce({ api_key_multi_group_enabled: true })
+    const enabled = await mountView()
+    await getButtonByText(enabled, 'common.edit').trigger('click')
+    const enabledEditor = enabled.getComponent(KeyGroupRoutingEditor)
+    expect(enabledEditor.props('modelValue')).toBeNull()
+    expect(enabledEditor.props('legacy')).toMatchObject({
+      strategy: 'lowest_rate',
+      failover: false,
+      routes: [
+        expect.objectContaining({ group_id: 42, priority: 1, enabled: true }),
+        expect.objectContaining({ group_id: 43, priority: 2, enabled: true }),
+      ],
+    })
+    await chooseRouting(enabled, 42, 43)
+    expect(enabled.getComponent(KeyGroupRoutingEditor).props('modelValue')).toEqual(routingPolicy(42, 43))
+    await enabled.get('#key-form').trigger('submit')
+    await flushPromises()
+
+    const migratedPayload = updateKey.mock.calls[0]?.[1]
+    expect(migratedPayload.group_routing).toEqual(routingPolicy(42, 43))
+    expect(migratedPayload).not.toHaveProperty('group_id')
+    expect(migratedPayload).not.toHaveProperty('group_ids')
+    expect(migratedPayload).not.toHaveProperty('group_routes')
+    expect(legacyKey.group_ids).toEqual([42, 43])
+    expect(legacyKey.group_routing).toBeUndefined()
+    enabled.unmount()
+  })
+})

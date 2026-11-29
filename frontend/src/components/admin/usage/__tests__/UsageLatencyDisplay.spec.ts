@@ -57,7 +57,7 @@ describe('server latency display without pre-forward wait disclosure', () => {
       })
     }
 
-    it(`keeps empty/unknown and historical values in ${locale}`, () => {
+    it(`keeps empty/unknown and historical values in ${locale}`, async () => {
       const wrapper = mount(UsageTable, {
         props: { columns: [{ key: 'latency', label: 'Latency' }], data: [{
           ...serverLatency, queue_timing: { ...serverLatency.queue_timing!, status: 'unknown' },
@@ -69,8 +69,12 @@ describe('server latency display without pre-forward wait disclosure', () => {
       expect(latency.querySelector('.row-start-1.col-start-3')?.textContent).toBe('-')
       expect(latency.querySelector('.row-start-2.col-start-3')?.textContent?.trim()).toBe('-')
       expect(latency.textContent).not.toContain('97ms')
-      expect(latency.querySelector('.row-start-1.col-start-2')?.textContent).toBe(locales[locale].requestTiming.legacyFirst)
+      expect(latency.querySelector('.row-start-1.col-start-2')?.textContent).toBe(locale === 'zh' ? '服务端首字' : 'Server TTFT')
       expect(latency.querySelector('.row-start-2.col-start-2')?.textContent).toBe(locale === 'zh' ? '服务端总耗时' : 'Server total')
+      await wrapper.setProps({ data: [{ ...serverLatency, queue_timing: null }] })
+      expect(latency.querySelector('.row-start-1.col-start-3')?.textContent?.trim()).toBe('1.92s')
+      expect(latency.querySelector('.row-start-2.col-start-3')?.textContent?.trim()).toBe('18.85s')
+
       const empty = mount(UsageTable, { props: { data: [], columns: [{ key: 'latency', label: 'Latency' }] }, global: global(locale) })
       wrappers.push(empty)
       expect(empty.text()).toContain(locales[locale].empty.noData)

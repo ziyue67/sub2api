@@ -34,6 +34,9 @@ func (s *GatewayService) ForwardAsResponses(
 	body []byte,
 	parsed *ParsedRequest,
 ) (result *ForwardResult, err error) {
+	if !accountAllowedByAPIKeyGroup(ctx, account) {
+		return nil, ErrAPIKeyPrimaryGroupRequired
+	}
 	cacheBilling1h := account.IsCacheCreationBilling1hEnabled()
 	ctx = withCacheCreationBillingSnapshot(ctx, cacheBilling1h)
 	defer func() {
@@ -43,7 +46,6 @@ func (s *GatewayService) ForwardAsResponses(
 	}()
 
 	ctx = WithSelectedAccountProxyLane(ctx, account)
-
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
 		return nil, err
 	}
@@ -827,7 +829,6 @@ func (s *GatewayService) handleResponsesStreamingResponse(
 			break
 		}
 	}
-
 	flushToolNameCarry(c, c.Writer.Size() != writerSizeBeforeStream, toolNameRestorer, processEvent)
 	return finalizeStream()
 }

@@ -4,6 +4,24 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/user/__tests__/ImageHistoryView.spec.ts \
 	src/components/admin/__tests__/ImageArchiveAsset.spec.ts \
 	src/views/admin/__tests__/ImageArchiveView.spec.ts \
+	src/components/account/__tests__/AccountTodayStatsCell.spec.ts \
+	src/components/account/__tests__/UsageProgressBar.spec.ts \
+	src/components/admin/account/__tests__/AccountStatsModal.spec.ts \
+	src/components/auth/__tests__/PendingOAuthCreateAccountForm.spec.ts \
+	src/components/common/__tests__/HelpTooltip.spec.ts \
+	src/components/common/__tests__/ProxySelector.accountCount.spec.ts \
+	src/router/__tests__/mcp-route.spec.ts \
+	src/utils/__tests__/accountUsageRefresh.spec.ts \
+	src/utils/__tests__/featureFlags.spec.ts \
+	src/views/admin/__tests__/AccountsView.priorityColumn.spec.ts \
+	src/views/admin/__tests__/AccountsView.schedulerScore.spec.ts \
+	src/views/admin/__tests__/AccountsView.selectAllResults.spec.ts \
+	src/views/admin/__tests__/AccountsView.sparkShadow.spec.ts \
+	src/views/admin/__tests__/AccountsView.usageWindowsHint.spec.ts \
+	src/views/admin/__tests__/ChannelsView.exposeResponseModel.spec.ts \
+	src/views/auth/__tests__/MCPLoginRedirect.spec.ts \
+	src/views/auth/__tests__/MCPOAuthAuthorizeView.spec.ts \
+	src/views/user/__tests__/MCPView.spec.ts \
 	src/components/settings/ModelPlazaCurrencySettings.spec.ts \
 	src/utils/__tests__/plazaCurrency.spec.ts \
 	src/components/modelPlaza/__tests__/ModelPlazaContent.currency.spec.ts \
