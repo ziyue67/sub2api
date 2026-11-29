@@ -26,6 +26,8 @@ export default {
   "no": "否",
   "serverFirst": "服务端首字",
   "serverTotal": "服务端总耗时",
+  "legacyFirst": "服务端首字",
+  "legacyTotal": "服务端总耗时",
   "requestTotal": "应用内完整请求耗时",
   "inbound": "客户端 → Sub2API",
   "internal": "Sub2API 内部",

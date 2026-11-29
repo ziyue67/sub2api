@@ -4,6 +4,8 @@ import { createI18n } from 'vue-i18n'
 import UsageTable from '../UsageTable.vue'
 import enDashboard from '@/i18n/locales/en/dashboard'
 import zhDashboard from '@/i18n/locales/zh/dashboard'
+import enTiming from '@/i18n/locales/en/requestTiming'
+import zhTiming from '@/i18n/locales/zh/requestTiming'
 import adminPage from '@/views/admin/UsageView.vue?raw'
 import userPage from '@/views/user/UsageView.vue?raw'
 import { serverLatency } from './fixtures/serverLatency'
@@ -14,8 +16,8 @@ const wrappers: ReturnType<typeof mount>[] = []
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); document.body.innerHTML = '' })
 
 const locales = {
-  en: { usage: enDashboard.usage, empty: { noData: 'No data' }, common: { noData: 'No data' } },
-  zh: { usage: zhDashboard.usage, empty: { noData: '暂无数据' }, common: { noData: '暂无数据' } },
+  en: { usage: enDashboard.usage, requestTiming: enTiming, empty: { noData: 'No data' }, common: { noData: 'No data' } },
+  zh: { usage: zhDashboard.usage, requestTiming: zhTiming, empty: { noData: '暂无数据' }, common: { noData: '暂无数据' } },
 }
 function global(locale: 'en' | 'zh') {
   return { plugins: [createI18n({ legacy: false, locale, messages: locales })] }

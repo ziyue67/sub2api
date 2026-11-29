@@ -324,8 +324,6 @@ func NeutralizeSystemIdentity(text string) string {
 	return text
 }
 
-func neutralizeClaudeIdentity(text string) string { return NeutralizeSystemIdentity(text) }
-
 func stripClaudeAttribution(text string) string {
 	trimmed := strings.TrimLeft(text, " \t\r\n")
 	if !strings.HasPrefix(trimmed, "x-anthropic-billing-header:") {

@@ -26,6 +26,8 @@ export default {
   "no": "No",
   "serverFirst": "Server TTFT",
   "serverTotal": "Server total",
+  "legacyFirst": "Server TTFT",
+  "legacyTotal": "Server total",
   "requestTotal": "Application total duration",
   "inbound": "Client → Sub2API",
   "internal": "Inside Sub2API",
