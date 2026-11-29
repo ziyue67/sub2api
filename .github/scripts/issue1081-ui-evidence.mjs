@@ -17,8 +17,24 @@ const hash=data=>createHash('sha256').update(data).digest('hex')
 execFileSync('git',['archive','--format=tar',`--output=${join(beforeTree,'source.tar')}`,baseline])
 execFileSync('tar',['-xf',join(beforeTree,'source.tar'),'-C',beforeTree])
 const beforeRoot=join(beforeTree,'frontend')
-for(const path of ['package.json','pnpm-lock.yaml'])assert(readFileSync(join(beforeRoot,path)).equals(readFileSync(join(root,path))))
-symlinkSync(join(root,'node_modules'),join(beforeRoot,'node_modules'),'dir')
+const dependencyInputs=['package.json','pnpm-lock.yaml'].map(path=>{
+ const before=readFileSync(join(beforeRoot,path)),after=readFileSync(join(root,path))
+ assert(before.equals(execFileSync('git',['show',baseline+':frontend/'+path])), 'Baseline dependency input differs from pinned git bytes: '+path)
+ assert(after.equals(execFileSync('git',['show',candidate+':frontend/'+path])), 'Candidate dependency input differs from pinned git bytes: '+path)
+ return{path,before,after,equal:before.equals(after)}
+})
+const sharedDependencies=dependencyInputs.every(input=>input.equal)
+const dependencies={identical_manifests:sharedDependencies,differing_files:dependencyInputs.filter(input=>!input.equal).map(input=>input.path),files:Object.fromEntries(dependencyInputs.map(input=>[input.path,{baseline_sha256:hash(input.before),candidate_sha256:hash(input.after),equal:input.equal}])),method:sharedDependencies?'shared-node_modules-with-exact-manifests':'isolated-baseline-frozen-lockfile',baseline_install:sharedDependencies?null:{command:'corepack pnpm@9.15.9 install --frozen-lockfile',COREPACK_ENABLE_AUTO_PIN:'0'},boundary:'Package registry access is dependency preparation only; rendered browser requests remain restricted to the local preview origin.'}
+const assertDependencyInputs=()=>{
+ for(const input of dependencyInputs){
+  assert(readFileSync(join(beforeRoot,input.path)).equals(input.before), 'Baseline dependency input changed: '+input.path)
+  assert(readFileSync(join(root,input.path)).equals(input.after), 'Candidate dependency input changed: '+input.path)
+ }
+}
+try{
+ if(sharedDependencies)symlinkSync(join(root,'node_modules'),join(beforeRoot,'node_modules'),'dir')
+ else execFileSync('corepack',['pnpm@9.15.9','install','--frozen-lockfile'],{cwd:beforeRoot,env:{...process.env,COREPACK_ENABLE_AUTO_PIN:'0'},stdio:'inherit'})
+}finally{assertDependencyInputs()}
 const testSource=readFileSync(join(root,'src/views/admin/__tests__/SettingsView.spec.ts'),'utf8')
 const start=testSource.indexOf('const baseSettingsResponse = {'),end=testSource.indexOf('\n};',start)+3
 assert(start>=0&&end>start)
@@ -67,14 +83,14 @@ useAuthStore(pinia).user={id:41,username:'fixture-admin',role:'admin',status:'ac
 await initI18n();await useAppStore(pinia).fetchPublicSettings();app.use(router).use(i18n);await router.isReady();app.mount('#app');
 `
 const {chromium}=await import(pathToFileURL(join(process.env.PLAYWRIGHT_ROOT,'index.mjs')).href)
-const browser=await chromium.launch({headless:true}),manifest={baseline,candidate,capture_order:[],captures:[],interactions:[],sources:{},errors:[],boundary:'Actual SettingsView/KeysView and repository CSS/components. Synthetic Axios adapter and localStorage persistence; no real database, production, upstream or external network. Before base is captured completely before candidate.'}
+const browser=await chromium.launch({headless:true}),manifest={baseline,candidate,dependencies,capture_order:[],captures:[],interactions:[],sources:{},errors:[],boundary:'Actual SettingsView/KeysView and repository CSS/components. Synthetic Axios adapter and localStorage persistence; no real database, production or upstream. Browser has no external network. Package registry preparation and per-revision dependency hashes/method are recorded separately. Before base is captured completely before candidate.'}
 const paths=['src/views/admin/SettingsView.vue','src/views/user/KeysView.vue','src/style.css','tailwind.config.js','src/constants/newFeatureNotices.ts']
 try{
 for(const mode of ['before','after']){
  const sourceRoot=mode==='before'?beforeRoot:root,revision=mode==='before'?baseline:candidate
  manifest.capture_order.push({mode,revision,started_at:new Date().toISOString()})
  const require=createRequire(join(sourceRoot,'package.json'))
- const {build,preview}=await import(pathToFileURL(join(root,'node_modules/vite/dist/node/index.js')).href)
+ const {build,preview}=await import(pathToFileURL(join(sourceRoot,'node_modules/vite/dist/node/index.js')).href)
  const vue=(await import(pathToFileURL(require.resolve('@vitejs/plugin-vue')).href)).default
  const tailwind=require('tailwindcss'),autoprefixer=require('autoprefixer'),config=(await import(pathToFileURL(join(sourceRoot,'tailwind.config.js')).href)).default
  const suffix='.ci-issue1081',html=join(sourceRoot,suffix+'.html'),js=join(sourceRoot,suffix+'.js'),outDir=join(output,mode+'-build')
@@ -115,14 +131,18 @@ for(const mode of ['before','after']){
   assert.equal(await page.locator('[data-testid="key-additional-groups"]').count(),mode==='before'?1:0)
   await capture('key-create',page.locator('#key-form'))
   if(mode==='after'){
+   const routing=page.locator('[data-testid="key-group-routing"]')
+   await routing.waitFor();assert.equal(await routing.locator('[data-testid="routing-strategy"]').inputValue(),'lowest_rate')
    await page.locator('[data-tour="key-form-name"]').fill('Fixture created')
-   await page.locator('[data-tour="key-form-group"]').click()
+   await routing.locator('[data-testid="routing-add"]').click()
+   await routing.locator('[data-testid="routing-row"] .select-trigger').click()
    await page.getByRole('option').filter({hasText:'Primary fixture'}).click()
    await page.locator('[data-tour="key-form-submit"]').click()
    await page.waitForFunction(()=>window.__issue1081.writes.some(w=>w.path==='/keys'))
    const body=await page.evaluate(()=>window.__issue1081.writes.find(w=>w.path==='/keys').body)
-   assert.equal(body.group_id,1);assert(!Object.hasOwn(body,'group_ids'))
-   manifest.interactions.push({mode,device,disabled_create_omits_group_ids:true})
+   assert.deepEqual(body.group_routing,{strategy:'lowest_rate',failover:false,routes:[{group_id:1,priority:1,weight:1,enabled:true,cooldown_seconds:0}]})
+   for(const field of ['group_id','group_ids','group_routes'])assert(!Object.hasOwn(body,field), 'Unified create must omit independent '+field)
+   manifest.interactions.push({mode,device,disabled_create_omits_group_ids:true,created_group_routing:body.group_routing,create_omits_parallel_routing_fields:true})
   }
   await page.reload();await page.locator('.key-group-control').waitFor()
   // Existing Key editing uses the actual action button, identified by its text.
@@ -130,20 +150,57 @@ for(const mode of ['before','after']){
   assert.equal(await page.locator('[data-testid="key-additional-groups"]').count(),mode==='before'?1:0)
   await capture('key-edit',page.locator('#key-form'))
   if(mode==='after'){
+   const routing=page.locator('[data-testid="key-group-routing"]'),legacyBinding={group_id:1,group_ids:[1,2]}
+   const readBinding=()=>page.evaluate(()=>({group_id:window.__issue1081.key.group_id,group_ids:window.__issue1081.key.group_ids}))
+   const assertLegacyPreview=async()=>{
+    await routing.waitFor();assert.equal(await routing.locator('[data-testid="routing-strategy"]').inputValue(),'legacy')
+    const rows=routing.locator('[data-testid="routing-row"]');assert.equal(await rows.count(),2)
+    for(const [index,label] of ['Primary fixture','Additional fixture'].entries()){
+     const row=rows.nth(index),select=row.locator('.select-trigger'),enabled=row.locator('input[type="checkbox"]')
+     await select.filter({hasText:label}).waitFor();assert(await select.isDisabled());assert(await enabled.isDisabled());assert(await enabled.isChecked())
+    }
+    assert.deepEqual(await readBinding(),legacyBinding)
+   }
+   await assertLegacyPreview()
    await page.locator('[data-tour="key-form-submit"]').click()
    await page.waitForFunction(()=>window.__issue1081.writes.some(w=>w.path==='/keys/11'))
-   const payload=await page.evaluate(()=>window.__issue1081.writes.find(w=>w.path==='/keys/11').body);assert(!Object.hasOwn(payload,'group_ids'))
-   manifest.interactions.push({mode,device,disabled_edit_omits_group_ids:true,group_id:payload.group_id})
+   const payload=await page.evaluate(()=>window.__issue1081.writes.find(w=>w.path==='/keys/11').body)
+   for(const field of ['group_id','group_ids','group_routes','group_routing'])assert(!Object.hasOwn(payload,field), 'Unchanged legacy edit must omit '+field)
+   assert.deepEqual(await readBinding(),legacyBinding)
+   await page.locator('#key-form').waitFor({state:'hidden'})
+   await page.getByRole('button',{name:'编辑',exact:true}).first().click();await assertLegacyPreview()
+   manifest.interactions.push({mode,device,disabled_edit_omits_group_ids:true,legacy_save_omits_all_routing_fields:true,unchanged_save_and_reopen_preserves_binding:legacyBinding})
    await go('settings');await page.locator('#api-key-multi-group-enabled').click();await page.locator('.settings-save-dock button[type="submit"]').click();await page.waitForFunction(()=>window.__issue1081.writes.some(w=>w.path==='/admin/settings'))
-   await go('keys');await page.getByRole('button',{name:'编辑',exact:true}).first().click();await page.locator('[data-testid="key-additional-groups"]').waitFor()
-   assert(await page.locator('[data-testid="key-additional-groups"] input[value="2"]').isChecked());await capture('key-restored',page.locator('#key-form'))
-   manifest.interactions.push({mode,device,reopen_restores_extra:true})
+   assert.equal(await page.evaluate(()=>window.__issue1081.writes.find(w=>w.path==='/admin/settings').body.api_key_multi_group_enabled),true)
+   await go('keys');await page.getByRole('button',{name:'编辑',exact:true}).first().click();await assertLegacyPreview()
+   await capture('key-restored',page.locator('#key-form'))
+   manifest.interactions.push({mode,device,reopen_restores_extra:true,legacy_binding:legacyBinding})
+   await routing.locator('[data-testid="routing-strategy"]').selectOption('priority_weighted')
+   await routing.locator('[data-testid="routing-failover"]').check()
+   const convertedRouting={strategy:'priority_weighted',failover:true,routes:[{group_id:1,priority:1,weight:1,enabled:true,cooldown_seconds:0},{group_id:2,priority:2,weight:1,enabled:true,cooldown_seconds:0}]}
+   await page.locator('[data-tour="key-form-submit"]').click()
+   await page.waitForFunction(()=>window.__issue1081.writes.some(w=>w.path==='/keys/11'&&w.body.group_routing))
+   const converted=await page.evaluate(()=>window.__issue1081.writes.find(w=>w.path==='/keys/11'&&w.body.group_routing).body)
+   assert.deepEqual(converted.group_routing,convertedRouting)
+   for(const field of ['group_id','group_ids','group_routes'])assert(!Object.hasOwn(converted,field), 'Explicit conversion must omit independent '+field)
+   assert.deepEqual(await readBinding(),legacyBinding)
+   await page.locator('#key-form').waitFor({state:'hidden'})
+   await page.getByRole('button',{name:'编辑',exact:true}).first().click();await routing.waitFor()
+   assert.equal(await routing.locator('[data-testid="routing-strategy"]').inputValue(),'priority_weighted');assert(await routing.locator('[data-testid="routing-failover"]').isChecked())
+   assert.equal(await routing.locator('[data-testid="routing-row"]').count(),2)
+   for(const [index,label] of ['Primary fixture','Additional fixture'].entries()){
+    const select=routing.locator('[data-testid="routing-row"]').nth(index).locator('.select-trigger')
+    await select.filter({hasText:label}).waitFor();assert(!(await select.isDisabled()))
+   }
+   await capture('key-converted',page.locator('#key-form'))
+   manifest.interactions.push({mode,device,explicit_conversion_and_reopen:convertedRouting,conversion_omits_parallel_routing_fields:true,primary_binding_preserved:true})
   }
   await context.close()
  }
  }finally{if(server)await new Promise(resolve=>server.httpServer.close(resolve));rmSync(html,{force:true});rmSync(js,{force:true})}
  manifest.capture_order.at(-1).completed_at=new Date().toISOString()
 }
+assertDependencyInputs()
 assert.deepEqual(manifest.errors,[])
 writeFileSync(join(output,'manifest.json'),JSON.stringify(manifest,null,2)+'\n')
 }catch(error){manifest.errors.push(String(error));writeFileSync(join(output,'failure-manifest.json'),JSON.stringify(manifest,null,2)+'\n');throw error}finally{await browser.close();rmSync(beforeTree,{recursive:true,force:true});for(const mode of ['before','after']){rmSync(join(output,mode+'-build'),{recursive:true,force:true});rmSync(join(output,mode+'-cache'),{recursive:true,force:true})}}
