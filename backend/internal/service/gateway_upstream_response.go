@@ -1430,7 +1430,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if !ok {
 				if err := consumePending(); err != nil {
 					if clientDisconnected {
-						return incompleteDrain(errors.New("upstream stream failure during drain"))
+						return incompleteDrain(fmt.Errorf("upstream stream failure during drain: %w", err))
 					}
 					return result(), err
 				}
@@ -1520,7 +1520,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			if line == "" {
 				if err := consumePending(); err != nil {
 					if clientDisconnected {
-						return incompleteDrain(errors.New("upstream stream failure during drain"))
+						return incompleteDrain(fmt.Errorf("upstream stream failure during drain: %w", err))
 					}
 					return result(), err
 				}
