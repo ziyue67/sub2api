@@ -16,6 +16,7 @@ backend/internal/handler/openai_gateway_messages_pre_content_failover_test.go
 backend/internal/handler/openai_native_anthropic_endpoint_test.go
 backend/internal/handler/openai_page_context_test.go
 backend/internal/handler/openai_videos_test.go
+backend/internal/handler/user_auto_credit_handler_test.go
 backend/internal/server/routes/openai_videos_test.go
 backend/internal/service/openai_videos_test.go
 backend/internal/payment/provider/alipay_test.go
@@ -348,3 +349,39 @@ backend/internal/server/routes/usage_records_test.go
 backend/internal/service/api_key_multi_group_fork_compat_test.go
 backend/internal/service/regional_api_key_multi_group_fork_compat_test.go
 backend/internal/repository/usage_billing_delivery_sla_test.go
+
+# DeepSeek application tool APIs and file ownership fixtures need the matching production code.
+backend/internal/handler/deepseek_tools_proxy_test.go
+backend/internal/handler/deepseek_tools_test.go
+backend/internal/handler/openai_gateway_anthropic_file_owner_test.go
+backend/internal/pkg/apicompat/deepseek_web_tools_test.go
+backend/internal/repository/account_repo_deepseek_tools_test.go
+backend/internal/repository/gateway_cache_anthropic_file_owner_test.go
+backend/internal/repository/gateway_cache_deepseek_files_integration_test.go
+backend/internal/server/middleware/deepseek_tools_test.go
+backend/internal/server/routes/deepseek_tools_limits_test.go
+backend/internal/server/routes/gateway_issue1081_test.go
+backend/internal/server/routes/prompt_audit_route_coverage_test.go
+backend/internal/service/account_deepseek_tools_capability_test.go
+backend/internal/service/deepseek_file_owner_test.go
+backend/internal/service/deepseek_files_test.go
+backend/internal/service/deepseek_ocr_capture_test.go
+backend/internal/service/deepseek_recovery_projection_test.go
+backend/internal/service/deepseek_request_extensions_test.go
+backend/internal/service/deepseek_review_test.go
+backend/internal/service/deepseek_server_tool_use_test.go
+backend/internal/service/deepseek_tools_probe_test.go
+backend/internal/service/deepseek_tools_test.go
+backend/internal/service/deepseek_upstream_url_test.go
+backend/internal/service/gateway_websearch_block_filter_test.go
+backend/internal/service/model_pricing_resolver_test.go
+backend/internal/service/openai_standalone_context_boundaries_test.go
+
+# DeepSeek cumulative upload quota requires current gateway/config APIs.
+backend/internal/config/deepseek_file_quota_test.go
+backend/internal/service/deepseek_file_quota_test.go
+backend/internal/repository/gateway_cache_deepseek_file_quota_integration_test.go
+
+# Claude recovery terminal fixtures require the matching current gateway and handler helpers.
+backend/internal/handler/gateway_claude_recovery_terminal_test.go
+backend/internal/handler/gateway_claude_initial_safety_test.go

@@ -21,6 +21,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/cyberevidence"
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
@@ -765,6 +766,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
+	// Scope legacy text compatibility to the complete original HTTP request.
+	if mayContainCodexLegacyContext(body) {
+		c.Request = c.Request.WithContext(apicompat.WithCodexLegacyContextSource(c.Request.Context(), body))
+	}
 	service.PreserveOpenAIWSHandshakeClientSource(c, body)
 	setOpsRequestContext(c, "", false)
 	sessionHashBody := body
@@ -810,11 +815,20 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	} else if changed {
 		body = cappedBody
 	}
-	if normalizedBody, changed := normalizeCodexUntrustedContext(body); changed {
-		body = normalizedBody
-		reqLog.Info("openai.codex_untrusted_context_normalized",
-			zap.String("normalization", "call_output_to_user_message"),
-		)
+	if !h.bindDeepseekFileReferences(c, apiKey, service.APIProtocolResponses, &body, h.errorResponse) {
+		return
+	}
+	if legacyCompact {
+		if normalizedBody, changed := apicompat.ApplyCodexLegacyContext(c.Request.Context(), body); changed {
+			body = normalizedBody
+			reqLog.Info("openai.codex_untrusted_context_normalized",
+				zap.String("normalization", "call_output_to_user_message"),
+			)
+		}
+		if err := service.ValidateOpenAICompactStandaloneInput(body); err != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
 	}
 	if normalizedBody, changed := normalizeCodexAutomationBootstrap(body); changed {
 		body = normalizedBody
@@ -1359,7 +1373,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			service.SetOpsLatencyMs(c, service.OpsTimeToFirstTokenMsKey, int64(*result.FirstTokenMs))
 		}
 		// #5148 对齐：错误返回携带的部分 result（流中断前上游已计量的 usage）照常
-		// 入账；failover 错误恒定 result=nil，不会重复计费。
+		// 入账；额度拒绝换号时也保留被拒账号已明确返回的部分 usage。
 		submitResponsesUsage := func(res *service.OpenAIForwardResult) {
 			if res == nil {
 				return
@@ -1444,6 +1458,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					// connection-layer failure.  Provider 4xx/5xx responses retain
 					// the lane and therefore do not churn IPs.
 					h.gatewayService.ClearLaneStickyOnTransportFailure(c.Request.Context(), apiKey.GroupID, forwardModel, sessionHash, failoverErr, failoverErr.StatusCode)
+					if failoverErr.Reason == service.OpenAIWSSSEQuotaRejectedReason {
+						submitResponsesUsage(result)
+					}
 					if failoverErr.HeaderTimeoutSubmitted {
 						headerTimeoutRetries++
 						reqLog.Warn("openai.header_timeout_failover",
@@ -1861,6 +1878,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
+		return
+	}
+	if !h.bindDeepseekFileReferences(c, apiKey, service.APIProtocolAnthropic, &body, h.anthropicErrorResponse) {
 		return
 	}
 	if policyBody, err := prepareOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, body); err != nil {
@@ -2504,57 +2524,7 @@ func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]
 }
 
 func hasUniqueJSONMembers(body []byte) bool {
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	if !consumeUniqueJSONValue(decoder) {
-		return false
-	}
-	_, err := decoder.Token()
-	return err == io.EOF
-}
-
-func consumeUniqueJSONValue(decoder *json.Decoder) bool {
-	token, err := decoder.Token()
-	if err != nil {
-		return false
-	}
-	delim, ok := token.(json.Delim)
-	if !ok {
-		return true
-	}
-
-	switch delim {
-	case '{':
-		members := make(map[string]struct{})
-		for decoder.More() {
-			keyToken, err := decoder.Token()
-			if err != nil {
-				return false
-			}
-			key, ok := keyToken.(string)
-			if !ok {
-				return false
-			}
-			if _, duplicate := members[key]; duplicate {
-				return false
-			}
-			members[key] = struct{}{}
-			if !consumeUniqueJSONValue(decoder) {
-				return false
-			}
-		}
-		end, err := decoder.Token()
-		return err == nil && end == json.Delim('}')
-	case '[':
-		for decoder.More() {
-			if !consumeUniqueJSONValue(decoder) {
-				return false
-			}
-		}
-		end, err := decoder.Token()
-		return err == nil && end == json.Delim(']')
-	default:
-		return false
-	}
+	return apicompat.HasUniqueJSONMembers(body)
 }
 
 func isResponsesCallOutputType(typ string) bool {

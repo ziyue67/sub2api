@@ -139,6 +139,7 @@ user-traffic-pending/
 docs/*
 !docs/pelican-personal-question-bank.md
 !docs/image-request-archive.md
+!docs/claude-text-tool-guard.md
 !docs/account-platform-edit.md
 !docs/openai-totp-factor-recovery.md
 !docs/ai-ops-codex.md

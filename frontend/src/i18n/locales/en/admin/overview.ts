@@ -871,14 +871,14 @@ export default {
     // Groups
     groups: {
       antiDistillation: {
-        title: 'OpenAI anti-distillation protection (zero-cache rule)',
-        enable: 'Enable protection for this OpenAI group',
-        rule: 'Across a customer’s API keys and protected OpenAI groups, pause new requests to protected groups when at least 18 of the latest 20 fully completed text requests with explicit cache statistics report zero cache reads. An email notification is sent asynchronously to the customer’s account email. Unknown cache statistics are excluded.',
+        title: 'Anti-distillation protection (non-streaming zero-cache rule)',
+        enable: 'Protect non-streaming requests in this group',
+        rule: 'Across a customer’s API keys, pause new non-streaming requests for the same group and model when at least 18 of its latest 20 fully completed non-streaming text requests with explicit cache statistics report zero cache reads. Email notification is asynchronous. Streaming requests and unknown cache statistics are excluded.',
         signalHint: 'Zero cache is a protection signal, not a finding of distillation. Normal new conversations and uncached workloads can also trigger it.',
         pauseMinutes: 'Pause duration (minutes)',
         minutesHint: 'Set an integer from 1 to 1440; default: 5 minutes. The triggering group determines the duration. An active pause is never extended.',
         invalidMinutes: 'Enter an integer between 1 and 1440.',
-        scopeHint: 'Only new requests to protected groups are affected; existing streams finish normally. Unprotected groups remain available. Requests are not automatically moved to a more expensive group.',
+        scopeHint: 'Streaming requests remain exempt, including during a pause. Other customers, groups and models are unaffected. A downstream relay is treated as one customer; its end users are not identified. Requests are not moved to a more expensive group.',
         saveHint: 'Save this setting separately; it takes effect within 10 seconds. The group save button below is not required. Disabling protection releases this group once the setting takes effect.',
         createHint: 'Disabled by default. Create the group first, then edit it to configure and save protection separately.',
         save: 'Save protection settings',
@@ -1173,6 +1173,18 @@ export default {
         description: 'Optional per-group prices for web_search (per 1k calls) and Voice realtime / TTS / STT (USD). Leave empty if unused.',
         searchPricePer1k: 'Search price per 1k calls (USD)',
         pricePlaceholder: 'optional'
+      },
+      deepseekToolPricing: {
+        title: 'DeepSeek tool prices',
+        hint: 'Tool and model prices use the same balance unit, based on USD list prices. For example, deepseek-flash off-peak uncached input costs $0.15 per million tokens. The effective group multiplier applies to both tool and token charges. Leave a price blank to use channel pricing or, if unset, the official USD price. Enter 0 for free use. Sites selling one balance unit for ¥1 can use the CNY references to set their multiplier.',
+        search: 'Web search (USD / 1,000 successful calls)',
+        fetch: 'Web fetch (USD / 1,000 successful calls)',
+        ocr: 'OCR (USD / 1,000 pages)',
+        tts: 'Text to speech (USD / 10,000 billing characters)',
+        asr: 'Speech recognition (USD / hour)',
+        reference: 'Official list prices USD {usd} / CNY {cny}',
+        managedByRule: 'Managed by {rule} in per-model pricing.',
+        conflict: '{rule} overlaps a dedicated tool price. Edit the DeepSeek tool price or narrow the model pattern.'
       },
       modelPricing: {
         title: 'Per-model group pricing',

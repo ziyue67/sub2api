@@ -868,14 +868,14 @@ export default {
     // Groups Management
     groups: {
       antiDistillation: {
-        title: 'OpenAI 防蒸馏保护（零缓存规则）',
-        enable: '启用本 OpenAI 分组的保护',
-        rule: '同一客户跨 API Key、跨已开启的 OpenAI 分组，最近 20 条完整成功且缓存统计明确的有效文本请求中，至少 18 条缓存读取为 0 时，暂停该客户在已开启分组的新请求，并异步通知其账号邮箱。未知缓存统计不计入。',
+        title: '防蒸馏保护（非流式零缓存规则）',
+        enable: '启用本分组的非流式保护',
+        rule: '同一客户跨 API Key，在本分组同一模型的最近 20 条完整成功且缓存统计明确的非流式文本请求中，至少 18 条缓存读取为 0 时，暂停该客户在本分组该模型的非流式新请求，并异步通知其账号邮箱。流式请求及未知缓存统计不计入。',
         signalHint: '零缓存仅是保护信号，不代表已认定蒸馏。正常的新会话和无缓存场景也可能触发。',
         pauseMinutes: '暂停请求时长（分钟）',
         minutesHint: '可设置 1–1440 分钟，默认 5 分钟；由触发保护的分组决定，已开始的暂停不会续期。',
         invalidMinutes: '请输入 1–1440 之间的整数。',
-        scopeHint: '仅影响已开启保护分组的新请求；现有流式响应继续完成。未开启的分组不受此保护限制，也不会自动转入更高价格的分组。',
+        scopeHint: '流式请求始终豁免（包括暂停期间）；其他客户、分组和模型不受影响。下游中转站按本站一个客户处理，不识别其中的终端用户。不会自动转入更高价格的分组。',
         saveHint: '本项单独保存，最多 10 秒生效；无需点击底部的分组保存按钮。关闭保护后，本分组按配置生效时间恢复放行。',
         createHint: '默认关闭。请先创建分组，再进入“编辑分组”单独配置并保存防蒸馏保护。',
         save: '保存防蒸馏设置',
@@ -1170,6 +1170,18 @@ export default {
         description: '分组级 web_search（每千次）与 Voice realtime / TTS / STT 单价（USD）。留空表示未配置。',
         searchPricePer1k: '搜索每千次价格（USD）',
         pricePlaceholder: '可选'
+      },
+      deepseekToolPricing: {
+        title: 'DeepSeek 工具价格',
+        hint: '工具与模型使用相同的余额计价单位, 基准均为 USD 刊例价 (如 deepseek-flash 低谷未命中缓存的输入价为 $0.15/百万 token). 工具费与 token 费均乘以分组有效倍率. 留空沿用渠道价, 无渠道价时使用官方 USD 价. 填 0 表示免费. 每余额单位按 ¥1 销售的站点可参考 CNY 刊例价设置倍率.',
+        search: '联网搜索 (USD/1,000 次成功调用)',
+        fetch: '网页抓取 (USD/1,000 次成功调用)',
+        ocr: '文字识别 OCR (USD/1,000 页)',
+        tts: '语音合成 TTS (USD/10,000 计费字符)',
+        asr: '语音识别 ASR (USD/小时)',
+        reference: '官方刊例价 USD {usd} / CNY {cny}',
+        managedByRule: '由分组逐模型定价中的 {rule} 管理.',
+        conflict: '{rule} 与专用工具价格重叠. 请在 DeepSeek 工具价格中修改, 或缩小模型规则范围.'
       },
       modelPricing: {
         title: '分组逐模型定价',
