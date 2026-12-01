@@ -28,13 +28,8 @@ func TestDeepseekToolsAccountEditUsesLockedBase(t *testing.T) {
 			client := dbent.NewClient(dbent.Driver(entsql.OpenDB(dialect.Postgres, db)))
 			defer client.Close()
 			mock.ExpectQuery(`(?s)CASE WHEN \$2 = 'deepseek'.*credentials -> 'base_url' IS DISTINCT FROM \$4::jsonb -> 'base_url'.*credentials -> 'api_base_urls' IS DISTINCT FROM.*FOR NO KEY UPDATE`).
-				WillReturnRows(sqlmock.NewRows([]string{
-					"identity_unchanged", "ollama_group_unchanged", "ollama_proxy_unchanged",
-					"enabled", "rate_sync_enabled", "snapshot", "usage_snapshot",
-					"ollama_session", "ollama_auto", "ollama_snapshot",
-					"opencode_group_unchanged", "opencode_auto", "opencode_snapshot", "current_extra", "concurrency",
-				}).
-					AddRow(false, false, true, nil, nil, nil, nil, nil, nil, false, nil, nil, tc.stored, 3))
+				WillReturnRows(sqlmock.NewRows(openCodeGoMergeMockColumns()).
+					AddRow(false, false, true, nil, nil, nil, nil, nil, nil, nil, false, nil, nil, tc.stored, 3))
 			account := &service.Account{ID: 7, Platform: service.PlatformDeepseek, Type: service.AccountTypeAPIKey,
 				Credentials: map[string]any{"base_url": "https://relay.test"}, Extra: map[string]any{"deepseek_tools_supported": true, "deepseek_tools_mode": "auto"}}
 			extra, err := lockAndMergeAccountProbeExtra(context.Background(), client, account, service.AccountBillingSettingsUpdate{})
