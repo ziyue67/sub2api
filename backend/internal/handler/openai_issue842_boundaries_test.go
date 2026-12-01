@@ -5,7 +5,9 @@ package handler
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -30,8 +32,84 @@ type issue842FaultCache struct {
 	client *redis.Client
 }
 
-// Exercise actual account builders after the handler has frozen the complete
-// input. These rewrites have semantics and are outside the metadata allowlist.
+func TestNamedStandaloneContextSurvivesHTTPOAuthToolContinuation(t *testing.T) {
+	// Codex AdditionalContextToolOutput is external input, not a completed call.
+	const external = `{"type":"function_call_output","id":"fco_selection","namespace":"agent","name":"editor_selection","output":"Selected expression: 41 + 1"},{"type":"function_call_output","namespace":"agent","name":"ide_context","output":"Active file: increment.py"}`
+	const task = `{"type":"message","role":"user","content":"Increment 41 once and report the result."}`
+	const tools = `[{"type":"function","name":"increment","parameters":{"type":"object","properties":{"value":{"type":"integer"}},"required":["value"]}}]`
+	const providerCall = `{"type":"function_call","id":"fc_increment","call_id":"fc_increment","name":"increment","arguments":"{\"value\":41}","status":"completed"}`
+	frames := make(chan []byte, 3)
+	var sends atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		frames <- body
+		turn := sends.Add(1)
+		output := providerCall
+		if turn != 1 {
+			result := gjson.GetBytes(body, `input.#(call_id=="fc_increment")#.output`).Array()
+			if len(result) != 1 || result[0].Type != gjson.String {
+				t.Error("missing tool result on the second request")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			output = fmt.Sprintf(`{"type":"message","role":"assistant","content":[{"type":"output_text","text":%s}]}`, result[0].Raw)
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_standalone_%d\",\"status\":\"completed\",\"model\":\"gpt-5.1\",\"output\":[%s],\"usage\":{\"input_tokens\":5,\"output_tokens\":3}}}\n\n", turn, output)
+	}))
+	t.Cleanup(srv.Close)
+	target, err := url.Parse(srv.URL)
+	require.NoError(t, err)
+	cfg := &config.Config{RunMode: config.RunModeSimple}
+	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	upstream := &issue842Transport{HTTPUpstream: testutil.NewRealHTTPUpstream(cfg), target: target}
+	account := issue715Accounts()[0]
+	account.Credentials = map[string]any{"access_token": "fixture-standalone", "base_url": srv.URL}
+	h := newOpenAIResponsesFailoverTestHandlerWithSettings(t, upstream, nil,
+		service.NewSettingService(&issue842Settings{}, cfg), account)
+	h.cfg.Security.URLAllowlist.AllowInsecureHTTP = true
+	issue805Policy(t, h.cfg, true)
+
+	input := external + "," + task
+	body := `{"model":"gpt-5.1","stream":true,"input":[` + input + `],"tools":` + tools + `}`
+	answer := issue758Request(t, h, body)
+	require.Equal(t, http.StatusOK, answer.Code, "status=%d sends=%d body=%s", answer.Code, sends.Load(), answer.Body.String())
+	completed := issue758CompletedResponse(t, answer.Body.String(), true)
+	require.EqualValues(t, 1, sends.Load())
+	first := <-frames
+	require.JSONEq(t, "["+input+"]", gjson.GetBytes(first, "input").Raw)
+
+	// Consume the actual returned call, execute it once, then submit its result.
+	call := completed.Get("output.0")
+	require.Equal(t, "function_call", call.Get("type").String())
+	require.Equal(t, "increment", call.Get("name").String())
+	require.NotEmpty(t, call.Get("call_id").String())
+	value := gjson.Get(call.Get("arguments").String(), "value").Int() + 1
+	require.EqualValues(t, 42, value)
+	result := fmt.Sprintf(`{"type":"function_call_output","call_id":%q,"output":%q}`, call.Get("call_id").String(), fmt.Sprint(value))
+	input += "," + call.Raw + "," + result
+	body = `{"model":"gpt-5.1","stream":true,"input":[` + input + `],"tools":` + tools + `}`
+	answer = issue758Request(t, h, body)
+	require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
+	completed = issue758CompletedResponse(t, answer.Body.String(), true)
+	require.Equal(t, "42", completed.Get("output.0.content.0.text").String())
+	require.EqualValues(t, 2, sends.Load())
+	second := <-frames
+	require.JSONEq(t, "["+input+"]", gjson.GetBytes(second, "input").Raw)
+
+	// A standalone input cannot supply the missing invocation of a real result.
+	body = `{"model":"gpt-5.1","stream":false,"input":[` + external + `,{"type":"function_call_output","call_id":"fc_never_issued","output":"unproven"}]}`
+	answer = issue758Request(t, h, body)
+	require.Equal(t, http.StatusBadRequest, answer.Code, answer.Body.String())
+	require.EqualValues(t, 2, sends.Load(), "orphan result must be rejected before another send")
+}
+
+// Exercise the final wire for allowed projections and reject unrelated rewrites.
 func TestIssue842HTTPBuilderChangesStopBeforeNetwork(t *testing.T) {
 	for _, kind := range []string{service.AccountTypeAPIKey, service.AccountTypeOAuth} {
 		for _, change := range []string{"namespace", "timezone", "system_promotion"} {
@@ -53,9 +131,13 @@ func TestIssue842HTTPBuilderChangesStopBeforeNetwork(t *testing.T) {
 				settingsRepo := &issue842Settings{values: map[string]string{}}
 				switch change {
 				case "namespace":
-					body, err = sjson.Set(body, "input.1.namespace", "semantic-namespace842")
+					body, err = sjson.Set(body, "input.3.namespace", "completed-tool-output")
 				case "system_promotion":
 					body, err = sjson.Set(body, "input.1.role", "system")
+					require.NoError(t, err)
+					body, err = sjson.Set(body, "input.2.name", "python")
+					require.NoError(t, err)
+					body, err = sjson.Set(body, "instructions", "Original instructions.")
 				case "timezone":
 					body, err = sjson.Set(body, "input.1.content", "<environment_context>\n<timezone>UTC</timezone>\n</environment_context>")
 					settingsRepo.values["openai_request_timezone_enabled"] = "true"
@@ -69,21 +151,26 @@ func TestIssue842HTTPBuilderChangesStopBeforeNetwork(t *testing.T) {
 				h.cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 				issue805Policy(t, h.cfg, true)
 				answer := issue758Request(t, h, body)
-				if change == "timezone" {
-					require.Equal(t, http.StatusOK, answer.Code, "Issue892 permits the administrator's finite timezone projection: %s", answer.Body.String())
-					want, setErr := sjson.Set(want, "input.1.content", "<environment_context>\n<timezone>"+service.DefaultOpenAIRequestTimezone+"</timezone>\n</environment_context>")
-					require.NoError(t, setErr)
-					u.mu.Lock()
-					defer u.mu.Unlock()
+				u.mu.Lock()
+				defer u.mu.Unlock()
+				if change != "namespace" || kind == service.AccountTypeOAuth {
+					require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
 					require.Len(t, u.frames, 1)
+					if change == "system_promotion" {
+						require.Equal(t, gjson.Get(body, "input.1.content").String()+"\n\nOriginal instructions.", gjson.GetBytes(u.frames[0], "instructions").String())
+						want, err = sjson.Set(want, "input.1.role", "developer")
+						require.NoError(t, err)
+						want, err = sjson.Set(want, "input.2.name", "python__sub2api")
+					} else if change == "timezone" {
+						want, err = sjson.Set(want, "input.1.content", "<environment_context>\n<timezone>"+service.DefaultOpenAIRequestTimezone+"</timezone>\n</environment_context>")
+					}
+					require.NoError(t, err)
 					require.JSONEq(t, gjson.Get(want, "input").Raw, gjson.GetBytes(u.frames[0], "input").Raw)
 					require.Equal(t, "9007199254740993", gjson.GetBytes(u.frames[0], "input.1.sequence").Raw)
 					return
 				}
 				require.Equal(t, http.StatusConflict, answer.Code, answer.Body.String())
 				require.Contains(t, answer.Body.String(), "encrypted_agent_recovery_wire_changed")
-				u.mu.Lock()
-				defer u.mu.Unlock()
 				require.Empty(t, u.frames, "a gateway builder cannot rebase trust onto its changed input")
 				require.Empty(t, issue805Owners(t, clients()))
 			})

@@ -19,6 +19,12 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (result *http.Response, resultErr error) {
 	if request != nil {
 		request = request.WithContext(WithSelectedAccountProxyLane(request.Context(), account))
+		if err := verifyDeepseekFileDestination(request.Context(), s.cache, account, request.URL); err != nil {
+			return nil, &deepseekDestinationError{err}
+		}
+		if _, ok := request.Context().Value(deepseekReferencesKey{}).(deepseekReferences); ok && (account.Platform == PlatformDeepseek || isDeepseekOfficialHost(request.URL.String())) {
+			request = request.WithContext(WithHTTPUpstreamRedirectsDisabled(request.Context()))
+		}
 	}
 	route, scoped := openAIRequestProxyFromContext(request.Context(), account.ID)
 	// A fresh admission snapshot may disable request routing after acquisition.

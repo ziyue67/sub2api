@@ -121,6 +121,14 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 
 // Forward 转发请求到Claude API
 func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *Account, parsed *ParsedRequest) (result *ForwardResult, err error) {
+	defer func() {
+		// Neither native reader may replenish a consumed recovery budget through
+		// an outer same-account retry or account switch.
+		var failoverErr *UpstreamFailoverError
+		if claudeToolRecoveryResent(c) && errors.As(err, &failoverErr) {
+			failoverErr.NextAccountAction = NextAccountStop
+		}
+	}()
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
@@ -157,6 +165,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		return nil, fmt.Errorf("parse request: empty request")
 	}
 	// API-key mappings and OAuth native IDs are resolved before mimicry.
+	if body := filterDeepSeekRequest(parsed.Body.Bytes(), account); !bytes.Equal(body, parsed.Body.Bytes()) {
+		if err := parsed.ReplaceBody(body); err != nil {
+			return nil, err
+		}
+	}
 	validationModel := parsed.Model
 	if account != nil {
 		if account.IsBedrock() {
@@ -438,7 +451,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	// (emulation-synthesized server_tool_use / web_search_tool_result always;
 	// genuine ones additionally for passback-required upstreams). See
 	// FilterWebSearchHistoryBlocks. reqModel 此时已是映射后的模型 ID。
-	if err := replaceBody(FilterWebSearchHistoryBlocks(body, reqModel)); err != nil {
+	if err := replaceBody(FilterWebSearchHistoryBlocks(body, reqModel, account)); err != nil {
 		return nil, err
 	}
 	// Pre-filter: remove thinking blocks with missing/invalid signatures before forwarding.
@@ -471,6 +484,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	defer releaseUpstream()
 	// 重试循环
 	var resp *http.Response
+	var recoveryRequest *http.Request
 	lastWireBody := body
 	retryStart := time.Now()
 	retriedRotatedToken := false
@@ -482,6 +496,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 		// 记录本次实际发送的 wire body；只有请求成功后才写回 ParsedRequest，避免 400 retry 基于已签名 CCH 再改写。
 		lastWireBody = wireBody
+		recoveryRequest = upstreamReq
 
 		// 发送请求
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
@@ -580,6 +595,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 							if retryResp.StatusCode < 400 {
 								// 重试请求被上游接受后同步 ParsedRequest，保证 usage/日志看到真实请求体。
 								lastWireBody = retryWireBody
+								recoveryRequest = retryReq
 								if err := replaceBody(retryWireBody); err != nil {
 									_ = retryResp.Body.Close()
 									return nil, err
@@ -611,7 +627,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 									}(),
 								})
 								msg2 := extractUpstreamErrorMessage(retryRespBody)
-								if looksLikeToolSignatureError(msg2) && time.Since(retryStart) < maxRetryElapsed {
+								if looksLikeToolSignatureError(msg2) && time.Since(retryStart) < maxRetryElapsed && newClaudeRecoveryPolicy(account, body) == nil {
 									logger.LegacyPrintf("service.gateway", "Account %d: signature retry still failing and looks tool-related, retrying with tool blocks downgraded", account.ID)
 									filteredBody2 := FilterSignatureSensitiveBlocksForRetry(body, reqModel)
 									retryReq2, retryWireBody2, buildErr2 := s.buildUpstreamRequest(upstreamCtx, c, account, filteredBody2, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
@@ -622,6 +638,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 											if retryResp2.StatusCode < 400 {
 												// 二阶段工具块降级成功时也必须更新当前 body。
 												lastWireBody = retryWireBody2
+												recoveryRequest = retryReq2
 												if err := replaceBody(retryWireBody2); err != nil {
 													_ = retryResp2.Body.Close()
 													return nil, err
@@ -704,6 +721,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 								if budgetRetryResp.StatusCode < 400 {
 									// budget 修正请求成功后，ParsedRequest 也要描述被接受的修正版。
 									lastWireBody = budgetWireBody
+									recoveryRequest = budgetRetryReq
 									if err := replaceBody(budgetWireBody); err != nil {
 										_ = budgetRetryResp.Body.Close()
 										return nil, err
@@ -943,13 +961,30 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	var firstTokenMs *int
 	var clientDisconnect bool
 	if reqStream {
+		var recoveryResult *streamingResult
+		var recoveryErr error
+		resp, recoveryResult, recoveryErr = prepareClaudeToolRecovery(ctx, c, account, lastWireBody, resp, s.resendClaudeRecovery(recoveryRequest, account, proxyURL), anthropicNativeStreamInterval(s.cfg))
+		if recoveryErr != nil {
+			return partialStreamUsageResult(c, resp, recoveryResult, originalModel, mappedModel, startTime, recoveryErr), recoveryErr
+		}
 		writerSizeBeforeStream := c.Writer.Size()
 		streamResult, err := s.handleStreamingResponse(ctx, resp, c, account, startTime, originalModel, reqModel, shouldMimicClaudeCode)
+		recordClaudeRecoveryFinal(c, account, streamResult)
 		if err != nil {
 			var sseErr *sseStreamErrorEventError
 			if errors.As(err, &sseErr) {
+				if isAnthropicStructuredSafetyRejection([]byte(sseErr.RawData)) {
+					// A safety rejection is terminal even on the first attempt and
+					// when notifying the client failed. Do not apply account policy.
+					return partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err), err
+				}
 				policyErr := s.sseStreamErrorEventFailover(ctx, c, account, resp, sseErr.RawData, reqModel, (streamResult != nil && (streamResult.usageObserved || streamResult.usage.hasObservedTokens())) || c.Writer.Size() != writerSizeBeforeStream)
 				partial := partialStreamUsageResult(c, resp, streamResult, originalModel, mappedModel, startTime, err)
+				if claudeToolRecoveryResent(c) {
+					// Retain the semantic error (also after a failed notification)
+					// instead of turning the terminal attempt into another failover.
+					return partial, err
+				}
 				if partial != nil || c.Writer.Size() != writerSizeBeforeStream {
 					return partial, errors.New("stream usage incomplete: upstream semantic stream failure")
 				}
@@ -1148,6 +1183,17 @@ func (s *GatewayService) isStickyAccountUpstreamRestricted(ctx context.Context, 
 		return false
 	}
 	return s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel)
+}
+
+// Only explicit structured types establish this terminal boundary. Message text
+// and unrelated provider errors retain their existing retry policy.
+func isAnthropicStructuredSafetyRejection(body []byte) bool {
+	switch strings.ToLower(strings.TrimSpace(gjson.GetBytes(body, "error.type").String())) {
+	case "cyber_policy", "content_policy_violation", "content_policy_error", "safety_error", "safety_violation":
+		return true
+	default:
+		return false
+	}
 }
 
 // anthropicStreamErrorStatus 把 Claude SSE error.type 映射到临时不可调度规则使用的状态码。

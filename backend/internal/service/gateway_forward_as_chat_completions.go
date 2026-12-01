@@ -48,6 +48,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		return nil, err
 	}
 
+	body = filterDeepSeekRequest(body, account)
 	startTime := time.Now()
 
 	// 1. Parse Chat Completions request
@@ -319,6 +320,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		parseSSEUsagePassthrough(payload, &usage)
 
 		observer.ObserveAnthropic([]byte(payload))
+		usage.observeAntiDistillationEvent([]byte(payload))
 		streamStatus.observe(&event, payload)
 		if streamStatus.upstreamErrType != "" {
 			break
@@ -425,6 +427,7 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		c.JSON(http.StatusOK, ccResp)
 	}
 
+	usage.antiDistillationCompleted = true
 	result := &ForwardResult{
 		UpstreamResponseModel:         observer.Model(),
 		UpstreamResponseModelConflict: observer.Conflict(),

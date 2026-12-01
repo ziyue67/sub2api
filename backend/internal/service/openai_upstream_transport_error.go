@@ -103,6 +103,10 @@ func isClientCanceledTransportError(ctx context.Context, err error) bool {
 //
 // passthrough tags the Ops error event for the OpenAI passthrough forward path.
 func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Context, c *gin.Context, account *Account, err error, passthrough bool) error {
+	var fileErr *deepseekDestinationError
+	if errors.As(err, &fileErr) {
+		return writeDeepseekReferenceError(c, fileErr.error)
+	}
 	// Astra 路由不可用先转为可失败转移的错误；客户端取消检查保留在本函数后段
 	// （与 ranxi 一致，先判定准入/RPM 与门票拒绝这类终结性错误）。
 	var phaseTimeout *openAIHTTPPhaseTimeout

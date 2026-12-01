@@ -75,7 +75,9 @@ export const NEW_FEATURE_NOTICES = {
   keyRiskSources: 'key-risk-per-key-source-restriction-initial-announcement',
   mistralBudgetUsage: 'mistral-budget-usage-initial-announcement',
   deepSeekSearch: 'deepseek-search-provider-initial-announcement',
+  deepSeekToolPricing: 'group-deepseek-tool-pricing-initial-announcement',
   groupAntiDistillation: 'group-openai-anti-distillation-initial-announcement',
+  groupNonStreamAntiDistillation: 'group-nonstream-scoped-anti-distillation-v2',
   channelPricingTransfer: 'channel-pricing-import-export-initial-announcement',
   channelPricingListActions: 'channel-pricing-list-actions-initial-announcement',
   smartOpsSidebar: 'smart-ops-sidebar-visibility-initial-announcement',
@@ -114,4 +116,5 @@ export const NEW_FEATURE_NOTICES = {
   openaiAccountMultiProxy: '2026-11-16-openai-account-multi-proxy',
   cacheTtlBillingFromRequest: 'anthropic-apikey-cache-ttl-billing-from-request-initial-announcement',
   accountProbePenalty: 'account-claude-probe-penalty-initial-announcement',
+  resendEmailProvider: 'resend-transactional-email-provider-v1',
 } as const

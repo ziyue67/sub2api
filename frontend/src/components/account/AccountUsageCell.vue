@@ -1,4 +1,5 @@
 <template>
+  <div :aria-busy="loading || activeQueryLoading">
   <div ref="rootRef" v-if="showUsageWindows" :aria-busy="loading || activeQueryLoading">
     <ExcelBPSCredentialStatus :state="account.excel_bps_credential_state" />
     <!-- Anthropic OAuth and Setup Token accounts: fetch real usage data -->
@@ -795,9 +796,12 @@
       >-</div>
     </div>
   </div>
+  <AccountStatsReadStatus :stats="todayStats" :error="todayStatsError" :loading="todayStatsLoading" @retry="emit('retry-stats')" />
+  </div>
 </template>
 
 <script setup lang="ts">
+import AccountStatsReadStatus from './AccountStatsReadStatus.vue'
 import ExcelBPSCredentialStatus from './ExcelBPSCredentialStatus.vue'
 import { ref, computed, onMounted, onBeforeUnmount, onUnmounted, watch } from 'vue'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
@@ -835,6 +839,7 @@ const props = withDefaults(
     account: Account
     noticeUserId?: number | null
     todayStats?: WindowStats | null
+    todayStatsError?: string | null
     todayStatsLoading?: boolean
     manualRefreshToken?: number
     batchedUsage?: AccountUsageInfo | null
@@ -855,6 +860,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
+  'retry-stats': []
   'account-updated': [account: Account]
   'usage-loaded': [usage: AccountUsageInfo]
 }>()
