@@ -1355,6 +1355,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			mergeSSEUsagePatch(usage, usagePatch)
 		}
 		if err != nil {
+			draining := clientDisconnected
 			var sseErr *sseStreamErrorEventError
 			isSemanticError := errors.As(err, &sseErr)
 			safetyRejected := isSemanticError && isAnthropicStructuredSafetyRejection([]byte(sseErr.RawData))
@@ -1378,6 +1379,11 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 					// classification, even when its notification could not be delivered.
 					return errors.Join(err, deliveryErr)
 				}
+			}
+			if draining {
+				// An error received during an existing drain is diagnostic only.
+				// Keep the typed error when delivering this very frame caused the disconnect.
+				return errors.New(err.Error())
 			}
 			return err
 		}
