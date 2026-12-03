@@ -23,8 +23,10 @@ const PROVIDER_BY_PLATFORM: Record<GroupPlatform, KeyGroupProvider> = {
   mistral: 'other'
 }
 
-export function getKeyGroupProvider(platform: GroupPlatform): KeyGroupProvider {
-  return PROVIDER_BY_PLATFORM[platform] ?? 'other'
+export function getKeyGroupProvider(platform: string): KeyGroupProvider {
+  return Object.prototype.hasOwnProperty.call(PROVIDER_BY_PLATFORM, platform)
+    ? PROVIDER_BY_PLATFORM[platform as GroupPlatform]
+    : 'other'
 }
 
 // Collections use representative provider marks rather than an invented brand logo.

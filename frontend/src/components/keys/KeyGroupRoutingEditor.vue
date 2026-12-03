@@ -1,6 +1,54 @@
 <template>
   <fieldset class="space-y-3" data-testid="key-group-routing">
     <legend class="input-label">{{ t('keys.unifiedRouting') }}</legend>
+    <div role="group" :aria-labelledby="providerLabelId" data-tour="key-form-provider">
+      <div class="mb-2 flex items-center justify-between gap-2">
+        <span :id="providerLabelId" class="input-label mb-0">{{ t('keys.providerLabel') }}</span>
+        <button
+          type="button"
+          class="rounded px-2 py-1 text-xs font-medium text-primary-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 enabled:hover:bg-primary-50 disabled:text-gray-500 dark:text-primary-300 dark:enabled:hover:bg-primary-500/10 dark:disabled:text-gray-400"
+          :disabled="!providerFilter && !platformFilter"
+          data-testid="routing-provider-all"
+          @click="selectProvider('')"
+        >
+          {{ t('common.all') }}
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <button
+          v-for="provider in KEY_GROUP_PROVIDERS"
+          :key="provider"
+          type="button"
+          class="relative flex min-w-0 flex-col items-center justify-center gap-2 rounded-xl border px-2 py-3 text-center text-sm font-semibold text-gray-800 transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary-500 enabled:hover:border-primary-500 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-100"
+          :class="providerFilter === provider
+            ? 'border-primary-500 bg-primary-50/60 ring-1 ring-primary-500 dark:bg-primary-500/10'
+            : 'border-gray-200 bg-white dark:border-dark-600 dark:bg-dark-800'"
+          :aria-pressed="providerFilter === provider"
+          :disabled="!availableProviders.has(provider)"
+          :data-testid="`routing-provider-${provider}`"
+          @click="selectProvider(provider)"
+        >
+          <span class="flex items-center gap-1.5" aria-hidden="true">
+            <span
+              v-for="platform in KEY_GROUP_PROVIDER_ICONS[provider]"
+              :key="platform"
+              class="flex h-8 w-8 items-center justify-center rounded-lg"
+              :class="platformBadgeLightClass(platform)"
+            >
+              <PlatformIcon :platform="platform" size="lg" />
+            </span>
+          </span>
+          <span>{{ t(`keys.providers.${provider}`) }}</span>
+          <span
+            v-if="providerFilter === provider"
+            class="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary-600 text-white"
+            aria-hidden="true"
+          >
+            <Icon name="check" size="xs" :stroke-width="3" />
+          </span>
+        </button>
+      </div>
+    </div>
     <label class="block text-sm font-medium">
       {{ t('keys.routingPlatform') }}
       <select v-model="platformFilter" class="input mt-1 w-full" data-testid="routing-platform">
@@ -45,14 +93,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Select from '@/components/common/Select.vue'
+import Icon from '@/components/icons/Icon.vue'
 import RoutingGroupOption from './RoutingGroupOption.vue'
 import type { RoutingGroupChoice } from './RoutingGroupOption.vue'
 import { platformDisplayName } from '@/constants/platformCatalog'
 import type { ApiKeyGroupRoute, ApiKeyGroupRouting } from '@/types'
+import { getKeyGroupProvider, KEY_GROUP_PROVIDERS, KEY_GROUP_PROVIDER_ICONS, type KeyGroupProvider } from '@/utils/keyGroupProviders'
 import { cloneGroupRouting } from '@/utils/keyGroupRouting'
+import { platformBadgeLightClass } from '@/utils/platformColors'
 
 const props = defineProps<{
   modelValue: ApiKeyGroupRouting | null
@@ -62,13 +114,33 @@ const props = defineProps<{
 const emit = defineEmits<{ 'update:modelValue': [value: ApiKeyGroupRouting] }>()
 const { t } = useI18n()
 const current = computed(() => props.modelValue ?? props.legacy)
+const providerLabelId = useId()
+const providerFilter = ref<KeyGroupProvider | ''>('')
 const platformFilter = ref('')
-const platforms = computed(() => [...new Set(props.groups.map(group => group.platform).filter((platform): platform is string => !!platform))])
-const filteredGroups = computed(() => props.groups.filter(group => !platformFilter.value || group.platform === platformFilter.value))
+const availableProviders = computed(() => new Set(props.groups.map(group => getKeyGroupProvider(group.platform ?? ''))))
+const platforms = computed(() => [...new Set(props.groups.filter(matchesProvider)
+  .map(group => group.platform).filter((platform): platform is string => !!platform))])
+const filteredGroups = computed(() => props.groups.filter(matchesFilters))
 const unusedGroup = computed(() => filteredGroups.value.find(group => !current.value.routes.some(route => route.group_id === group.value)))
-watch(platforms, available => {
-  if (!available.includes(platformFilter.value)) platformFilter.value = ''
+
+watch(availableProviders, available => {
+  if (providerFilter.value && !available.has(providerFilter.value)) selectProvider('')
 })
+watch(platforms, available => {
+  if (platformFilter.value && !available.includes(platformFilter.value)) platformFilter.value = ''
+})
+
+function selectProvider(provider: KeyGroupProvider | '') {
+  if (provider && provider === providerFilter.value) return
+  providerFilter.value = provider
+  platformFilter.value = ''
+}
+function matchesProvider(group: RoutingGroupChoice) {
+  return !providerFilter.value || getKeyGroupProvider(group.platform ?? '') === providerFilter.value
+}
+function matchesFilters(group: RoutingGroupChoice) {
+  return matchesProvider(group) && (!platformFilter.value || group.platform === platformFilter.value)
+}
 function platformLabel(platform: string) {
   return platform === 'composite' ? t('keys.routingCompositePlatform') : platformDisplayName(platform)
 }
@@ -76,7 +148,7 @@ function optionsFor(id: number): RoutingGroupChoice[] {
   // Keep this row's selection visible even when it is outside the filter.
   // Filtering changes additions only, never the submitted routing policy.
   const options = props.groups.filter(group => group.value === id ||
-    ((!platformFilter.value || group.platform === platformFilter.value) && !current.value.routes.some(route => route.group_id === group.value)))
+    (matchesFilters(group) && !current.value.routes.some(route => route.group_id === group.value)))
   if (!options.some(group => group.value === id)) {
     options.unshift({ value: id, label: `#${id}`, disabled: true })
   }
