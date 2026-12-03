@@ -22,6 +22,40 @@ describe('unified group routing', () => {
     { value: 3, label: 'DeepSeek', platform: 'deepseek' as const, rate: 0.2, userRate: null }
   ]
 
+  it('filters candidates with the provider cards and preserves existing routes', async () => {
+    const kimi = { value: 4, label: 'Kimi', platform: 'kimi' }
+    const wrapper = mount(KeyGroupRoutingEditor, {
+      props: { modelValue: policy(), legacy: policy(), groups: [...protocolGroups, kimi] },
+      global: { stubs: { Select: true } }
+    })
+    const domestic = () => wrapper.get('[data-testid="routing-provider-domestic"]')
+    const platform = () => wrapper.get<HTMLSelectElement>('[data-testid="routing-platform"]')
+    const candidateIds = () => wrapper.getComponent(Select).props('options').map((g: { value: number }) => g.value)
+
+    expect(wrapper.get('[data-testid="routing-provider-other"]').attributes('disabled')).toBeDefined()
+    expect(candidateIds()).toEqual([1, 2, 3, 4])
+
+    await domestic().trigger('click')
+    expect(domestic().attributes('aria-pressed')).toBe('true')
+    expect(domestic().findAll('svg')).toHaveLength(3)
+    expect(platform().findAll('option').map(option => option.element.value)).toEqual(['', 'deepseek', 'kimi'])
+    expect(candidateIds()).toEqual([1, 3, 4])
+
+    await platform().setValue('kimi')
+    expect(candidateIds()).toEqual([1, 4])
+    await wrapper.get('[data-testid="routing-provider-all"]').trigger('click')
+    expect(domestic().attributes('aria-pressed')).toBe('false')
+    expect(platform().element.value).toBe('')
+    expect(candidateIds()).toEqual([1, 2, 3, 4])
+
+    await domestic().trigger('click')
+    await wrapper.setProps({ groups: protocolGroups.slice(0, 2) })
+    expect(domestic().attributes('disabled')).toBeDefined()
+    expect(domestic().attributes('aria-pressed')).toBe('false')
+    expect(candidateIds()).toEqual([1, 2])
+    expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+  })
+
   it('filters additions by exact platform without changing existing routes', async () => {
     const wrapper = mount(KeyGroupRoutingEditor, { props: { modelValue: policy(), legacy: policy(), groups: protocolGroups }, global: { stubs: { Select: true } } })
     await wrapper.get('[data-testid="routing-platform"]').setValue('openai')
