@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/domain"
 	"github.com/stretchr/testify/require"
 )
 
@@ -91,8 +92,8 @@ func TestQwen4NeonCatalogAliasPrecedence(t *testing.T) {
 	for _, model := range []string{"qwen4-max", "qwen4-max-preview", "qwen4_max", "gemini-4-neon", "gemini-4-neon-xhigh", "gemini-4-neon-cyber-permissive"} {
 		require.NotNil(t, svc.GetIdentifiedModelPricing(model), model)
 	}
-	require.Contains(t, svc.ListModelNamesByProvider("gemini"), "gemini-4-neon")
-	require.Contains(t, svc.ListModelNamesByProvider("qwen"), "qwen4-max")
+	require.Contains(t, svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "gemini"}), "gemini-4-neon")
+	require.Contains(t, svc.ListModelNamesForPlatform(domain.PlatformSpec{LiteLLMProvider: "qwen"}), "qwen4-max")
 	preview := &LiteLLMModelPricing{InputCostPerToken: 7e-6}
 	svc.pricingData["qwen4-max-preview"] = preview
 	require.Same(t, preview, svc.GetIdentifiedModelPricing("qwen4-max-preview"))

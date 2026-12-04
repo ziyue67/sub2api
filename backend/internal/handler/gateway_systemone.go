@@ -166,6 +166,9 @@ func (h *GatewayHandler) SystemOne(c *gin.Context) {
 			}
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError, account) {
+			return
+		}
 
 		accountRelease := selection.ReleaseFunc
 		if !selection.Acquired {

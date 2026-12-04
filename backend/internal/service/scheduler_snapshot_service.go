@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -186,6 +187,13 @@ func NewSchedulerSnapshotService(
 	}
 }
 
+// isRunModeSimple is retained for outbox retry context compatibility. The
+// retry filter needs the legacy shared-pool behavior, which is narrower than
+// merely selecting simple mode when group isolation is enabled.
+func (s *SchedulerSnapshotService) isRunModeSimple() bool {
+	return s != nil && s.cfg != nil && s.cfg.UsesSharedSimpleModePool()
+}
+
 // SetLocalSnapshotReader must be called before starting workers or serving requests.
 // SetLocalSnapshotReader enables the regional request path. Once configured,
 // ListSchedulableAccounts treats the local view as authoritative and does not
@@ -281,6 +289,11 @@ func (s *SchedulerSnapshotService) ListSchedulableAccounts(ctx context.Context, 
 		if err != nil {
 			logger.LegacyPrintf("service.scheduler_snapshot", "[Scheduler] cache read failed: bucket=%s err=%v", bucket.String(), err)
 		} else if hit {
+			// A shared-mode instance may have populated this bucket before the
+			// operator enabled isolation. Snapshot rows retain group membership.
+			if s.cfg.SimpleModeGroupIsolationEnabled() {
+				cached = slices.DeleteFunc(cached, func(a Account) bool { return !a.matchesSchedulingGroup(groupID) })
+			}
 			return cached, useMixed, nil
 		}
 	}
@@ -392,6 +405,25 @@ func (s *SchedulerSnapshotService) loadAndPublishFallback(ctx context.Context, b
 
 	// 回写与共享结果保留完整的配置池；限时封禁在各调用方读取时按 IsSchedulable 判定（见 loadFallbackAccounts）。
 	return accounts, nil
+}
+
+// hydrateSelectedAccount checks the full account before handing it to the forwarder.
+func (s *SchedulerSnapshotService) hydrateSelectedAccount(ctx context.Context, groupID *int64, account *Account) (*Account, error) {
+	if s == nil || account == nil {
+		return account, nil
+	}
+	hydrated, err := s.GetAccount(ctx, account.ID)
+	if err != nil {
+		return nil, err
+	}
+	if hydrated == nil {
+		return nil, fmt.Errorf("selected account %d not found during hydration", account.ID)
+	}
+	if !accountAllowedByAPIKeyGroup(ctx, hydrated) ||
+		(s.cfg.SimpleModeGroupIsolationEnabled() && !hydrated.matchesSchedulingGroup(groupID)) {
+		return nil, ErrNoAvailableAccounts
+	}
+	return hydrated, nil
 }
 
 func (s *SchedulerSnapshotService) GetAccount(ctx context.Context, accountID int64) (result *Account, resultErr error) {
@@ -929,7 +961,7 @@ func (s *SchedulerSnapshotService) handleAccountEvent(ctx context.Context, accou
 }
 
 func (s *SchedulerSnapshotService) handleGroupEvent(ctx context.Context, groupID *int64, seen map[batchSeenKey]struct{}) error {
-	if groupID == nil || *groupID <= 0 || s.isRunModeSimple() {
+	if groupID == nil || *groupID <= 0 || s.cfg.UsesSharedSimpleModePool() {
 		return nil
 	}
 	if seen != nil {
@@ -961,7 +993,7 @@ func (s *SchedulerSnapshotService) reconcileGroupLifecycle(ctx context.Context, 
 // active 仅 Reopen canonical bucket；missing/inactive 同时 Retire canonical 与已登记历史 bucket；
 // group event 路径只有在权威决策和后续重建全部成功后才会标记 seen。
 func (s *SchedulerSnapshotService) prepareGroupLifecycle(ctx context.Context, groupID int64, knownHistorical []SchedulerBucket) (plan schedulerGroupLifecyclePlan, retErr error) {
-	if groupID <= 0 || s.isRunModeSimple() {
+	if groupID <= 0 || s.cfg.UsesSharedSimpleModePool() {
 		return schedulerGroupLifecyclePlan{}, nil
 	}
 	if s.cache == nil || s.groupRepo == nil {
@@ -1166,7 +1198,7 @@ func (s *SchedulerSnapshotService) prepareBucketWriteTasks(ctx context.Context, 
 	for _, bucket := range buckets {
 		token, err := s.cache.CaptureBucketWriteToken(ctx, bucket)
 		if err != nil {
-			if isStrictOutboxPublication(ctx) && errors.Is(err, ErrSchedulerBucketRetired) && bucket.GroupID > 0 && !s.isRunModeSimple() {
+			if isStrictOutboxPublication(ctx) && errors.Is(err, ErrSchedulerBucketRetired) && bucket.GroupID > 0 && !s.cfg.UsesSharedSimpleModePool() {
 				// A delayed account event can refer to a now-deleted group. Recheck
 				// authority under the existing lifecycle lease; do not reopen it
 				// from the event payload or retain an already-retired group forever.
@@ -1336,16 +1368,15 @@ func (s *SchedulerSnapshotService) rebuildFullSnapshot(ctx context.Context, reas
 		return ErrSchedulerCacheNotReady
 	}
 
-	// 当前模式所需的全局读取必须先成功：桶注册表始终必需，standard 还需活跃分组 ID；
-	// 失败时不执行 Capture/Retire/Reopen 或 DB 查询。
-	// simple 模式不获取分组生命周期权威；standard 的 stale candidate 仍须在租约内 fresh 确认后才能退休。
+	// 所有模式均依赖桶注册表。按分组调度时还要读取活跃分组 ID，
+	// 并在租约内确认分组状态后才可退休历史桶。
 	registered, err := s.cache.ListBuckets(ctx)
 	if err != nil {
 		return err
 	}
 	registered = dedupeBuckets(registered)
 
-	if s.isRunModeSimple() {
+	if s.cfg.UsesSharedSimpleModePool() {
 		canonical := schedulerCanonicalBuckets(0)
 		captured, err := s.captureFullRebuildCanonicalTasks(ctx, canonical)
 		if err != nil {
@@ -1761,7 +1792,7 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 		return nil, ErrSchedulerCacheNotReady
 	}
 	var groupID *int64
-	if !s.isRunModeSimple() && bucket.GroupID > 0 {
+	if !s.cfg.UsesSharedSimpleModePool() && bucket.GroupID > 0 {
 		groupID = &bucket.GroupID
 	}
 	platforms := []string{bucket.Platform}
@@ -1770,7 +1801,7 @@ func (s *SchedulerSnapshotService) loadAccountsFromDB(ctx context.Context, bucke
 	}
 	// Cache the configured pool, as model availability does. Time-based blocks
 	// must be checked on each read so expiry needs no write or outbox event.
-	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, platforms, s.isRunModeSimple())
+	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, groupID, platforms, s.cfg.UsesSharedSimpleModePool())
 	if err != nil || !useMixed {
 		return accounts, err
 	}
@@ -1820,7 +1851,7 @@ func (s *SchedulerSnapshotService) bucketFor(groupID *int64, platform string, mo
 }
 
 func (s *SchedulerSnapshotService) normalizeGroupID(groupID *int64) int64 {
-	if s.isRunModeSimple() {
+	if s.cfg.UsesSharedSimpleModePool() {
 		return 0
 	}
 	if groupID == nil || *groupID <= 0 {
@@ -1830,7 +1861,7 @@ func (s *SchedulerSnapshotService) normalizeGroupID(groupID *int64) int64 {
 }
 
 func (s *SchedulerSnapshotService) normalizeGroupIDs(groupIDs []int64) []int64 {
-	if s.isRunModeSimple() {
+	if s.cfg.UsesSharedSimpleModePool() {
 		return []int64{0}
 	}
 	if len(groupIDs) == 0 {
@@ -1905,10 +1936,6 @@ func (s *SchedulerSnapshotService) withSharedFallbackTimeout(ctx context.Context
 		timeout = time.Duration(s.cfg.Gateway.Scheduling.DbFallbackTimeoutSeconds) * time.Second
 	}
 	return context.WithTimeout(ctx, timeout)
-}
-
-func (s *SchedulerSnapshotService) isRunModeSimple() bool {
-	return s.cfg != nil && s.cfg.RunMode == config.RunModeSimple
 }
 
 func (s *SchedulerSnapshotService) outboxPollInterval() time.Duration {

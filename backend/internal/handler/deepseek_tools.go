@@ -337,10 +337,15 @@ func (h *OpenAIGatewayHandler) DeepseekTools(c *gin.Context, endpoint string) {
 		write(c, http.StatusServiceUnavailable, "api_error", "No available DeepSeek accounts")
 		return
 	}
-	copyFailoverRetryAfter(c, last.ResponseHeaders)
+	applyRateLimitRetryAfter(c, last, h.cfg)
 	status, errType, message := h.mapUpstreamError(last.StatusCode)
 	if last.ClientStatusCode > 0 && last.ClientMessage != "" {
 		status, message = last.ClientStatusCode, last.ClientMessage
+	}
+	if last.StatusCode == http.StatusRequestTimeout && status == http.StatusRequestTimeout && canWriteFailoverRetryAfter(c) {
+		if retryAfter, _, ok := parseFailoverRetryAfter(last.ResponseHeaders); ok {
+			c.Header("Retry-After", retryAfter)
+		}
 	}
 	write(c, status, errType, message)
 }

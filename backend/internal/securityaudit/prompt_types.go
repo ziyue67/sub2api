@@ -73,6 +73,8 @@ type Request struct {
 	UpstreamConfig  *service.ContentModerationConfig
 	SkipPrompt      bool
 	RequestID       string
+	AccountID       int64
+	SkipLegacy      bool
 	UserID          int64
 	Username        string
 	UserEmail       string

@@ -63,7 +63,7 @@ func (s *GatewayService) ProbeAPIKeyGroup(ctx context.Context, group *Group, mod
 	for i := range accounts {
 		account := &accounts[i]
 		if kind == DeepseekToolsGroupKind && (!account.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityDeepseekTools) ||
-			!openAIStickyAccountMatchesGroup(account, &group.ID) || (fileOwner != 0 && fileOwner != account.ID)) {
+			!account.matchesSchedulingGroup(&group.ID) || (fileOwner != 0 && fileOwner != account.ID)) {
 			continue
 		}
 		if !s.isAccountSchedulableForSelection(account) || !s.isGatewayAccountProfitEligible(ctx, account) ||

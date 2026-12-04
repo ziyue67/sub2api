@@ -190,9 +190,14 @@ function mountUsageView(realSelect = false) {
         Select: !realSelect,
         DateRangePicker: true,
         Icon: true,
-        UsageStatsCards: chartStub,
+        UsageStatsCards: { ...chartStub, name: 'UsageStatsCards', props: ['stats'] },
         UsageTable: { ...chartStub, props: ['columns', 'data', 'loading'] },
-        UserErrorRequestsTable: true,
+        UserErrorRequestsTable: {
+          name: 'UserErrorRequestsTable',
+          props: ['rows', 'total', 'loading', 'page', 'pageSize', 'visibleColumnKeys'],
+          emits: ['update:page', 'update:pageSize', 'ipGeoBatchFailed', 'sort'],
+          template: '<div />',
+        },
         UsageApiGuide: true,
         NewFeatureBadge: true,
         ModelDistributionChart: chartStub,
@@ -507,6 +512,118 @@ describe('user UsageView', () => {
       await errors.trigger('click')
       expect(scrollIntoView).toHaveBeenCalledTimes(1)
     } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('invalidates the summary when the key changes and recovers on refresh', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    const cards = () => wrapper.findComponent({ name: 'UsageStatsCards' })
+    expect(cards().props('stats').total_actual_cost).toBe(0.08)
+
+    let rejectStats!: (error: Error) => void
+    getStats.mockReturnValueOnce(new Promise((_, reject) => { rejectStats = reject }))
+    const select = wrapper.findAllComponents(Select).find((item) =>
+      item.props('options').some((option: SelectOption) => option.label === 'All API Keys')
+    )!
+    select.vm.$emit('update:modelValue', 1)
+    select.vm.$emit('change', 1)
+    await flushPromises()
+    expect(cards().exists()).toBe(false)
+
+    rejectStats(new Error('timeout'))
+    await flushPromises()
+    expect(wrapper.text()).toContain('usage.statsUnavailable')
+    getStats.mockResolvedValueOnce({ total_actual_cost: 0 })
+    await wrapper.findAll('button').find((button) => button.text() === 'Refresh')!.trigger('click')
+    await flushPromises()
+    expect(cards().props('stats').total_actual_cost).toBe(0)
+    wrapper.unmount()
+  })
+
+  it('only accepts the current error page response and loading state', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    let resolveFirst!: (result: unknown) => void
+    let rejectSecond!: (error: Error) => void
+    let resolveLatest!: (result: unknown) => void
+    listMyErrorRequests
+      .mockReturnValueOnce(new Promise((resolve) => { resolveFirst = resolve }))
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectSecond = reject }))
+      .mockReturnValueOnce(new Promise((resolve) => { resolveLatest = resolve }))
+    await wrapper.findAll('button').find((button) => button.text() === 'Error records')!.trigger('click')
+    const table = wrapper.getComponent({ name: 'UserErrorRequestsTable' })
+    table.vm.$emit('update:page', 2)
+    table.vm.$emit('update:page', 3)
+    rejectSecond(new Error('obsolete request'))
+    await flushPromises()
+    expect(table.props('loading')).toBe(true)
+    expect(showError).not.toHaveBeenCalled()
+
+    resolveLatest({ items: [{ id: 3 }], total: 55 })
+    await flushPromises()
+    resolveFirst({ items: [{ id: 1 }], total: 10 })
+    await flushPromises()
+    expect(table.props()).toMatchObject({ rows: [{ id: 3 }], total: 55, loading: false })
+    wrapper.unmount()
+  })
+
+  it('waits for Retry-After and retries the same page when export is rate limited', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    query.mockClear()
+    query.mockRejectedValueOnce({ status: 429, code: 'RATE_LIMITED', retry_after_seconds: 2 })
+    const originalCreateObjectURL = window.URL.createObjectURL
+    const originalRevokeObjectURL = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:usage-export') as typeof window.URL.createObjectURL
+    window.URL.revokeObjectURL = vi.fn(() => {}) as typeof window.URL.revokeObjectURL
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.useFakeTimers()
+
+    try {
+      const exporting = (wrapper.vm as any).exportToCSV()
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(query).toHaveBeenCalledTimes(1)
+      expect(wrapper.findComponent(ExportProgressDialog).props('notice')).toBe('usage.exportRateLimitedWait')
+
+      await vi.advanceTimersByTimeAsync(1)
+      await exporting
+      expect(query).toHaveBeenCalledTimes(2)
+      expect(query.mock.calls[1]).toEqual(query.mock.calls[0])
+      expect(clickSpy).toHaveBeenCalled()
+      expect(showSuccess).toHaveBeenCalledWith('Export success')
+      expect(showError).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      window.URL.createObjectURL = originalCreateObjectURL
+      window.URL.revokeObjectURL = originalRevokeObjectURL
+      clickSpy.mockRestore()
+      wrapper.unmount()
+    }
+  })
+
+  it('fails the export after repeated rate limiting', async () => {
+    const wrapper = mountUsageView()
+    await flushPromises()
+    query.mockClear()
+    query.mockRejectedValue({ status: 429, code: 'RATE_LIMITED', retry_after_seconds: 1 })
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    vi.useFakeTimers()
+
+    try {
+      const exporting = (wrapper.vm as any).exportToCSV()
+      await vi.advanceTimersByTimeAsync(3000)
+      await exporting
+      expect(query).toHaveBeenCalledTimes(4)
+      expect(clickSpy).not.toHaveBeenCalled()
+      expect(showError).toHaveBeenCalledWith('Export failed')
+      expect((wrapper.vm as any).exporting).toBe(false)
+    } finally {
+      vi.useRealTimers()
+      vi.mocked(console.error).mockRestore()
+      clickSpy.mockRestore()
       wrapper.unmount()
     }
   })

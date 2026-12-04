@@ -135,7 +135,7 @@ func (s *GeminiMessagesCompatService) SelectAccountForModelsEndpoints(ctx contex
 	// Model-list requests use a separate account-selection path from normal
 	// generateContent traffic.  It still has to carry the selected account's
 	// lane so a configured proxy lane is not lost before the models forward.
-	return s.projectGeminiLaneSelection(ctx, selected, "")
+	return s.projectGeminiLaneSelection(withSchedulingHydrationGroup(ctx, groupID), selected, "")
 }
 
 // modelsEndpointAccountRank 返回账号在模型接口选号中的优先级，数值越小越优先，顺序见 SelectAccountForModelsEndpoints。

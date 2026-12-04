@@ -123,26 +123,61 @@ func TestOpenAIResponsesCompactStandaloneContextBoundary(t *testing.T) {
 					c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(string(body)))
 					c.Request.Header.Set("Content-Type", "application/json")
 					h.Responses(c)
-					if name == "editor_selection" {
-						require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
-						require.Contains(t, recorder.Body.String(), "standalone agent context")
-						require.Zero(t, upstream.sends, "unrepresentable independent input must stop before any send")
-						return
-					}
 					require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 					require.Equal(t, 1, upstream.sends)
+					require.Len(t, gjson.GetBytes(upstream.body, "input").Array(), 2)
 					require.Equal(t, "message", gjson.GetBytes(upstream.body, "input.0.type").String())
 					require.Equal(t, "user", gjson.GetBytes(upstream.body, "input.0.role").String())
-					require.Contains(t, gjson.GetBytes(upstream.body, "input.0.content.0.text").String(), "<external_"+name+">")
+					expectedText := "<external_" + name + ">fixture editor context</external_" + name + ">"
+					if name == "codex_apps_open_page" {
+						expectedText = "<external_" + name + ">\n{\"page_id\":null}\n</external_" + name + ">"
+					}
+					require.Equal(t, expectedText, gjson.GetBytes(upstream.body, "input.0.content.0.text").String())
 					for _, field := range []string{"call_id", "tool_call_id", "id", "namespace"} {
 						require.False(t, gjson.GetBytes(upstream.body, "input.0."+field).Exists(), field)
 					}
+					require.JSONEq(t, gjson.GetBytes(body, "input.1").Raw, gjson.GetBytes(upstream.body, "input.1").Raw)
 				})
 			}
 		}
 	}
 }
 
+func TestOpenAIResponsesCompactRejectsMalformedKnownPageContext(t *testing.T) {
+	for _, accountType := range []string{service.AccountTypeOAuth, service.AccountTypeAPIKey} {
+		for _, withID := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/id=%t", accountType, withID), func(t *testing.T) {
+				item := map[string]any{
+					"type":      "function_call_output",
+					"namespace": "agent",
+					"name":      "codex_apps_selected_page_part_0_of_1",
+					"output":    "Companion Page snapshot part 0 of 1:\n{}",
+				}
+				if withID {
+					item["id"] = "fco_fixture_context"
+				}
+				body, err := json.Marshal(map[string]any{
+					"model": "gpt-5.1",
+					"input": []any{item, map[string]any{"role": "user", "content": "Summarize the supplied task."}},
+				})
+				require.NoError(t, err)
+				upstream := &codexPageContextUpstream{}
+				h := newOpenAIResponsesFailoverTestHandler(t, upstream, service.Account{
+					ID: 1, Platform: service.PlatformOpenAI, Type: accountType, Status: service.StatusActive, Schedulable: true,
+					Credentials: map[string]any{"api_key": "synthetic", "access_token": "synthetic"},
+					Extra:       map[string]any{"openai_compact_supported": true},
+				})
+				c, recorder := newOpenAIResponsesFailoverTestContext(t, nil)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses/compact", strings.NewReader(string(body)))
+				c.Request.Header.Set("Content-Type", "application/json")
+				h.Responses(c)
+				require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+				require.Contains(t, recorder.Body.String(), "standalone agent context")
+				require.Zero(t, upstream.sends, "malformed independent input must stop before any send")
+			})
+		}
+	}
+}
 func TestNormalizeCodexPageContextPreservesHistoryAndOrder(t *testing.T) {
 	const history = `{"type":"function_call","name":"lookup","call_id":"call-1","arguments":"{}"},{"type":"function_call_output","call_id":"call-1","output":"done"},{"type":"item_reference","id":"item-1"}`
 	body := []byte(`{"model":"gpt-5.5","previous_response_id":"resp-1","metadata":{"integer":9007199254740993},"input":[{"role":"developer","content":"before"},` + codexPageContextInput + `,` + history + `,{"role":"user","content":"after"}]}`)
@@ -180,7 +215,7 @@ func TestNormalizeCodexPageContextRecognizesOnlyKnownEnvelopes(t *testing.T) {
 		{name: "snapshot", tool: "codex_apps_selected_page_part_1_of_1", output: "Companion Page snapshot part 1 of 1:\n{\"page_id\":null,\"document_view\":null}", change: true},
 		{name: "first chunk", tool: "codex_apps_selected_page_part_1_of_2", output: "Companion Page snapshot part 1 of 2:\n{\"document_view\":\"Example", change: true},
 		{name: "second chunk", tool: "codex_apps_selected_page_part_2_of_2", output: "Companion Page snapshot part 2 of 2:\n content\"}", change: true},
-		{name: "other tool", tool: "codex_apps_other", output: `{"page_id":null}`},
+		{name: "new agent context", tool: "codex_apps_other", output: `{"page_id":null}`, change: true},
 		{name: "invalid open JSON", tool: "codex_apps_open_page", output: `{"page_id":null`},
 		{name: "missing page id", tool: "codex_apps_open_page", output: `{}`},
 		{name: "empty page id", tool: "codex_apps_open_page", output: `{"page_id":" "}`},
@@ -205,7 +240,11 @@ func TestNormalizeCodexPageContextRecognizesOnlyKnownEnvelopes(t *testing.T) {
 			got, changed := normalizeCodexUntrustedContext(body)
 			require.Equal(t, tt.change, changed)
 			if changed {
-				require.Equal(t, "<external_"+tt.tool+">\n"+tt.output.(string)+"\n</external_"+tt.tool+">", gjson.GetBytes(got, "input.0.content.0.text").String())
+				want := "<external_" + tt.tool + ">\n" + tt.output.(string) + "\n</external_" + tt.tool + ">"
+				if tt.tool == "codex_apps_other" {
+					want = "<external_" + tt.tool + ">" + tt.output.(string) + "</external_" + tt.tool + ">"
+				}
+				require.Equal(t, want, gjson.GetBytes(got, "input.0.content.0.text").String())
 			} else {
 				require.Equal(t, body, got)
 			}

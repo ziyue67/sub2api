@@ -1,7 +1,10 @@
 <template>
   <AppLayout>
     <div class="space-y-6">
-      <UsageStatsCards v-if="showUsageControls" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <UsageStatsCards v-if="showUsageControls && usageStats" :stats="usageStats" :show-account-cost="false" :strike-standard-cost="true" />
+      <p v-else-if="showUsageControls" class="card p-4 text-sm text-gray-500" role="status">
+        {{ endpointStatsLoading ? t('common.loading') : t('usage.statsUnavailable') }}
+      </p>
 
       <div v-if="showUsageControls" class="space-y-4">
         <div class="card p-4">
@@ -360,6 +363,7 @@ const applyErrorFilters = () => {
 let logsController: AbortController | undefined
 let chartReqSeq = 0
 let statsReqSeq = 0
+let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
 const defaultRange = getLast24HourRange()
@@ -493,6 +497,7 @@ const loadLogs = async () => {
 
 const loadStats = async () => {
   const seq = ++statsReqSeq
+  usageStats.value = null
   endpointStatsLoading.value = true
   try {
     const stats = await usageAPI.getStats(normalizedFilters.value)
@@ -919,6 +924,7 @@ const loadFilterOptions = async () => {
 
 let errorController: AbortController | undefined
 const invalidateErrorRows = () => {
+  ++errorReqSeq
   errorController?.abort()
   errorController = undefined
   errorRows.value = []
@@ -936,6 +942,7 @@ const resetErrorRows = () => {
 }
 
 const loadErrors = async () => {
+  const seq = ++errorReqSeq
   errorController?.abort()
   const controller = new AbortController()
   errorController = controller
@@ -953,17 +960,17 @@ const loadErrors = async () => {
       sort_by: errorSortBy.value,
       sort_order: errorSortOrder.value,
     }, { signal: controller.signal })
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || seq !== errorReqSeq) return
     errorRows.value = resp.items
     errorTotal.value = resp.total
   } catch (error) {
-    if (controller.signal.aborted) return
+    if (controller.signal.aborted || seq !== errorReqSeq) return
     errorRows.value = []
     errorTotal.value = 0
     console.error('[UsageView] loadErrors failed:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    if (!controller.signal.aborted) {
+    if (!controller.signal.aborted && seq === errorReqSeq) {
       errorController = undefined
       errorLoading.value = false
     }
@@ -1031,6 +1038,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  ++errorReqSeq
   filterController?.abort()
   logsController?.abort()
   errorController?.abort()
