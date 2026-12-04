@@ -1378,7 +1378,7 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		return accountIDs, nil
 	}
 
-	changes, unconditional, lastWriteChunk := c.planSchedulerAccountWrites(ctx, writes, chunkSize)
+	changes, _, lastWriteChunk := c.planSchedulerAccountWrites(ctx, writes, chunkSize)
 	if lastWriteChunk < 0 {
 		return accountIDs, nil
 	}
@@ -1404,6 +1404,18 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		for offset := range chunk {
 			change := changes[start+offset]
 			if !change.fullChanged && !change.metaChanged {
+				// Skipping the payload rewrite must not preserve an obsolete TTL:
+				// re-writing only the metadata key clears it exactly like the old
+				// unconditional SET GET path, without touching the full record.
+				write := chunk[offset]
+				metaWrites = append(metaWrites, metaWrite{
+					platform: write.platform,
+					previous: pipe.GetSet(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload), //nolint:staticcheck // Redis 6.0 compatibility; replacement options require Redis 6.2.
+				})
+				queued++
+				if !slices.Contains(platforms, write.platform) {
+					platforms = append(platforms, write.platform)
+				}
 				continue
 			}
 			write := chunk[offset]
@@ -1412,15 +1424,13 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 				queued++
 			}
 			if change.metaChanged {
-				if unconditional {
-					metaWrites = append(metaWrites, metaWrite{
-						platform: write.platform,
-						previous: pipe.GetSet(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload), //nolint:staticcheck // Redis 6.0 compatibility; replacement options require Redis 6.2.
-					})
-				} else {
-					pipe.Set(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload, 0)
-					platformChanged = platformChanged || change.platformChanged
-				}
+				// Always replace through GETSET: besides returning the previous
+				// platform value it clears an obsolete TTL on an existing metadata
+				// key, exactly like SET GET did when every account was rewritten.
+				metaWrites = append(metaWrites, metaWrite{
+					platform: write.platform,
+					previous: pipe.GetSet(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload), //nolint:staticcheck // Redis 6.0 compatibility; replacement options require Redis 6.2.
+				})
 				queued++
 			}
 			if !slices.Contains(platforms, write.platform) {
