@@ -42,6 +42,26 @@ func issue985Postgres(t *testing.T) *sql.DB {
 	return db
 }
 
+func TestIssue985ClaudeNonStreamSettlementUncertainUsagePostgres(t *testing.T) {
+	db := issue985Postgres(t)
+	testClaudeNonStreamUncertainUsage(t, repository.NewUsageBillingRepository(nil, db))
+	var requestID string
+	var apiKeyID, accountID int64
+	err := db.QueryRowContext(t.Context(), `
+		SELECT request_id, api_key_id, account_id FROM claude_nonstream_unsettled
+		WHERE upstream_request_id = 'provider-fixture-delayed-bill' AND reason = 'final_usage_unavailable'
+	`).Scan(&requestID, &apiKeyID, &accountID)
+	require.NoError(t, err)
+	require.Equal(t, int64(9302), apiKeyID)
+	require.Equal(t, int64(9301), accountID)
+	var charges int
+	err = db.QueryRowContext(t.Context(), `
+		SELECT COUNT(*) FROM usage_billing_events WHERE request_id = $1 AND api_key_id = $2
+	`, requestID, apiKeyID).Scan(&charges)
+	require.NoError(t, err)
+	require.Zero(t, charges)
+}
+
 func TestIssue985PostgresBilling(t *testing.T) {
 	db := issue985Postgres(t)
 	ctx := context.Background()

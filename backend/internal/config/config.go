@@ -1290,6 +1290,8 @@ type GatewayConfig struct {
 	// 等待上游响应头的超时时间（秒），0表示无超时
 	// 注意：这不影响流式数据传输，只控制等待响应头的时间
 	ResponseHeaderTimeout int `mapstructure:"response_header_timeout"`
+	// ClaudeNonStreamSettlementAPIKeyIDs permits opted-in native Claude requests to finish after disconnect.
+	ClaudeNonStreamSettlementAPIKeyIDs []int64 `mapstructure:"claude_non_stream_settlement_api_key_ids"`
 	// OpenAIResponseHeaderTimeout: OpenAI/Codex 上游等待响应头的超时时间（秒）。
 	// 默认 0（禁用）；显式配置正数以启用该超时。
 	OpenAIResponseHeaderTimeout int `mapstructure:"openai_response_header_timeout"`
@@ -2866,6 +2868,7 @@ func setDefaults() {
 
 	// Gateway
 	viper.SetDefault("gateway.response_header_timeout", 600) // 600秒(10分钟)等待上游响应头，LLM高负载时可能排队较久
+	viper.SetDefault("gateway.claude_non_stream_settlement_api_key_ids", []int64{})
 	viper.SetDefault("gateway.openai_response_header_timeout", 0)
 	viper.SetDefault("gateway.disable_openai_transport_error_cooldown", false)
 	viper.SetDefault("gateway.grok_response_header_timeout", 120)
@@ -3952,6 +3955,11 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.ResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.response_header_timeout must be non-negative")
+	}
+	for _, id := range c.Gateway.ClaudeNonStreamSettlementAPIKeyIDs {
+		if id <= 0 {
+			return fmt.Errorf("gateway.claude_non_stream_settlement_api_key_ids must contain positive API key IDs")
+		}
 	}
 	if c.Gateway.OpenAIResponseHeaderTimeout < 0 {
 		return fmt.Errorf("gateway.openai_response_header_timeout must be non-negative")
