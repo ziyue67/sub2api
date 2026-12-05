@@ -306,6 +306,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var claudeStreamUsageIncomplete bool
 	if input.RequestStream {
 		var recoveryResult *streamingResult
 		var recoveryErr error
@@ -326,6 +327,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
+		claudeStreamUsageIncomplete = streamResult.finalUsageMissing
 	} else {
 		usage, err = s.handleNonStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account)
 		if err != nil {
@@ -353,6 +355,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		Duration:                      time.Since(input.StartTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		claudeStreamUsageIncomplete:   claudeStreamUsageIncomplete,
 	}, nil
 }
 

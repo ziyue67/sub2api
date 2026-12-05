@@ -50,6 +50,7 @@ type anthropicCompatStream struct {
 	inputUsageSeen  bool
 	outputUsageSeen bool
 	finalUsageSeen  bool
+	endingUsageSeen bool // Valid output count in a message_delta with a stop reason.
 	usageSeen       bool
 	protocolFailure string
 	// upstreamErr* 记录上游流内的 error 事件；收到后调用方结束读取。
@@ -199,6 +200,7 @@ func (st *anthropicCompatStream) observe(event *apicompat.AnthropicStreamEvent, 
 			if key == "output_tokens" {
 				st.outputUsageSeen = true
 				st.finalUsageSeen = st.finalUsageSeen || event.Type == "message_delta"
+				st.endingUsageSeen = st.endingUsageSeen || (event.Type == "message_delta" && strings.TrimSpace(gjson.Get(payload, "delta.stop_reason").String()) != "")
 			} else {
 				st.inputUsageSeen = true
 			}

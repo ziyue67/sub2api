@@ -498,7 +498,7 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 	}()
 
 	result := func() *streamingResult {
-		return &streamingResult{usageObserved: status.usageSeen, usageUnavailable: !status.usageSeen, usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}
+		return &streamingResult{usageObserved: status.usageSeen, usageUnavailable: !status.usageSeen, usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected, finalUsageMissing: status.missingFinalOutputUsage()}
 	}
 	fail := func() (*streamingResult, error) {
 		status.clientDisconnected = clientDisconnected
@@ -628,6 +628,7 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 			return fail()
 		}
 		if clientDisconnected && !time.Now().Before(drainDeadline) {
+			status.recoverBufferedEndingUsage(pendingLines, usage)
 			status.readErr = context.DeadlineExceeded
 			return fail()
 		}
@@ -636,6 +637,7 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 		}
 		select {
 		case <-drainCh:
+			status.recoverBufferedEndingUsage(pendingLines, usage)
 			status.readErr = context.DeadlineExceeded
 			return fail()
 		case ev, ok := <-events:
@@ -667,6 +669,7 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 				return result(), nil
 			}
 			if ev.err != nil {
+				status.recoverBufferedEndingUsage(pendingLines, usage)
 				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
 					markDisconnected()
 				}

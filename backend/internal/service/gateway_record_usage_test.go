@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -116,6 +117,54 @@ func TestGatewayServiceRecordUsage_BillingUsesDetachedContext(t *testing.T) {
 	require.NoError(t, userRepo.lastCtxErr)
 	require.Equal(t, 1, quotaSvc.quotaCalls)
 	require.NoError(t, quotaSvc.lastQuotaCtxErr)
+}
+
+type claudeStreamBillingTestRepo struct {
+	openAIRecordUsageBillingRepoStub
+	entries []ClaudeStreamUnsettled
+	ctxErr  error
+}
+
+func (repo *claudeStreamBillingTestRepo) RecordClaudeStreamUnsettled(ctx context.Context, entry ClaudeStreamUnsettled) error {
+	repo.entries = append(repo.entries, entry)
+	repo.ctxErr = ctx.Err()
+	return nil
+}
+
+func TestGatewayServiceRecordUsage_PartialClaudeStreamRetainsReconciliationReceipt(t *testing.T) {
+	for _, missingFinalUsage := range []bool{true, false} {
+		usageRepo := &openAIRecordUsageLogRepoStub{}
+		billingRepo := &claudeStreamBillingTestRepo{openAIRecordUsageBillingRepoStub: openAIRecordUsageBillingRepoStub{result: &UsageBillingApplyResult{Applied: true}}}
+		svc := newGatewayRecordUsageServiceWithBillingRepoForTest(usageRepo, billingRepo, &openAIRecordUsageUserRepoStub{}, &openAIRecordUsageSubRepoStub{})
+		ctx := context.WithValue(context.Background(), ctxkey.ClientRequestID, "client-req")
+		ctx, cancel := context.WithCancel(ctx)
+		cancel()
+
+		err := svc.RecordUsage(ctx, &RecordUsageInput{
+			Result: &ForwardResult{
+				Usage: ClaudeUsage{InputTokens: 9, OutputTokens: 1},
+				Model: "claude-sonnet-4", Stream: true, ClientDisconnect: true,
+				claudeStreamUsageIncomplete: missingFinalUsage,
+				UpstreamHeaders:             http.Header{"X-Oneapi-Request-Id": {"vendor-receipt"}},
+			},
+			APIKey: &APIKey{ID: 501}, User: &User{ID: 601},
+			Account: &Account{ID: 701, Platform: PlatformAnthropic},
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, billingRepo.calls, "normal billing must execute once")
+		require.Equal(t, 1, usageRepo.lastLog.OutputTokens)
+		if missingFinalUsage {
+			require.Len(t, billingRepo.entries, 1)
+			require.NoError(t, billingRepo.ctxErr)
+			entry := billingRepo.entries[0]
+			require.Equal(t, "client:client-req", entry.RequestID)
+			require.Equal(t, "vendor-receipt", entry.UpstreamRequestID)
+			require.Equal(t, 1, entry.ObservedOutputTokens)
+			require.True(t, entry.ClientDisconnected)
+		} else {
+			require.Empty(t, billingRepo.entries)
+		}
+	}
 }
 
 func TestGatewayServiceRecordUsage_BillingFingerprintIncludesRequestPayloadHash(t *testing.T) {

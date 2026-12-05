@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -123,6 +124,7 @@ func TestGatewayService_Forward_StreamMissingTerminalPreservesPartialUsage(t *te
 	require.Equal(t, 11, result.Usage.InputTokens)
 	require.Equal(t, 7, result.Usage.CacheReadInputTokens)
 	require.Equal(t, 5, result.Usage.OutputTokens)
+	require.True(t, result.claudeStreamUsageIncomplete, "an interim cumulative count does not settle an interrupted stream")
 	require.Equal(t, "rid-partial", result.RequestID)
 	require.NotNil(t, result.FirstTokenMs)
 }
@@ -156,6 +158,40 @@ func TestGatewayService_Forward_StreamReadErrorAfterOutputPreservesPartialUsage(
 	require.NotNil(t, result, "已写出内容后的读错误必须保留部分 usage")
 	require.Equal(t, 9, result.Usage.InputTokens)
 	require.Equal(t, 4, result.Usage.CacheCreationInputTokens)
+}
+
+func TestGatewayService_Forward_StreamReadErrorKeepsBufferedFinalUsage(t *testing.T) {
+	for _, passthrough := range []bool{false, true} {
+		t.Run(fmt.Sprintf("passthrough=%t", passthrough), func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+			body := []byte(`{"model":"claude-sonnet-4-6","stream":true,"messages":[{"role":"user","content":"hello"}]}`)
+			parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
+			require.NoError(t, err)
+			// The upstream wrote a full JSON usage event, but the connection reset
+			// before the blank line that would dispatch it as a client SSE event.
+			payload := "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":9,\"output_tokens\":1}}}\n\n" +
+				"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":37}}\n"
+			svc := newForwardPartialUsageServiceForTest(&anthropicHTTPUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"text/event-stream"}},
+				Body:       &streamReadCloser{payload: []byte(payload), err: io.ErrUnexpectedEOF},
+			}})
+			account := newAnthropicOAuthAccountForPartialUsageTest()
+			if passthrough {
+				account.Type = AccountTypeAPIKey
+				account.Credentials = map[string]any{"api_key": "test-key"}
+				account.Extra = map[string]any{"anthropic_passthrough": true}
+			}
+			result, err := svc.Forward(c.Request.Context(), c, account, parsed)
+			require.Error(t, err)
+			require.NotNil(t, result)
+			require.Equal(t, 37, result.Usage.OutputTokens)
+			require.False(t, result.claudeStreamUsageIncomplete)
+			require.NotContains(t, rec.Body.String(), `"output_tokens":37`)
+		})
+	}
 }
 
 func TestGatewayService_Forward_StreamErrorWithoutUsageReturnsNilResult(t *testing.T) {
