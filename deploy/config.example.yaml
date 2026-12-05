@@ -313,6 +313,11 @@ gateway:
   # Timeout for waiting upstream response headers (seconds)
   # 等待上游响应头超时时间（秒）
   response_header_timeout: 600
+  # Opt in by API key ID for native non-stream Anthropic Messages requests.
+  # The gateway can collect final usage up to 12 minutes from upstream dispatch.
+  # Clients may send Idempotency-Key to reject repeats of the same key for 24 hours.
+  # Uncertain outcomes are recorded in claude_nonstream_unsettled for reconciliation.
+  claude_non_stream_settlement_api_key_ids: []
   # OpenAI/Codex upstream response header timeout (seconds; default 0=disabled; positive values opt in)
   # OpenAI/Codex 等待上游响应头超时时间（秒；默认 0=禁用，显式配置正数以启用）
   # Saved admin enabled/disabled settings and seconds override this default.

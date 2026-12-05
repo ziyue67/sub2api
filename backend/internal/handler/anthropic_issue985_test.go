@@ -71,9 +71,9 @@ func (b *issue985Billing) snapshot() []service.UsageBillingEvent {
 
 // Uses production GatewayHandler, account selection, request converter, real HTTP
 // upstream and client transports, and RecordUsage. No panic-recovery middleware.
-func issue985Gateway(t *testing.T, upstreamURL string, billing service.UsageBillingRepository) (*httptest.Server, <-chan struct{}) {
+func issue985Gateway(t *testing.T, upstreamURL string, billing service.UsageBillingRepository, settlementKeyIDs ...int64) (*httptest.Server, <-chan struct{}) {
 	t.Helper()
-	cfg := &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 2}}
+	cfg := &config.Config{Gateway: config.GatewayConfig{StreamDataIntervalTimeout: 2, ClaudeNonStreamSettlementAPIKeyIDs: settlementKeyIDs}}
 	cfg.Default.RateMultiplier = 1
 	cfg.Security.URLAllowlist.AllowPrivateHosts = true
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
@@ -96,6 +96,8 @@ func issue985Gateway(t *testing.T, upstreamURL string, billing service.UsageBill
 		c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: 9303})
 		if strings.HasPrefix(c.Request.URL.Path, "/v1/chat/") {
 			h.ChatCompletions(c)
+		} else if c.Param("endpoint") == "messages" {
+			h.Messages(c)
 		} else {
 			h.Responses(c)
 		}
