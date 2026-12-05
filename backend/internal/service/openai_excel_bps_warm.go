@@ -70,15 +70,15 @@ func (s *OpenAIGatewayService) StartBPSWarmPool() {
 		defer close(done)
 		ticker := time.NewTicker(excelBPSWarmSyncInterval)
 		defer ticker.Stop()
+		s.safeSyncBPSWarmPool(ctx, true)
 		for {
-			if ctx.Err() != nil {
-				return
-			}
-			s.safeSyncBPSWarmPool(ctx)
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				s.safeSyncBPSWarmPool(ctx, true)
+			case <-mihomo.BPSRequestRechecks():
+				s.safeSyncBPSWarmPool(ctx, false)
 			}
 		}
 	}()
@@ -118,12 +118,12 @@ func (s *OpenAIGatewayService) syncBPSWarmPool(ctx context.Context) {
 	groups := make(map[int64][]int64)
 	for i := range accounts {
 		a, _ := effectiveExcelBPSWarmAccount(&accounts[i])
-		if a.IsActive() && a.Schedulable && a.OpenAIRequestProxyEnabled() {
+		if a.IsActive() && a.OpenAIRequestProxyEnabled() {
 			groups[a.ID] = a.OpenAIRequestProxyIDs()
 		}
 	}
 	mihomo.SetBPSStaticRequestGroups(groups)
-	if static > 0 {
+	if static > 0 || len(groups) > 0 {
 		proxyCtx, stop := context.WithTimeout(ctx, 5*time.Second)
 		s.refreshExcelBPSIPPool(proxyCtx)
 		stop()
@@ -133,11 +133,15 @@ func (s *OpenAIGatewayService) syncBPSWarmPool(ctx context.Context) {
 }
 
 // A maintenance failure must not crash the request-serving process.
-func (s *OpenAIGatewayService) safeSyncBPSWarmPool(ctx context.Context) {
+func (s *OpenAIGatewayService) safeSyncBPSWarmPool(ctx context.Context, refreshMembership bool) {
 	defer func() {
 		if recover() != nil {
 			logger.FromContext(ctx).Error("excel_bps.warm_pool_refresh_panicked")
 		}
 	}()
+	if !refreshMembership {
+		mihomo.RecheckBPSRequestPool(ctx)
+		return
+	}
 	s.syncBPSWarmPool(ctx)
 }

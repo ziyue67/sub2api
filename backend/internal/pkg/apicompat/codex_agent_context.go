@@ -131,6 +131,9 @@ func isCodexContext(item gjson.Result) bool {
 		return false
 	}
 	name := item.Get("name").String()
+	if !knownCodexContextName(name) {
+		return true
+	}
 	if codexStandaloneContextName(name) {
 		if name == "untrusted_content" {
 			return true

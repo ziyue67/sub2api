@@ -4,6 +4,16 @@
  * browser; use a new ID to announce the feature again in a later release.
  */
 export const NEW_FEATURE_NOTICES = {
+  moderationExcludedAccounts: 'moderation-excluded-accounts-20261202',
+  codexHiddenAutoModes: 'codex-hidden-auto-modes-20261202',
+  accountSchedulingThresholds: 'account-scheduling-thresholds-20261202',
+  cryptoRateBinance: 'crypto-rate-binance-c2c-20261202',
+  cryptoRateLock: 'crypto-rate-manual-lock-20261202',
+  cryptoRateAdjustment: 'crypto-rate-fixed-adjustment-20261202',
+  errorRequestInsights: 'error-request-insights-20261202',
+  aiOpsFoundation: 'ai-ops-foundation-emergency-20261202',
+  oauthInitialRPM: 'oauth-initial-rpm-20261201',
+  accountRPMDefault: 'account-rpm-default-200-20261201',
   channelResponseModel: 'channel-response-model-20261129',
   accountUpstreamErrors: 'account-upstream-errors-20261129',
   proxyExitObservation: 'proxy-exit-observation-20261129',
@@ -117,4 +127,6 @@ export const NEW_FEATURE_NOTICES = {
   cacheTtlBillingFromRequest: 'anthropic-apikey-cache-ttl-billing-from-request-initial-announcement',
   accountProbePenalty: 'account-claude-probe-penalty-initial-announcement',
   resendEmailProvider: 'resend-transactional-email-provider-v1',
+  ipRiskManagedWhitelist: 'ip-risk-managed-whitelist-v1',
+  ipRiskAccessRecords: 'ip-risk-access-records-tab-v1',
 } as const

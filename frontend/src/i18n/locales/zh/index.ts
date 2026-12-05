@@ -23,6 +23,7 @@ import qualityOps from './qualityOps'
 import controlledExperiments from './controlledExperiments'
 import accountOps from './accountOps'
 import aiOps from './aiOps'
+import aiOpsFoundation from './aiOpsFoundation'
 import aiOpsControl from './aiOpsControl'
 import openaiRelogin from './openaiRelogin'
 import pelicanTests from './pelicanTests'
@@ -52,7 +53,10 @@ import latencyObservability from './latencyObservability'
 
 import autoConfig from './autoConfig'
 
+import errorInsights from './errorInsights'
+
 export default {
+  errorInsights,
   imageUsage,
   coupon,
   ...qqbot,
@@ -79,6 +83,7 @@ export default {
   controlledExperiments,
   accountOps,
   aiOps,
+  aiOpsFoundation,
   aiOpsControl,
   openaiRelogin,
   pelicanTests,

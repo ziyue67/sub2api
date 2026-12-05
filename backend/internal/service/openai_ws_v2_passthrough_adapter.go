@@ -25,6 +25,8 @@ import (
 )
 
 type openAIWSClientFrameConn struct {
+	displayFilter        openAIRecoveryDisplayFilter
+	displayMu            sync.Mutex
 	conn                 *coderws.Conn
 	reader               *openAIWSIngressReader
 	controlCtx           context.Context
@@ -694,6 +696,8 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 	if c == nil || c.conn == nil {
 		return errOpenAIWSConnClosed
 	}
+	c.displayMu.Lock()
+	defer c.displayMu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -717,9 +721,18 @@ func (c *openAIWSClientFrameConn) WriteFrame(ctx context.Context, msgType coderw
 	if c.controlCtx != nil {
 		ctx = requestcapture.WithSession(ctx, requestcapture.FromContext(c.controlCtx))
 	}
-	return c.agentRecovery.write(payload, func() error {
-		return WriteCapturedWSClient(ctx, c.conn, msgType, payload)
-	})
+	frames := [][]byte{payload}
+	if msgType == coderws.MessageText {
+		frames = c.displayFilter.process(payload)
+	}
+	for _, visible := range frames {
+		if err := c.agentRecovery.write(visible, func() error {
+			return WriteCapturedWSClient(ctx, c.conn, msgType, visible)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *openAIWSClientFrameConn) Close() error {
@@ -1019,9 +1032,31 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
 		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
+		if isOpenAIExplicitAccountCredential401(statusCode, handshakeHeaders, responseBody) {
+			failure := s.newOpenAIHTTPAccountFailoverError(account, statusCode, handshakeHeaders, responseBody,
+				"Upstream account credentials rejected", true, false)
+			if ctx.Err() != nil || !OpenAIWSAgentRecoveryCanRetry(ctx) || OpenAIAgentRecoveryNoReplay(ctx) ||
+				!s.openAIWSAccountReplayPayloadPortable(originalFirstClientMessage) ||
+				!s.openAIWSAccountReplayPayloadPortable(firstClientMessage) {
+				return newOpenAIWSCurrentTurnFailoverError(failure, nil)
+			}
+			return failure
+		}
 		if statusCode == http.StatusTooManyRequests {
-			s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
-			return s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, nil, err.Error())
+			explicit := isOpenAIExplicitQuota429(statusCode, handshakeHeaders, responseBody)
+			var refusal []byte
+			if explicit {
+				refusal = responseBody
+				s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, handshakeHeaders, refusal, capturedSessionModel)
+			} else {
+				s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
+			}
+			failure := s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, refusal, err.Error())
+			if s.openAILegacyCompatibility() && (ctx.Err() != nil || !OpenAIWSAgentRecoveryCanRetry(ctx) ||
+				!s.openAIWSAccountReplayPayloadPortable(originalFirstClientMessage) || !s.openAIWSAccountReplayPayloadPortable(firstClientMessage)) {
+				return newOpenAIWSCurrentTurnFailoverError(failure, nil)
+			}
+			return failure
 		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}
@@ -1090,6 +1125,10 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		}
 	}()
 	turnLifecycle := newOpenAIWSPassthroughTurnLifecycle(true)
+	replayHistory := &openAIWSAccountReplayHistory{service: s}
+	if s.openAILegacyCompatibility() {
+		replayHistory.begin(originalFirstClientMessage)
+	}
 	var acceptedTurnStartedAt atomic.Pointer[time.Time]
 	var acceptedTurnForwardAt atomic.Pointer[time.Time]
 	var acceptedQueueArrival atomic.Pointer[time.Time]
@@ -1112,7 +1151,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			return restoreCodexToolNamesFromContext(c, payload)
 		},
 		rewriteModelsETag: func(payload []byte) []byte {
-			return rewriteCodexResponseMetadataModelsETag(getOpenAIGroupIDFromContext(c), payload)
+			return rewriteCodexResponseMetadataModelsETag(c, payload)
 		},
 	}
 	// Read/filter and the subsequent upstream write share one relay goroutine.
@@ -1137,6 +1176,11 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			}
 			eventType := strings.TrimSpace(gjson.GetBytes(payload, "type").String())
 			isResponseCreate := eventType == "response.create"
+			if s.openAILegacyCompatibility() && !isResponseCreate {
+				// A client cancel or session/conversation mutation closes the
+				// replay window, even if it leaves the socket connected.
+				replayHistory.invalidate()
+			}
 			responseCreateAt := time.Time{}
 			responseFrameAt := time.Time{}
 			acceptedTurn := false
@@ -1398,6 +1442,9 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 				acceptedTurn = true
 			}
 			if acceptedTurn {
+				if s.openAILegacyCompatibility() {
+					replayHistory.begin(clientPayload)
+				}
 				pendingAgentSource = clientPayload
 				// The frame is cleared for the upstream write that follows the
 				// relay's read; from here a terminal settles this turn again.
@@ -1494,14 +1541,16 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	}
 	failureAccountSideEffectsApplied := false
 	var modelUnavailable atomic.Bool
+	var quotaRejectedResult *OpenAIForwardResult // Read only after Relay joins both directions.
 	relayResult, relayExit := openaiwsv2.RunEntry(openaiwsv2.EntryInput{
 		Ctx:                ctx,
 		ClientConn:         policyClientConn,
 		UpstreamConn:       relayUpstreamFrameConn,
 		FirstClientMessage: firstClientMessage,
 		Options: openaiwsv2.RelayOptions{
-			WriteTimeout: s.openAIWSWriteTimeout(),
-			Now:          func() time.Time { return requesttiming.Now(ctx) },
+			BufferInitialRateLimits: s.openAILegacyCompatibility(),
+			WriteTimeout:            s.openAIWSWriteTimeout(),
+			Now:                     func() time.Time { return requesttiming.Now(ctx) },
 			BeforeUpstreamWrite: func(kind coderws.MessageType, payload []byte) {
 				if (kind == coderws.MessageText || kind == coderws.MessageBinary) && gjson.GetBytes(payload, "type").String() == "response.create" {
 					at := requesttiming.Now(ctx)
@@ -1671,6 +1720,26 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 					return nil
 				}
 				eventType, _, _ := parseOpenAIWSEventEnvelope(payload)
+				if s.openAILegacyCompatibility() {
+					if (eventType == "error" || eventType == "response.failed") &&
+						isOpenAIExplicitStreamQuota(payload) && openAIWSStreamQuotaReplayStatus(payload) &&
+						!wroteDownstream && ctx.Err() == nil && !clientFrameConn.reader.disconnected() &&
+						OpenAIWSAgentRecoveryCanRetry(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) {
+						quotaBody := openAICapacityShedRuleBody(payload)
+						regionalMeterObserveUsage(ctx, payload, eventType)
+						requestModel, upstreamModel := usageMeta.turnModels("")
+						started := firstTurnStartedAt
+						if accepted := acceptedTurnStartedAt.Load(); accepted != nil {
+							started = *accepted
+						}
+						quotaRejectedResult = openAIWSQuotaRejectionUsageResult(payload, requestModel, upstreamModel, handshakeHeaders, started)
+						code, typ, message := parseOpenAIWSErrorEventFields(quotaBody)
+						s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, quotaBody, code, typ, message, *activePolicyModel.Load())
+						failure := s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, payload, message)
+						return newOpenAIWSCurrentTurnFailoverError(failure, replayHistory.retryPayload())
+					}
+					replayHistory.observe(eventType, restoreCodexToolNamesFromContext(c, payload))
+				}
 				regionalMeterObserveUsage(ctx, payload, eventType)
 				if eventType == "response.created" {
 					failureAccountSideEffectsApplied = false
@@ -1737,8 +1806,8 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	// Relay has joined both directions. Only this unfinished turn may settle
 	// here: completed terminal callbacks already consumed activeTurn. Never use
 	// relayResult.Usage, which aggregates earlier completed turns.
-	var unfinishedResult *OpenAIForwardResult
-	if smartProtocolStrict(ctx) && !pendingUpstreamTurn.Load() && relayResult.UnfinishedTurn != nil {
+	unfinishedResult := quotaRejectedResult
+	if unfinishedResult == nil && smartProtocolStrict(ctx) && !pendingUpstreamTurn.Load() && relayResult.UnfinishedTurn != nil {
 		turn := relayResult.UnfinishedTurn
 		requestModel, upstreamModel := usageMeta.turnModels(turn.RequestModel)
 		unfinishedResult = &OpenAIForwardResult{

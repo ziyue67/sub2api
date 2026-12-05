@@ -212,11 +212,11 @@ func (h *OpenAIGatewayHandler) writeLocalCodexModelsFallback(c *gin.Context, gro
 	return true
 }
 
-// writeCodexModelsResponse records the ETag the group's manifest is served with,
-// so codex.response.metadata events can be translated to it, and writes the
-// manifest response.
+// writeCodexModelsResponse records the unfiltered group ETag and writes the
+// manifest response. User-filtered catalogs must not replace or clear a mapping
+// used by unrestricted clients in the same group.
 func (h *OpenAIGatewayHandler) writeCodexModelsResponse(c *gin.Context, group *service.Group, manifest *service.OpenAIModelsResponse) {
-	if group != nil && h.gatewayService != nil {
+	if group != nil && h.gatewayService != nil && len(deniedModelsForRequest(c)) == 0 {
 		h.gatewayService.RecordCodexModelsManifestETag(group.ID, manifest)
 	}
 	writeOpenAIModelsResponse(c, manifest)

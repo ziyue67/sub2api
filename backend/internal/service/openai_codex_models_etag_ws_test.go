@@ -56,16 +56,17 @@ func runCodexMetadataWSTurn(t *testing.T, passthrough bool, groupID int64, upstr
 		svc.openaiWSPool = pool
 	}
 	account := &Account{
-		ID:          9_601,
-		Name:        "codex-metadata-etag",
-		Platform:    PlatformOpenAI,
-		Type:        AccountTypeAPIKey,
-		Status:      StatusActive,
-		Schedulable: true,
-		Concurrency: 1,
-		Credentials: map[string]any{"api_key": "sk-test"},
-		GroupIDs:    []int64{groupID},
-		Extra:       extra,
+		ID:            9_601,
+		GroupIDs:      []int64{groupID},
+		AccountGroups: []AccountGroup{{GroupID: groupID}},
+		Name:          "codex-metadata-etag",
+		Platform:      PlatformOpenAI,
+		Type:          AccountTypeAPIKey,
+		Status:        StatusActive,
+		Schedulable:   true,
+		Concurrency:   1,
+		Credentials:   map[string]any{"api_key": "sk-test"},
+		Extra:         extra,
 	}
 
 	serverErrCh := make(chan error, 1)
@@ -177,6 +178,42 @@ func TestCodexResponseMetadataUnknownModelsETagIsRemovedOverWebSocket(t *testing
 			require.Equal(t, "kept", gjson.GetBytes(metadata, "headers.x-codex-other").String())
 		})
 	}
+}
+
+func TestCodexResponseMetadataModelsETagUsesCurrentRequestPolicy(t *testing.T) {
+	groupA, groupB, unknownGroup := int64(96_041), int64(96_042), int64(96_043)
+	svc := &OpenAIGatewayService{}
+	for groupID, served := range map[int64]string{groupA: `W/"group-a"`, groupB: `W/"group-b"`} {
+		svc.RecordCodexModelsManifestETag(groupID, &OpenAIModelsResponse{ETag: served, upstreamETag: `W/"shared-upstream"`})
+		t.Cleanup(func() { codexModelsETags.clearGroup(groupID) })
+	}
+	message := []byte(`{"type":"codex.response.metadata","headers":{"x-models-etag":"W/\"shared-upstream\"","x-codex-other":"kept"}}`)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	key := &APIKey{GroupID: &groupA, User: &User{}}
+	c.Set("api_key", key)
+	check := func(want string) {
+		t.Helper()
+		got := rewriteCodexResponseMetadataModelsETag(c, message)
+		if want == "" {
+			require.False(t, gjson.GetBytes(got, "headers.x-models-etag").Exists())
+		} else {
+			require.Equal(t, want, gjson.GetBytes(got, "headers.x-models-etag").String())
+		}
+		require.Equal(t, "kept", gjson.GetBytes(got, "headers.x-codex-other").String())
+	}
+	check(`W/"group-a"`)
+	key.User.UserGroupDeniedModels = []string{"gpt-5.1"}
+	check("") // A filtered catalog must never advertise the shared group ETag.
+	key.User.UserGroupDeniedModels = nil
+	check(`W/"group-a"`) // Read the current policy, not a session-cached verdict.
+	key.GroupID = &groupB
+	check(`W/"group-b"`)
+	key.GroupID = &unknownGroup
+	check("") // Never reuse another group's mapping for the same upstream ETag.
+	key.GroupID = nil
+	check("")
+	require.False(t, gjson.GetBytes(rewriteCodexResponseMetadataModelsETag(nil, message), "headers.x-models-etag").Exists())
+	require.Equal(t, `W/"shared-upstream"`, gjson.GetBytes(message, "headers.x-models-etag").String(), "rewriting must not mutate the input event")
 }
 
 func TestCodexResponseMetadataETagNotRewrittenAfterConfiguredManifestOverWebSocket(t *testing.T) {
