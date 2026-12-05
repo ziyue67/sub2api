@@ -1325,20 +1325,21 @@ type schedulerCachedAccountPayload struct {
 }
 
 // schedulerAccountCacheChange 描述一个账号相对 Redis 中旧载荷的变化。
-// platformChanged 仅在读到旧精简记录且平台不一致时为 true，用于保留旧平台 bucket 的失效语义。
 type schedulerAccountCacheChange struct {
-	fullChanged     bool
-	metaChanged     bool
-	platformChanged bool
+	fullChanged bool
+	metaChanged bool
 }
 
 // writeAccountIDs 分块写入整账号与精简记录，返回成功编码并写入的有序账号 ID。
 // 写入前按块读回旧载荷（完整记录与精简记录同批 MGET），只写入发生变化的账号：
 // 调度刷新反复写入相同内容时不再产生整键 SET，避免 AOF/复制放大。
 // 未变化的账号仍返回其 ID，调用方需要的成员列表不因此改变。
+// 未变化的完整与精简记录通过 PERSIST 清除旧 TTL、EXISTS 校验仍存在；不改写载荷，
+// 也不因 TTL 维护推进修订号，全部未变化时仍执行这些维护命令。
 // 所涉平台的修订号追加在最后一个有写入的块末尾，与最后一批精简记录同一次往返发出，
 // 且排在全部精简记录写入之后；全部未变化时不写修订号，读侧进程内缓存继续复用。
-// 读取失败时降级为原全量写，此时用 Redis 6.0 兼容的原子 GETSET 取回旧值（同时清除旧 TTL）：
+// 读取失败时降级为原全量写。所有变化的精简记录均用 Redis 6.0 兼容的原子 GETSET
+// 取回旧值并清除旧 TTL，保留 WRONGTYPE 错误及真实旧平台变化检测：
 // 旧值的平台与新平台不同时，旧平台 bucket 中可能仍缓存着该账号，全部写入完成后另行写入全局修订号。
 // 该检测尽力而为（客户端在 pipeline 内部重试时取回的可能已是本次写入的值），
 // 漏检由进程内快照缓存的直接复用时长与宽限期兜底。
@@ -1379,9 +1380,6 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 	}
 
 	changes, _, lastWriteChunk := c.planSchedulerAccountWrites(ctx, writes, chunkSize)
-	if lastWriteChunk < 0 {
-		return accountIDs, nil
-	}
 
 	type metaWrite struct {
 		platform string
@@ -1400,25 +1398,29 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		chunk := writes[start:end]
 		pipe := c.rdb.Pipeline()
 		metaWrites := make([]metaWrite, 0, len(chunk))
+		payloadExists := make([]*redis.IntCmd, 0, len(chunk))
 		queued := 0
 		for offset := range chunk {
 			change := changes[start+offset]
+			write := chunk[offset]
+			if !change.fullChanged {
+				key := schedulerAccountKey(write.keyID)
+				pipe.Persist(ctx, key)
+				payloadExists = append(payloadExists, pipe.Exists(ctx, key))
+				queued += 2
+			}
+			if !change.metaChanged {
+				// PERSIST clears legacy TTLs without rewriting unchanged payloads.
+				// Its false reply also means "already persistent", so separately
+				// require existence: a key lost since planning must fail the publish.
+				key := schedulerAccountMetaKey(write.keyID)
+				pipe.Persist(ctx, key)
+				payloadExists = append(payloadExists, pipe.Exists(ctx, key))
+				queued += 2
+			}
 			if !change.fullChanged && !change.metaChanged {
-				// Skipping the payload rewrite must not preserve an obsolete TTL:
-				// re-writing only the metadata key clears it exactly like the old
-				// unconditional SET GET path, without touching the full record.
-				write := chunk[offset]
-				metaWrites = append(metaWrites, metaWrite{
-					platform: write.platform,
-					previous: pipe.GetSet(ctx, schedulerAccountMetaKey(write.keyID), write.metaPayload), //nolint:staticcheck // Redis 6.0 compatibility; replacement options require Redis 6.2.
-				})
-				queued++
-				if !slices.Contains(platforms, write.platform) {
-					platforms = append(platforms, write.platform)
-				}
 				continue
 			}
-			write := chunk[offset]
 			if change.fullChanged {
 				pipe.Set(ctx, schedulerAccountKey(write.keyID), write.fullPayload, 0)
 				queued++
@@ -1455,6 +1457,12 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 			if cmdErr := cmd.Err(); cmdErr != nil && !errors.Is(cmdErr, redis.Nil) {
 				execFailed = true
 				return nil, cmdErr
+			}
+		}
+		for _, exists := range payloadExists {
+			if exists.Val() != 1 {
+				execFailed = true
+				return nil, fmt.Errorf("scheduler cache payload disappeared during account write: %v", exists.Args()[1])
 			}
 		}
 		for _, write := range metaWrites {
@@ -1496,9 +1504,6 @@ func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes 
 				cached := previous[offset]
 				change.fullChanged = !cached.fullPresent || cached.full != string(chunk[offset].fullPayload)
 				change.metaChanged = !cached.metaPresent || cached.meta != string(chunk[offset].metaPayload)
-				if change.metaChanged && cached.metaPresent {
-					change.platformChanged = schedulerMetaPlatformChangedValue(cached.meta, chunk[offset].platform)
-				}
 			}
 			changes[start+offset] = change
 			if change.fullChanged || change.metaChanged {
