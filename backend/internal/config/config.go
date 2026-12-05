@@ -120,9 +120,19 @@ type Config struct {
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
 }
 
-// SimpleModeConfig controls startup behavior in simple mode.
+// SimpleModeConfig controls optional behavior in simple mode.
 type SimpleModeConfig struct {
 	AutoCreateDefaultGroups bool `mapstructure:"auto_create_default_groups" yaml:"auto_create_default_groups"`
+	GroupIsolation          bool `mapstructure:"group_isolation" yaml:"group_isolation"`
+}
+
+// UsesSharedSimpleModePool reports whether scheduling may ignore account group bindings.
+func (c *Config) UsesSharedSimpleModePool() bool {
+	return c != nil && c.RunMode == RunModeSimple && !c.SimpleMode.GroupIsolation
+}
+
+func (c *Config) SimpleModeGroupIsolationEnabled() bool {
+	return c != nil && c.RunMode == RunModeSimple && c.SimpleMode.GroupIsolation
 }
 
 // MCPConfig fixes the public resource URL used by OAuth discovery and tokens.
@@ -1432,6 +1442,9 @@ type GatewayConfig struct {
 	LogUpstreamErrorBody bool `mapstructure:"log_upstream_error_body"`
 	// 上游错误响应体记录最大字节数（超过会截断）
 	LogUpstreamErrorBodyMaxBytes int `mapstructure:"log_upstream_error_body_max_bytes"`
+	// RetryAfterMaxSeconds 限制下发给客户端的 Retry-After 秒数（默认 300）：
+	// 上游或账号池给出的恢复时间可能长达数小时，客户端按原值冷却会长时间挂起。
+	RetryAfterMaxSeconds int `mapstructure:"retry_after_max_seconds"`
 
 	// API-key 账号在客户端未提供 anthropic-beta 时，是否按需自动补齐（默认关闭以保持兼容）
 	InjectBetaForAPIKey bool `mapstructure:"inject_beta_for_apikey"`
@@ -1677,7 +1690,9 @@ type GatewayOpenAIWSConfig struct {
 	// Explicit destructive compatibility mode for HTTP and WS: discard opaque
 	// provider state and carry tool history only as caller-supplied text.
 	LossyHistoryRestartEnabled bool `mapstructure:"lossy_history_restart_enabled"`
-	// HTTPBridgeThresholdBytes: 触发 HTTP bridge 的入站 WS payload 阈值。
+	// HTTPBridgeThresholdBytes caps the first-message size from which a WebSocket session is
+	// bridged to HTTP. Zero follows the limit announced by the upstream handshake
+	// and falls back to 15 MiB until one is known.
 	HTTPBridgeThresholdBytes int64 `mapstructure:"http_bridge_threshold_bytes"`
 	// SSEAccelerationMaxPayloadBytes bounds the encoded HTTP-to-WS request, including its JSON newline.
 	// Larger requests remain on HTTP/SSE; native WS ingress is unaffected.
@@ -2465,6 +2480,7 @@ func setDefaults() {
 	viper.SetDefault("run_mode", RunModeStandard)
 	viper.SetDefault("gateway.min_output_tokens", 128)
 	viper.SetDefault("simple_mode.auto_create_default_groups", true)
+	viper.SetDefault("simple_mode.group_isolation", false)
 	viper.SetDefault("simple_mode_key_rate_limit_enabled", false)
 
 	// Server
@@ -2866,6 +2882,7 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
+	viper.SetDefault("gateway.retry_after_max_seconds", 300)
 	viper.SetDefault("gateway.inject_beta_for_apikey", false)
 	viper.SetDefault("gateway.failover_on_400", false)
 	viper.SetDefault("gateway.max_account_switches", 10)
@@ -2928,7 +2945,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_ws.http_bridge_enabled", true)
 	viper.SetDefault("gateway.openai_ws.client_history_recovery_enabled", false)
 	viper.SetDefault("gateway.openai_ws.lossy_history_restart_enabled", false)
-	viper.SetDefault("gateway.openai_ws.http_bridge_threshold_bytes", 15*1024*1024)
+	// Follow the upstream handshake for bridging while bounding SSE acceleration separately.
+	viper.SetDefault("gateway.openai_ws.http_bridge_threshold_bytes", 0)
 	viper.SetDefault("gateway.openai_ws.sse_acceleration_max_payload_bytes", 15*1024*1024)
 	viper.SetDefault("gateway.openai_ws.responses_websockets", false)
 	viper.SetDefault("gateway.openai_ws.responses_websockets_v2", true)
@@ -4136,9 +4154,6 @@ func (c *Config) Validate() error {
 	}
 	if c.Gateway.OpenAIWS.HTTPBridgeThresholdBytes < 0 {
 		return fmt.Errorf("gateway.openai_ws.http_bridge_threshold_bytes must be non-negative")
-	}
-	if c.Gateway.OpenAIWS.HTTPBridgeEnabled && c.Gateway.OpenAIWS.HTTPBridgeThresholdBytes == 0 {
-		return fmt.Errorf("gateway.openai_ws.http_bridge_threshold_bytes must be positive when http_bridge_enabled is true")
 	}
 	if c.Gateway.OpenAIWS.FallbackCooldownSeconds < 0 {
 		return fmt.Errorf("gateway.openai_ws.fallback_cooldown_seconds must be non-negative")

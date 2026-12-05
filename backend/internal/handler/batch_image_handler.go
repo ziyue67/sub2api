@@ -47,11 +47,19 @@ func (h *BatchImageHandler) Submit(c *gin.Context) {
 		req.SessionID = &sessionID
 	}
 	req.BeforeGeneration = func(ctx context.Context, account *service.Account) error {
+		if d := checkSelectedAccountModeration(c, account.ID, account); d != nil && !d.AllowNextStage {
+			return &accountModerationBlockedError{decision: d}
+		}
 		return service.CheckUpstreamModeration(ctx, c, account)
 	}
 	got, err := h.service.Submit(c.Request.Context(), owner, req, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		if c.IsAborted() {
+			return
+		}
+		var modBlocked *accountModerationBlockedError
+		if errors.As(err, &modBlocked) && h.openAI != nil {
+			h.openAI.openAISecurityAuditError(c, modBlocked.decision)
 			return
 		}
 		batchImageError(c, err)

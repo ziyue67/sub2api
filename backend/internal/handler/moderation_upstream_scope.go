@@ -73,12 +73,10 @@ func bindUpstreamAuditGate(c *gin.Context, state *upstreamAuditState) {
 }
 
 func checkSelectedUpstreamAudit(c *gin.Context, ctx context.Context, account *service.Account) *securityaudit.Decision {
-	if value, ok := c.Get(upstreamAuditStateKey); ok {
-		if state, ok := value.(*upstreamAuditState); ok {
-			return state.check(ctx, account)
-		}
+	if account == nil {
+		return nil
 	}
-	return nil
+	return checkSelectedAccountModeration(c, account.ID, account)
 }
 
 func (s *upstreamAuditState) check(ctx context.Context, account *service.Account) *securityaudit.Decision {
@@ -92,6 +90,9 @@ func (s *upstreamAuditState) check(ctx context.Context, account *service.Account
 	}
 	req := s.request.Clone()
 	req.UpstreamAccount, req.UpstreamConfig, req.SkipPrompt = account, s.config, true
+	if account != nil {
+		req.AccountID = account.ID
+	}
 	// Keep the original request frozen; derive audit text only for transport
 	// envelopes not understood by the legacy prompt extractor. Prompt audit
 	// still receives the untouched ingress request at its existing stage.
@@ -114,7 +115,7 @@ func (s *upstreamAuditState) check(ctx context.Context, account *service.Account
 		req.Body = []byte(gjson.GetBytes(req.Body, "response").Raw)
 	}
 	input := service.ContentModerationCheckInput{
-		RequestID: req.RequestID, UserID: req.UserID, UserEmail: req.UserEmail,
+		RequestID: req.RequestID, AccountID: req.AccountID, UserID: req.UserID, UserEmail: req.UserEmail,
 		APIKeyID: req.APIKeyID, APIKeyName: req.APIKeyName, GroupID: req.GroupID, GroupName: req.GroupName,
 		Endpoint: req.Endpoint, Provider: req.Provider, Model: req.Model, Protocol: req.Protocol, Body: req.Body,
 		UpstreamAccount: account, UpstreamConfig: s.config,
@@ -129,6 +130,10 @@ func (s *upstreamAuditState) check(ctx context.Context, account *service.Account
 	if !applies {
 		return nil
 	} // Never mark an unselected attempt as audited.
+	// Exempt OAuth selections must not seed a cached allow for another account.
+	if account != nil && (account.Type == service.AccountTypeOAuth || account.Type == service.AccountTypeSetupToken) && s.legacy.IsAccountExcluded(ctx, account.ID, account) {
+		return nil
+	}
 	if s.completed != nil {
 		return s.completed
 	}
@@ -157,6 +162,9 @@ func upstreamAuditUnavailable(log *zap.Logger, account *service.Account, err err
 }
 
 func writeSelectedUpstreamAuditError(c *gin.Context, decision *securityaudit.Decision) {
+	if writeSelectedUpstreamAuditErrorIfImageJSON(c, decision) {
+		return
+	}
 	status, code, message := securityAuditStatus(decision), securityAuditErrorCode(decision), securityAuditMessage(decision)
 	c.Set(upstreamAuditFailureStatusKey, status)
 	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
@@ -168,14 +176,7 @@ func writeSelectedUpstreamAuditError(c *gin.Context, decision *securityaudit.Dec
 	if strings.Contains(c.Request.URL.Path, "/v1beta/") {
 		payload = gin.H{"error": gin.H{"code": status, "message": message, "status": "PERMISSION_DENIED"}}
 	}
-	if service.OpenAIImagesJSONKeepalivePresent(c) {
-		committed := service.StopOpenAIImagesJSONKeepaliveCommitted(c)
-		if committed {
-			c.JSON(http.StatusOK, payload)
-		} else {
-			c.JSON(status, payload)
-		}
-	} else if c.Writer.Written() {
+	if c.Writer.Written() {
 		service.MarkOpsStreamError(c, code, message, status)
 		data, _ := json.Marshal(payload)
 		_, _ = fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", data)
@@ -185,4 +186,27 @@ func writeSelectedUpstreamAuditError(c *gin.Context, decision *securityaudit.Dec
 	}
 	service.MarkResponseCommitted(c)
 	c.Abort()
+}
+
+// writeSelectedUpstreamAuditErrorIfImageJSON keeps the Images JSON keepalive
+// contract: a committed whitespace heartbeat still yields exactly one JSON error
+// document at the already-committed 200, while an uncommitted fast denial keeps its
+// real HTTP status. Other protocols retain their SSE/JSON writers.
+func writeSelectedUpstreamAuditErrorIfImageJSON(c *gin.Context, decision *securityaudit.Decision) bool {
+	if c == nil || decision == nil || !service.OpenAIImagesJSONKeepalivePresent(c) {
+		return false
+	}
+	status, code, message := securityAuditStatus(decision), securityAuditErrorCode(decision), securityAuditMessage(decision)
+	c.Set(upstreamAuditFailureStatusKey, status)
+	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalPolicyDenied)
+	service.SetOpsLocalErrorType(c, "permission_error", code)
+	payload := gin.H{"error": gin.H{"type": "permission_error", "code": code, "message": message}}
+	if service.StopOpenAIImagesJSONKeepaliveCommitted(c) {
+		c.JSON(http.StatusOK, payload)
+	} else {
+		c.JSON(status, payload)
+	}
+	service.MarkResponseCommitted(c)
+	c.Abort()
+	return true
 }

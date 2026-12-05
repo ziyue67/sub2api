@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -277,7 +278,7 @@ func TestFailoverExhaustionRejectsSecretBearingRetryAfter(t *testing.T) {
 	require.NotContains(t, recorder.Body.String(), "must-not-leak")
 }
 
-func TestFailoverExhaustionRejectsFarFutureRetryAfterDate(t *testing.T) {
+func TestFailoverExhaustionCapsFarFutureRetryAfterDate(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -291,10 +292,11 @@ func TestFailoverExhaustionRejectsFarFutureRetryAfterDate(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Empty(t, recorder.Header().Get("Retry-After"))
+	require.Equal(t, "300", recorder.Header().Get("Retry-After"),
+		"absurd upstream windows must be capped instead of forwarded verbatim")
 }
 
-func TestFailoverExhaustionAllowsBoundedRetryAfterDate(t *testing.T) {
+func TestFailoverExhaustionConvertsRetryAfterDateToSeconds(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -307,7 +309,8 @@ func TestFailoverExhaustionAllowsBoundedRetryAfterDate(t *testing.T) {
 	}, false)
 
 	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
-	require.Equal(t, retryAfter, recorder.Header().Get("Retry-After"))
+	require.Equal(t, "300", recorder.Header().Get("Retry-After"),
+		"dates are converted to integer seconds and capped")
 }
 
 func TestOpsClassificationTreatsCredentialFailureAsAuthNotInference(t *testing.T) {
@@ -437,4 +440,222 @@ func TestOpsWebSocketCredentialFailoverExhaustedIsRecorded(t *testing.T) {
 	require.Equal(t, "account_auth", job.entry.ErrorPhase)
 	require.Equal(t, http.StatusServiceUnavailable, job.entry.StatusCode)
 	require.Equal(t, service.GrokCredentialUnavailableClientMessage, job.entry.ErrorMessage)
+}
+
+func TestFailoverExhaustionUsesBodyRetryAfterMs(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	h := &OpenAIGatewayHandler{}
+
+	h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode:   http.StatusTooManyRequests,
+		ResponseBody: []byte(`{"error":{"headers":{"retry-after-ms":"1500"}}}`),
+	}, false)
+
+	require.Equal(t, http.StatusTooManyRequests, recorder.Code)
+	require.Equal(t, "2", recorder.Header().Get("Retry-After"),
+		"body-provided millisecond hints are converted to whole seconds")
+}
+
+func TestFailoverExhaustionCapacityShedOmitsRetryAfter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	h := &OpenAIGatewayHandler{}
+
+	h.handleFailoverExhausted(c, &service.UpstreamFailoverError{
+		StatusCode:             http.StatusTooManyRequests,
+		RequestScopedTransient: true,
+		ResponseHeaders:        http.Header{"Retry-After": []string{"480"}},
+		ResponseBody: []byte(`{"error":{"type":"server_error","code":"server_is_overloaded",` +
+			`"message":"Our servers are currently overloaded. Please try again later."}}`),
+	}, false)
+
+	require.NotEmpty(t, recorder.Body.String())
+	require.Empty(t, recorder.Header().Get("Retry-After"),
+		"capacity-shed windows must not be forwarded; clients would sleep through a transient blip")
+}
+
+func TestFailoverExhaustionShortCapacityRetryAfterBoundaries(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, hint, want string
+		capSeconds       int
+	}{
+		{name: "two seconds", hint: "2", want: "2"},
+		{name: "eight seconds", hint: "8", want: "8"},
+		{name: "nine seconds", hint: "9"},
+		{name: "long overload", hint: "480"},
+		{name: "configured smaller cap", hint: "2", capSeconds: 1, want: "1"},
+		{name: "long hint rejected before configured cap", hint: "9", capSeconds: 1},
+		{name: "missing"},
+		{name: "zero", hint: "0"},
+		{name: "negative", hint: "-2"},
+		{name: "fractional", hint: "1.5"},
+		{name: "secret", hint: "refresh_token=must-not-leak"},
+		{name: "header injection", hint: "2\r\nX-Secret: must-not-leak"},
+		{name: "trailing newline", hint: "2\r\n"},
+		{name: "oversized", hint: strings.Repeat("1", 129)},
+		{name: "expired date", hint: time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat)},
+	} {
+		for _, streaming := range []bool{false, true} {
+			mode := "json"
+			if streaming {
+				mode = "sse"
+			}
+			t.Run(tc.name+"/"+mode, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				cfg := &config.Config{}
+				cfg.Gateway.RetryAfterMaxSeconds = tc.capSeconds
+				failure := &service.UpstreamFailoverError{
+					StatusCode: http.StatusTooManyRequests, RequestScopedTransient: true,
+					Reason:           service.OpenAIUpstreamCapacityCode,
+					ResponseHeaders:  http.Header{"Retry-After": {tc.hint}},
+					ClientStatusCode: http.StatusServiceUnavailable,
+					ClientMessage:    "Selected model is at capacity. Please try a different model.",
+				}
+				(&OpenAIGatewayHandler{cfg: cfg}).handleFailoverExhausted(c, failure, streaming)
+				require.Equal(t, tc.want, rec.Result().Header.Get("Retry-After"))
+				require.Equal(t, tc.want, c.Writer.Header().Get("Retry-After"))
+				require.NotContains(t, rec.Body.String(), "must-not-leak")
+				if streaming {
+					require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed"))
+					require.Contains(t, rec.Body.String(), `"code":"upstream_capacity_exhausted"`)
+				} else {
+					require.Equal(t, http.StatusServiceUnavailable, rec.Code)
+					require.Equal(t, service.OpenAIUpstreamCapacityCode, gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+					require.Equal(t, "server_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+				}
+			})
+		}
+	}
+}
+
+func TestFailoverExhaustionRetryAfterDoesNotMutateCommittedHeaders(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, kind := range []string{"capacity", "local busy", "ordinary rate limit"} {
+		for _, commitment := range []string{"writer", "context"} {
+			t.Run(kind+"/"+commitment, func(t *testing.T) {
+				rec := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(rec)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+				if commitment == "writer" {
+					c.Writer.WriteHeaderNow()
+				} else {
+					service.MarkResponseCommitted(c)
+				}
+				failure := &service.UpstreamFailoverError{
+					StatusCode:      http.StatusTooManyRequests,
+					ResponseHeaders: http.Header{"Retry-After": {"2"}},
+				}
+				if kind == "capacity" {
+					failure.RequestScopedTransient = true
+					failure.Reason = service.OpenAIUpstreamCapacityCode
+					failure.ClientStatusCode = http.StatusServiceUnavailable
+					failure.ClientMessage = "Selected model is at capacity. Please try a different model."
+				} else if kind == "local busy" {
+					failure.StatusCode = http.StatusServiceUnavailable
+					failure.Reason = service.ExcelBPSImageRequestBusyReason
+					failure.ClientStatusCode = http.StatusServiceUnavailable
+					failure.ClientMessage = "Image relay request capacity is busy; retry later"
+				}
+				(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, failure, true)
+				require.Empty(t, c.Writer.Header().Get("Retry-After"), "do not mutate even the post-commit header map")
+				require.Empty(t, rec.Result().Header.Get("Retry-After"))
+				require.Equal(t, 1, strings.Count(rec.Body.String(), "event: response.failed"))
+			})
+		}
+	}
+}
+
+func TestFailoverExhaustionBPSRetryAfterWeekBoundary(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct{ name, hint, want string }{
+		{"short", "30", "30"},
+		{"one week", "604800", "300"},
+		{"one week plus one", "604801", ""},
+		{"original regression", "999999", ""},
+		{"missing", "", ""},
+		{"malformed", "soon", ""},
+		{"secret", "refresh_token=must-not-leak", ""},
+		{"far future date", time.Now().Add(30 * 24 * time.Hour).UTC().Format(http.TimeFormat), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+				StatusCode: http.StatusTooManyRequests,
+				Stage:      service.GatewayFailureStageInference, Scope: service.GatewayFailureScopeAccount,
+				Reason:           service.ExcelBPSRateLimitedReason,
+				ResponseHeaders:  http.Header{"Retry-After": {tc.hint}},
+				ClientStatusCode: http.StatusTooManyRequests,
+				ClientMessage:    "Excel BPS rate limit exceeded, please retry later",
+			}, false)
+			require.Equal(t, tc.want, rec.Result().Header.Get("Retry-After"))
+			require.Equal(t, http.StatusTooManyRequests, rec.Code)
+			require.Equal(t, string(service.ExcelBPSRateLimitedReason), gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+			require.Equal(t, "rate_limit_error", gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+			require.NotContains(t, rec.Body.String(), "must-not-leak")
+		})
+	}
+}
+
+func TestFailoverExhaustionBPSImageAdmissionRetryAfter(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name, want, errType string
+		reason              service.GatewayFailureReason
+		status              int
+	}{
+		{"busy", "1", "server_error", service.ExcelBPSImageRequestBusyReason, http.StatusServiceUnavailable},
+		{"body too large", "", "invalid_request_error", service.ExcelBPSImageBodyTooLargeReason, http.StatusRequestEntityTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			(&OpenAIGatewayHandler{}).handleFailoverExhausted(c, &service.UpstreamFailoverError{
+				StatusCode: tc.status, Reason: tc.reason,
+				ClientStatusCode: tc.status, ClientMessage: "fixed local admission message",
+				ResponseHeaders: http.Header{"Retry-After": {"480"}},
+			}, false)
+			require.Equal(t, tc.want, rec.Result().Header.Get("Retry-After"))
+			require.Equal(t, tc.status, rec.Code)
+			require.Equal(t, string(tc.reason), gjson.GetBytes(rec.Body.Bytes(), "error.code").String())
+			require.Equal(t, tc.errType, gjson.GetBytes(rec.Body.Bytes(), "error.type").String())
+			require.Equal(t, "fixed local admission message", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+		})
+	}
+}
+
+func TestDeepseekToolsTimeoutRetryAfterStrictBoundary(t *testing.T) {
+	for _, tc := range []struct{ name, hint, want string }{
+		{"ten seconds", "10", "10"},
+		{"one week", "604800", "604800"},
+		{"over a week", "604801", ""},
+		{"missing", "", ""},
+		{"zero", "0", ""},
+		{"secret", "refresh_token=must-not-leak", ""},
+		{"expired date", time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			up := &deepseekTestTransport{respond: func(*http.Request, int64) (*http.Response, error) {
+				resp := deepseekTestReply(http.StatusRequestTimeout, strings.NewReader(`{"error":{"message":"upload timed out"}}`))
+				resp.Header.Set("Retry-After", tc.hint)
+				return resp, nil
+			}}
+			h, _, _ := newDeepseekProxyHandler(t, 2, up, nil)
+			c, rec := fileOwnerTestContext("POST", "/v1/tools/ocr", "upload", service.PlatformDeepseek, "", 7)
+			h.DeepseekTools(c, "ocr")
+			requireDeepseekError(t, rec, http.StatusRequestTimeout, false)
+			require.Equal(t, []int64{1, 2}, up.accounts)
+			require.Equal(t, tc.want, rec.Result().Header.Get("Retry-After"))
+			require.Equal(t, "upload timed out", gjson.GetBytes(rec.Body.Bytes(), "error.message").String())
+			require.NotContains(t, rec.Body.String(), "must-not-leak")
+		})
+	}
 }

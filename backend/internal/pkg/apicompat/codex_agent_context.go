@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,11 +13,14 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+var codexContextTagName = regexp.MustCompile(`^[A-Za-z0-9_]{1,128}$`)
+var codexSelectedPageName = regexp.MustCompile(`^codex_apps_selected_page_part_([1-9][0-9]*)_of_([1-9][0-9]*)$`)
+
 type codexLegacyContextSourceKey struct{}
 type codexLegacyContextSource map[string]int
 
 // WithCodexLegacyContextSource is called only by the original OpenAI Responses
-// HTTP ingress, before any JSON rewrite. Retain only the old, fully validated
+// HTTP ingress, before any JSON rewrite. Retain only fully validated
 // source items; decoded DTOs and other protocol entries cannot grant this scope.
 func WithCodexLegacyContextSource(ctx context.Context, body []byte) context.Context {
 	var candidates []gjson.Result
@@ -94,8 +98,11 @@ func codexContextItemIdentity(raw string) string {
 
 func codexContextMessage(item gjson.Result) json.RawMessage {
 	name, output := item.Get("name").String(), item.Get("output").String()
+	if !knownCodexContextName(name) && !codexContextTagName.MatchString(name) {
+		name = "agent_context"
+	}
 	text := "<external_" + name + ">\n" + output + "\n</external_" + name + ">"
-	if codexStandaloneContextName(name) {
+	if codexStandaloneContextName(name) || !knownCodexContextName(name) || name == "agent_context" {
 		text = "<external_" + name + ">" + output + "</external_" + name + ">"
 	}
 	message, _ := json.Marshal(map[string]any{
@@ -138,6 +145,9 @@ func isCodexContext(item gjson.Result) bool {
 	}
 	const prefix = "codex_apps_selected_page_part_"
 	if !strings.HasPrefix(name, prefix) {
+		return true
+	}
+	if !codexSelectedPageName.MatchString(name) {
 		return false
 	}
 	part, total, ok := strings.Cut(strings.TrimPrefix(name, prefix), "_of_")
@@ -177,9 +187,13 @@ func validCodexPageSnapshot(text string) bool {
 	return json.Unmarshal(id, &value) == nil && strings.TrimSpace(value) != ""
 }
 
+func knownCodexContextName(name string) bool {
+	return name == "codex_apps_open_page" || codexStandaloneContextName(name) || strings.HasPrefix(name, "codex_apps_selected_page_part_")
+}
+
 func codexStandaloneContextName(name string) bool {
 	switch name {
-	case "browser_info", "terminal_info", "goal_objective", "untrusted_context", "ide_context", "untrusted_content", "proposed_plan":
+	case "browser_info", "browser_tabs", "terminal_info", "goal_objective", "untrusted_context", "ide_context", "untrusted_content", "proposed_plan":
 		return true
 	}
 	return false

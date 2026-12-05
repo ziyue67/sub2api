@@ -17,6 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	"github.com/Wei-Shaw/sub2api/internal/cyberevidence"
@@ -183,6 +184,7 @@ func shouldReportOpenAIWSProxyAccountFailure(err error) bool {
 		!openAIWSIngressEndedByClient(err) &&
 		!errors.As(err, &recovery) &&
 		!errors.Is(err, errOpenAIWSUnsupportedModelSwitch) &&
+		!errors.Is(err, service.ErrResponsesWSBridgeHistoryLimit) &&
 		!errors.Is(err, errOpenAIWSLocalAdmissionRejected) &&
 		!errors.Is(err, service.ErrOpenAIWSConflictingRequestFields) &&
 		!errors.Is(err, service.ErrOpenAIWSNodeOwner) &&
@@ -261,24 +263,41 @@ func admitOpenAIWSTurn(
 	apiKeyID int64,
 	keyLimit int,
 ) (func(), bool, error) {
+	var userRelease func()
 	reservation, err := service.WaitOpenAIWSKeyAdmission(ctx, c, func(waitCtx context.Context) (*service.APIKeySlotReservation, error) {
-		return h.ReserveWSAPIKeySlotWithWait(waitCtx, apiKeyID, keyLimit)
+		reservation, err := h.ReserveWSAPIKeySlotWithWait(waitCtx, apiKeyID, keyLimit)
+		if err != nil {
+			return nil, err
+		}
+		userRelease, err = h.acquireUserSlotWithBoundedWait(waitCtx, userID, maxConcurrency, openAIWSUserSlotWait)
+		if err != nil {
+			if reservation != nil {
+				reservation.Release()
+			}
+			return nil, err
+		}
+		return reservation, nil
 	})
 	if err != nil {
+		// The gate joins its worker before returning, including late grants.
+		if userRelease != nil {
+			userRelease()
+		}
+		var concurrencyErr *ConcurrencyError
+		var queueFullErr *WaitQueueFullError
+		if errors.As(err, &concurrencyErr) || errors.As(err, &queueFullErr) {
+			return nil, false, nil
+		}
 		return nil, false, err
 	}
-	userRelease, userAcquired, err := h.TryAcquireUserSlot(ctx, userID, maxConcurrency)
-	if err != nil {
+	if err := h.RevalidateTurnAuth(ctx); err != nil {
+		if userRelease != nil {
+			userRelease()
+		}
 		if reservation != nil {
 			reservation.Release()
 		}
 		return nil, false, err
-	}
-	if !userAcquired {
-		if reservation != nil {
-			reservation.Release()
-		}
-		return nil, false, nil
 	}
 	return sync.OnceFunc(func() {
 		if userRelease != nil {
@@ -796,31 +815,40 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Failed to parse request body")
 		return
 	}
+	service.MarkOpenAIRequestBodyJSONValidated(c)
 
-	// 使用 gjson 只读提取字段做校验，避免完整 Unmarshal
-	modelResult := gjson.GetBytes(body, "model")
-	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
+	// 单次只读扫描顶层校验与路由字段，避免对大请求体重复调用 gjson.GetBytes。
+	ingressFields := parseOpenAIResponsesIngressFields(body)
+	if !ingressFields.ModelValid {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
-	reqModel := modelResult.String()
+	reqModel := ingressFields.Model
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
 		return
 	}
-	if cappedBody, changed, err := applyOpenAIReasoningEffortPolicyForRequest(c, apiKey, body); err != nil {
+	ingressBodyChanged := false
+	if cappedBody, changed, err := applyOpenAIReasoningEffortPolicyForRequestWithFields(
+		c, apiKey, body, reqModel,
+		ingressFields.ReasoningEffort, ingressFields.ReasoningEffortTop, ingressFields.OutputConfigEffort,
+	); err != nil {
 		respondOpenAIReasoningEffortPolicyError(c, err, h.errorResponse)
 		return
 	} else if changed {
 		body = cappedBody
+		ingressBodyChanged = true
 	}
+	bodyBeforeFileBinding := body
 	if !h.bindDeepseekFileReferences(c, apiKey, service.APIProtocolResponses, &body, h.errorResponse) {
 		return
 	}
+	ingressBodyChanged = ingressBodyChanged || len(bodyBeforeFileBinding) != len(body) || unsafe.SliceData(bodyBeforeFileBinding) != unsafe.SliceData(body)
 	if legacyCompact {
 		if normalizedBody, changed := apicompat.ApplyCodexLegacyContext(c.Request.Context(), body); changed {
 			body = normalizedBody
+			ingressBodyChanged = true
 			reqLog.Info("openai.codex_untrusted_context_normalized",
 				zap.String("normalization", "call_output_to_user_message"),
 			)
@@ -832,30 +860,35 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 	if normalizedBody, changed := normalizeCodexAutomationBootstrap(body); changed {
 		body = normalizedBody
+		ingressBodyChanged = true
 		reqLog.Info("openai.codex_automation_bootstrap_normalized",
 			zap.String("normalization", "call_output_to_user_message"),
 		)
 	}
 	if normalizedBody, changed := normalizeCodexDelegationBootstrap(body); changed {
 		body = normalizedBody
+		ingressBodyChanged = true
 		reqLog.Info("openai.codex_delegation_bootstrap_normalized",
 			zap.String("normalization", "call_output_to_user_message"),
 		)
 	}
+	if ingressBodyChanged {
+		ingressFields = parseOpenAIResponsesIngressFields(body)
+	}
 
-	reqStream, ok := parseOpenAICompatibleStream(body)
-	if !ok {
+	if !ingressFields.StreamValid {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", invalidStreamFieldTypeMessage)
 		return
 	}
-	if _, err := service.ValidateOpenAIServiceTierField(body); err != nil {
+	reqStream := ingressFields.Stream
+	if _, err := service.ValidateOpenAIServiceTierResult(ingressFields.ServiceTier); err != nil {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
 	stopHeaderWait := service.WrapOpenAIResponsesHeaderWait(c, reqStream)
 	defer stopHeaderWait()
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
-	previousResponseID := strings.TrimSpace(gjson.GetBytes(body, "previous_response_id").String())
+	previousResponseID := ingressFields.PreviousResponseID
 	mustDiscardUnownedPointer := false
 	if previousResponseID != "" {
 		previousResponseIDKind := service.ClassifyOpenAIPreviousResponseIDKind(previousResponseID)
@@ -910,10 +943,10 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 
-	// 使用 IsExplicitImageGenerationIntent 排除被动 image_gen namespace 声明。
+	// 使用 IsExplicitImageGenerationIntentValidated 排除被动 image_gen namespace 声明。
 	// Codex 在所有请求中被动声明 image_gen namespace，宽泛检测会导致禁了生图的
 	// 分组中所有 Codex 请求被 403（#4447），并误占生图并发槽位。
-	imageIntent := service.IsExplicitImageGenerationIntent("/v1/responses", reqModel, body)
+	imageIntent := service.IsExplicitImageGenerationIntentValidated("/v1/responses", reqModel, body)
 	if imageIntent {
 		c.Request = c.Request.WithContext(service.WithOpenAIImageGenerationRequest(c.Request.Context(), reqModel, body))
 	}
@@ -992,7 +1025,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	}
 
 	// 余额模式在途预留：防止并发请求在预检时看到同一份余额而集体透支。
-	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, hostedWebSearchInflightEstimate(reqModel, body))
+	var inflightEstimate service.InflightEstimateRequest
+	if h.billingCacheService != nil && h.billingCacheService.InflightReservationEnabled() {
+		inflightEstimate = hostedWebSearchInflightEstimate(reqModel, body)
+	}
+	inflightRelease, err := reserveInflightBalance(c, h.billingCacheService, h.gatewayService, apiKey, subscription, inflightEstimate)
 	if err != nil {
 		reqLog.Info("openai.inflight_reservation_rejected", zap.Error(err))
 		status, code, message, retryAfter := billingErrorDetails(err)
@@ -1107,6 +1144,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// state. A changed/failed setting or unsupported rebuild must deny.
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "previous_response_id could not be safely detached for this user")
 		return
+	}
+
+	var (
+		requestPayloadHashComputed bool
+		requestPayloadHashValue    string
+	)
+	getRequestPayloadHash := func() string {
+		if !requestPayloadHashComputed {
+			requestPayloadHashValue = service.HashUsageRequestPayload(body)
+			requestPayloadHashComputed = true
+		}
+		return requestPayloadHashValue
 	}
 
 	for {
@@ -1284,6 +1333,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			)
 			continue
 		}
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.openAISecurityAuditError, account) {
+			return
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -1357,11 +1409,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		if h.handleOpenAIRPMForwardError(c, err, streamStarted, false) {
 			return
 		}
-		var cyberBlockBodyHTTP []byte
 		if service.GetOpsCyberPolicy(c) != nil {
-			cyberBlockBodyHTTP = sessionHashBody
+			h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, shouldRecordCyberPolicyFallbackUsage(err != nil, result), sessionHashBody, clientRequestedUsageFields(c, attemptChannelMapping, reqModel, ""), getRequestPayloadHash())
 		}
-		h.recordCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, shouldRecordCyberPolicyFallbackUsage(err != nil, result), cyberBlockBodyHTTP, clientRequestedUsageFields(c, attemptChannelMapping, reqModel, ""), service.HashUsageRequestPayload(body))
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		upstreamLatencyMs, _ := getContextInt64(c, service.OpsUpstreamLatencyMsKey)
 		responseLatencyMs := forwardDurationMs
@@ -1381,7 +1431,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
 			clientIP := ip.GetClientIP(c)
-			requestPayloadHash := service.HashUsageRequestPayload(body)
+			requestPayloadHash := getRequestPayloadHash()
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
@@ -2048,6 +2098,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			return
 		}
 		account := selection.Account
+		if rejectSelectedAccountIfModerated(c, account.ID, selectionReleaseFunc(selection), h.anthropicSecurityAuditError, account) {
+			return
+		}
 		sessionHash = ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		reqLog.Debug("openai_messages.account_selected", zap.Int64("account_id", account.ID), zap.String("account_name", account.Name))
 		_ = scheduleDecision
@@ -2354,7 +2407,7 @@ func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, stat
 // handleAnthropicFailoverExhausted maps upstream failover errors to Anthropic format.
 func (h *OpenAIGatewayHandler) handleAnthropicFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, streamStarted bool) {
 	if failoverErr != nil {
-		copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
+		applyRateLimitRetryAfter(c, failoverErr, h.cfg)
 	}
 	if failoverErr != nil && failoverErr.IsCredentialFailure() {
 		status, message := credentialFailoverClientResponse(failoverErr)
@@ -2390,7 +2443,99 @@ func (h *OpenAIGatewayHandler) ensureAnthropicErrorResponse(c *gin.Context, stre
 	return true
 }
 
+type openAIResponsesIngressFields struct {
+	Model              string
+	ModelValid         bool
+	Stream             bool
+	StreamValid        bool
+	ServiceTier        gjson.Result
+	PreviousResponseID string
+	ReasoningEffort    string
+	ReasoningEffortTop string
+	OutputConfigEffort string
+}
+
+// parseOpenAIResponsesIngressFields 单次只读扫描 /v1/responses 顶层入口字段，
+// 提取出的字符串全部 clone 断开对原始请求体的引用；ServiceTier 仅在本次同步校验期间使用。
+func parseOpenAIResponsesIngressFields(body []byte) openAIResponsesIngressFields {
+	fields := openAIResponsesIngressFields{StreamValid: true}
+	if len(body) == 0 {
+		return fields
+	}
+	root := gjson.Parse(unsafe.String(unsafe.SliceData(body), len(body)))
+	if !root.IsObject() {
+		return fields
+	}
+	const (
+		seenModel uint8 = 1 << iota
+		seenStream
+		seenServiceTier
+		seenPrevRespID
+		seenReasoning
+		seenReasoningTop
+		seenOutputConfig
+		seenAll = seenModel | seenStream | seenServiceTier | seenPrevRespID |
+			seenReasoning | seenReasoningTop | seenOutputConfig
+	)
+	var seen uint8
+	root.ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "model":
+			if seen&seenModel == 0 {
+				seen |= seenModel
+				if value.Type == gjson.String && value.String() != "" {
+					fields.ModelValid = true
+					fields.Model = strings.Clone(value.String())
+				}
+			}
+		case "stream":
+			if seen&seenStream == 0 {
+				seen |= seenStream
+				if value.Type != gjson.True && value.Type != gjson.False {
+					fields.StreamValid = false
+				} else {
+					fields.Stream = value.Bool()
+				}
+			}
+		case "service_tier":
+			if seen&seenServiceTier == 0 {
+				seen |= seenServiceTier
+				fields.ServiceTier = value
+			}
+		case "previous_response_id":
+			if seen&seenPrevRespID == 0 {
+				seen |= seenPrevRespID
+				fields.PreviousResponseID = strings.Clone(strings.TrimSpace(value.String()))
+			}
+		case "reasoning":
+			if seen&seenReasoning == 0 {
+				if effort := value.Get("effort"); effort.Exists() {
+					seen |= seenReasoning
+					fields.ReasoningEffort = strings.Clone(strings.TrimSpace(effort.String()))
+				}
+			}
+		case "reasoning_effort":
+			if seen&seenReasoningTop == 0 {
+				seen |= seenReasoningTop
+				fields.ReasoningEffortTop = strings.Clone(strings.TrimSpace(value.String()))
+			}
+		case "output_config":
+			if seen&seenOutputConfig == 0 {
+				if effort := value.Get("effort"); effort.Exists() {
+					seen |= seenOutputConfig
+					fields.OutputConfigEffort = strings.Clone(strings.TrimSpace(effort.String()))
+				}
+			}
+		}
+		return seen != seenAll
+	})
+	return fields
+}
+
 func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context, body []byte, reqLog *zap.Logger) bool {
+	if !bytes.Contains(body, []byte("function_call_output")) && !service.JSONMayEscapePlainASCII(body) {
+		return true
+	}
 	if !gjson.GetBytes(body, `input.#(type=="function_call_output")`).Exists() {
 		return true
 	}
@@ -2437,7 +2582,10 @@ func normalizeCodexAutomationBootstrap(body []byte) ([]byte, bool) {
 	if !mayContainCodexCallOutputCandidate(body, "automation_update") {
 		return body, false
 	}
-	return normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, false)
+	// 定时任务复用已有长对话时，会在历史调用上下文之后追加 automation_update heartbeat，
+	// 也可能携带 previous_response_id；它仍是客户端注入的触发消息而非历史工具调用的结果，
+	// 因此允许它与可明确配对的历史上下文共存。
+	return normalizeCodexCallOutputBootstrap(body, isCodexAutomationCandidate, true)
 }
 
 func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]any) bool, allowHistoricalContext bool) ([]byte, bool) {
@@ -2463,8 +2611,8 @@ func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]
 
 	// Responses built-ins follow the *_call / *_call_output naming convention,
 	// so classify by the wire type shape instead of maintaining an incomplete
-	// allowlist. Delegation may coexist with historical anchors only when their
-	// IDs make them unambiguous; automation retains the bootstrap-only boundary.
+	// allowlist. Delegation and automation may coexist with historical anchors
+	// only when their IDs make them unambiguous.
 	for _, raw := range input {
 		item, ok := raw.(map[string]any)
 		if !ok {
@@ -2472,15 +2620,28 @@ func normalizeCodexCallOutputBootstrap(body []byte, isCandidate func(map[string]
 		}
 		typ := stringField(item, "type")
 		if isCandidate(item) {
-			callIDValue, exists := item["call_id"]
-			callID, isString := callIDValue.(string)
-			if exists && (!isString || strings.TrimSpace(callID) != "") {
+			if !hasMissingOrBlankCallID(item) {
 				return body, false
 			}
 			continue
 		}
+		if allowHistoricalContext && isCodexCoexistingStandaloneOutput(item) {
+			continue
+		}
 		if typ == "item_reference" {
 			if allowHistoricalContext && strings.TrimSpace(stringField(item, "id")) != "" {
+				continue
+			}
+			return body, false
+		}
+		if isResponsesServerSideCallType(typ) {
+			if allowHistoricalContext {
+				continue
+			}
+			return body, false
+		}
+		if typ == "tool_search_call" {
+			if allowHistoricalContext && (strings.TrimSpace(stringField(item, "call_id")) != "" || strings.TrimSpace(stringField(item, "id")) != "") {
 				continue
 			}
 			return body, false
@@ -2529,6 +2690,48 @@ func hasUniqueJSONMembers(body []byte) bool {
 
 func isResponsesCallOutputType(typ string) bool {
 	return strings.HasSuffix(typ, "_call_output") || typ == "tool_search_output"
+}
+
+// isResponsesServerSideCallType 识别服务端托管的 Responses *_call 历史项。
+// 这类项不与客户端 *_call_output 配对，协议上不带 call_id（且 store=false 回放可能无 id）。
+func isResponsesServerSideCallType(typ string) bool {
+	switch typ {
+	case "web_search_call", "x_search_call", "file_search_call", "code_interpreter_call", "image_generation_call", "mcp_call":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasMissingOrBlankCallID(item map[string]any) bool {
+	callIDValue, exists := item["call_id"]
+	if !exists {
+		return true
+	}
+	callID, isString := callIDValue.(string)
+	return isString && strings.TrimSpace(callID) == ""
+}
+
+// isCodexCoexistingStandaloneOutput 允许同一请求中的合法兄弟 Codex ExternalMessage 共存：
+//  1. automation_update 与 delegation（create_thread/send_message_to_thread）可共存，避免两步归一化互相死锁；
+//  2. namespace=="agent" 的 standalone 环境上下文（如 browser_tabs/terminal_info）与 codex_app 任务触发独立，
+//     不应阻断 automation/delegation 归一化。
+//
+// 注意：不放行 codex_app/codex_tui 下畸形的非候选输出，保留原有拒绝语义。
+func isCodexCoexistingStandaloneOutput(item map[string]any) bool {
+	if !hasMissingOrBlankCallID(item) {
+		return false
+	}
+	if isCodexAutomationCandidate(item) || isCodexDelegationCandidate(item) {
+		return true
+	}
+	if stringField(item, "type") != "function_call_output" ||
+		stringField(item, "namespace") != "agent" ||
+		strings.TrimSpace(stringField(item, "name")) == "" {
+		return false
+	}
+	_, ok := item["output"].(string)
+	return ok
 }
 
 func isCodexDelegationCandidate(item map[string]any) bool {
@@ -2625,77 +2828,107 @@ func validCodexAutomationLastRun(value string) bool {
 	return err == nil && runAt.UnixMilli() == epochMillis
 }
 
+// validCodexAutomationHeartbeat 校验 Codex Desktop 生成的 <heartbeat> 触发信封。
+// Codex Desktop 通过字符串拼接写入 <instructions> 正文，不会对用户 prompt 中的
+// `&`、`<OrderNo>` 等字符做 XML 转义，因此外层标签仍按精确字面量严格校验，
+// 而 <instructions>...</instructions> 内部作为原始文本提取。
 func validCodexAutomationHeartbeat(value string) bool {
-	decoder := xml.NewDecoder(strings.NewReader(value))
-	var rootSeen, automationIDSeen bool
-	var childName string
-	var childText bytes.Buffer
-	fields := make(map[string]string)
-	depth := 0
+	rest := strings.TrimSpace(value)
+	if !strings.HasPrefix(rest, "<heartbeat>") || !strings.HasSuffix(rest, "</heartbeat>") {
+		return false
+	}
+	inner := rest[len("<heartbeat>") : len(rest)-len("</heartbeat>")]
+
+	fields := make(map[string]string, 3)
 	for {
-		token, err := decoder.Token()
-		if err == io.EOF {
-			id := fields["automation_id"]
-			timestamp, hasTime := fields["current_time_iso"]
-			instructions, hasInstructions := fields["instructions"]
-			if hasTime != hasInstructions {
-				return false
-			}
-			if hasTime {
-				if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil || strings.TrimSpace(instructions) == "" {
-					return false
-				}
-			}
-			return rootSeen && automationIDSeen && depth == 0 &&
-				strings.TrimSpace(id) == id && validCodexAutomationID(id)
+		inner = strings.TrimSpace(inner)
+		if inner == "" {
+			break
 		}
-		if err != nil {
+		var tagName, closeTag string
+		switch {
+		case strings.HasPrefix(inner, "<automation_id>"):
+			tagName, closeTag = "automation_id", "</automation_id>"
+		case strings.HasPrefix(inner, "<current_time_iso>"):
+			tagName, closeTag = "current_time_iso", "</current_time_iso>"
+		case strings.HasPrefix(inner, "<instructions>"):
+			tagName, closeTag = "instructions", "</instructions>"
+		default:
 			return false
 		}
-		switch current := token.(type) {
-		case xml.StartElement:
-			depth++
-			if current.Name.Space != "" || len(current.Attr) != 0 || depth > 2 {
-				return false
-			}
-			if depth == 1 {
-				if rootSeen || current.Name.Local != "heartbeat" {
-					return false
-				}
-				rootSeen = true
-			} else {
-				childName = current.Name.Local
-				switch childName {
-				case "automation_id", "current_time_iso", "instructions":
-				default:
-					return false
-				}
-				if _, duplicate := fields[childName]; duplicate {
-					return false
-				}
-				childText.Reset()
-			}
-		case xml.EndElement:
-			if current.Name.Space != "" {
-				return false
-			}
-			if depth == 2 {
-				fields[childName] = childText.String()
-				automationIDSeen = automationIDSeen || childName == "automation_id"
-			}
-			depth--
-			if depth < 0 {
-				return false
-			}
-		case xml.CharData:
-			if depth == 2 {
-				_, _ = childText.Write(current)
-			} else if len(bytes.TrimSpace(current)) != 0 {
-				return false
-			}
-		case xml.Comment, xml.ProcInst, xml.Directive:
+		if _, duplicate := fields[tagName]; duplicate {
 			return false
 		}
+		inner = inner[len("<")+len(tagName)+len(">"):]
+		var end int
+		if tagName == "instructions" {
+			end = findHeartbeatInstructionsEnd(inner, fields)
+		} else {
+			end = strings.Index(inner, closeTag)
+		}
+		if end < 0 {
+			return false
+		}
+		fields[tagName] = inner[:end]
+		inner = inner[end+len(closeTag):]
+	}
+
+	id, hasID := fields["automation_id"]
+	if !hasID || strings.TrimSpace(id) != id || !validCodexAutomationID(id) {
+		return false
+	}
+	timestamp, hasTime := fields["current_time_iso"]
+	instructions, hasInstructions := fields["instructions"]
+	if hasTime != hasInstructions {
+		return false
+	}
+	if hasTime {
+		if strings.TrimSpace(timestamp) != timestamp {
+			return false
+		}
+		if _, err := time.Parse(time.RFC3339Nano, timestamp); err != nil {
+			return false
+		}
+		if strings.TrimSpace(instructions) == "" || strings.Contains(instructions, "</heartbeat>") {
+			return false
+		}
+	}
+	return true
+}
+
+// findHeartbeatInstructionsEnd 寻找与当前 <instructions> 配对的结束标签偏移。
+// 允许正文内包含字面量 `</instructions>`，仅当其后（跳过空白）紧跟信封结尾或尚未出现的
+// 合法兄弟标签（`<automation_id>` / `<current_time_iso>`）时才视为结束边界；
+// 若其后紧跟重复标签，直接返回 -1 拒绝。
+func findHeartbeatInstructionsEnd(inner string, fields map[string]string) int {
+	const closeTag = "</instructions>"
+	offset := 0
+	for {
+		rel := strings.Index(inner[offset:], closeTag)
+		if rel < 0 {
+			return -1
+		}
+		end := offset + rel
+		after := strings.TrimSpace(inner[end+len(closeTag):])
+		if after == "" {
+			return end
+		}
+		if strings.HasPrefix(after, "<instructions>") {
+			return -1
+		}
+		if strings.HasPrefix(after, "<automation_id>") {
+			if _, seen := fields["automation_id"]; !seen {
+				return end
+			}
+			return -1
+		}
+		if strings.HasPrefix(after, "<current_time_iso>") {
+			if _, seen := fields["current_time_iso"]; !seen {
+				return end
+			}
+			return -1
+		}
+		offset = end + len(closeTag)
 	}
 }
 
@@ -3224,6 +3457,8 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		c.Request = c.Request.WithContext(ctx)
 	}
 
+	clientReadLimit := service.ResolveOpenAIWSClientReadLimitBytes(h.cfg)
+	service.SetOpenAIWSClientMaxMessageBytesHeader(c.Writer.Header(), clientReadLimit)
 	wsConn, err := coderws.Accept(c.Writer, c.Request, &coderws.AcceptOptions{
 		CompressionMode: coderws.CompressionContextTakeover,
 	})
@@ -3242,7 +3477,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 	defer func() {
 		_ = wsConn.CloseNow()
 	}()
-	wsConn.SetReadLimit(service.ResolveOpenAIWSClientReadLimitBytes(h.cfg))
+	wsConn.SetReadLimit(clientReadLimit)
 
 	firstMessageTimeout := service.ResolveOpenAIWSClientFirstMessageTimeout(h.cfg)
 	msgType, firstMessage, firstFrameArrivedAt, err := service.ReadOpenAIWSClientMessageWithArrival(
@@ -3711,6 +3946,11 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if !service.OpenAIWSIngressCanFailover(ctx, c) {
 			return
 		}
+		// Re-evaluated on every selection: a current-turn failover replay clears
+		// previousResponseID because the retry payload already carries the full
+		// input, so it must not be held to the original continuation chain.
+		strictPreviousResponseAffinity := previousResponseID != "" && requestPlatform == service.PlatformOpenAI
+		schedulePreviousResponseCanMove := previousResponseCanMove && !strictPreviousResponseAffinity
 		reqLog.Debug("openai.websocket_account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForCapability(
 			ctx,
@@ -3722,7 +3962,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			requiredTransport,
 			requiredCapability,
 			false,
-			previousResponseCanMove,
+			schedulePreviousResponseCanMove,
 			!imageIntent,
 			requestPlatform,
 		)
@@ -3805,6 +4045,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
+		if strictPreviousResponseAffinity && !scheduleDecision.StickyPreviousHit {
+			if selection.ReleaseFunc != nil {
+				selection.ReleaseFunc()
+				selection.ReleaseFunc = nil
+			}
+			reqLog.Warn("openai.websocket_previous_response_not_found",
+				zap.Int64("account_id", account.ID),
+				zap.String("schedule_layer", scheduleDecision.Layer),
+			)
+			writePreviousResponseNotFoundWSError(ctx, wsConn)
+			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "previous_response_not_found")
+			return
+		}
 		// WaitPlan.MaxConcurrency is authoritative even when it is zero: zero
 		// means the legacy account bucket is unlimited.  Do not let a request
 		// local lane projection replace that value during a rolling cache
@@ -3898,6 +4151,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		// 准入完成：门并入连接 ctx，turn 级复核与 failover 重选共用。
 		ctx = admissionCtx
+		if wsDecision := checkSelectedAccountModeration(c, account.ID, account); wsDecision != nil && !wsDecision.AllowNextStage {
+			if accountReleaseFunc != nil {
+				accountReleaseFunc()
+			}
+			writeSecurityAuditWSError(ctx, wsConn, wsDecision)
+			closeOpenAIClientWS(wsConn, securityAuditWSCloseStatus(wsDecision), securityAuditWSCloseReason(wsDecision))
+			return
+		}
 		c.Request = c.Request.WithContext(service.ContextWithSelectionPriorityRequest(c.Request.Context(), selection))
 		retryRPM, rpmErr := rpmAdmission.acquire(ctx, h.gatewayService, account, accountReleaseFunc, failedAccountIDs)
 		if retryRPM {
@@ -4382,16 +4643,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		wsFirstMessage := wsAttemptMessage
-		// 切组/会话失配防护：previous_response_id 未在当前分组命中粘连账号（StickyPreviousHit=false），
-		// 说明该会话链不属于本次调度到的账号，原样转发会触发上游会话链鉴权失败（“鉴权失败，请检查 API Key”）。
-		// 故剥离首包里的 previous_response_id，改用首包内 input 重建上下文；带 function_call_output 的
-		// 工具续链无法重建，保持原样。仅作用于首轮首包，后续 turn 的续链由 WS 转发层既有逻辑处理。
-		if previousResponseID != "" && !scheduleDecision.StickyPreviousHit && previousResponseCanMove && !service.OpenAIWSAgentRecoveryBound(ctx) && !h.gatewayService.ProtectsWSNodeContinuation(account, wsFirstMessage) {
+		if requestPlatform != service.PlatformOpenAI && previousResponseID != "" && !scheduleDecision.StickyPreviousHit && previousResponseCanMove && !service.OpenAIWSAgentRecoveryBound(ctx) && !h.gatewayService.ProtectsWSNodeContinuation(account, wsFirstMessage) {
 			wsFirstMessage = service.RemovePreviousResponseIDFromBody(wsFirstMessage)
-			reqLog.Debug("openai.websocket_previous_response_id_stripped_cross_group",
-				zap.Int64("account_id", account.ID),
-				zap.String("schedule_layer", scheduleDecision.Layer),
-			)
+			reqLog.Debug("openai.websocket_previous_response_id_stripped_cross_group", zap.Int64("account_id", account.ID), zap.String("schedule_layer", scheduleDecision.Layer))
 		}
 
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
@@ -4572,6 +4826,28 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				wsAttemptMessage = nextAttemptMessage
 				if retryCurrentTurn {
 					previousResponseID = ""
+					retryModPayload := retryPayload
+					if len(retryModPayload) == 0 {
+						retryModPayload = wsAttemptMessage
+					}
+					retryModModel := strings.TrimSpace(gjson.GetBytes(retryModPayload, "model").String())
+					if retryModModel == "" {
+						retryModModel = reqModel
+					}
+					if retryDecision := resetWSRetryAccountModeration(
+						c,
+						reqLog,
+						h.contentModerationService,
+						apiKey,
+						subject,
+						service.ContentModerationProtocolOpenAIResponses,
+						retryModModel,
+						retryModPayload,
+					); retryDecision != nil && !retryDecision.AllowNextStage {
+						writeSecurityAuditWSError(ctx, wsConn, retryDecision)
+						closeOpenAIClientWS(wsConn, securityAuditWSCloseStatus(retryDecision), securityAuditWSCloseReason(retryDecision))
+						return
+					}
 					reqLog.Warn("openai.websocket_current_turn_failover_retry",
 						zap.Int64("account_id", account.ID),
 						zap.Int("upstream_status", failoverErr.StatusCode),
@@ -4599,6 +4875,12 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 						}
 						currentAccountRelease = accountRelease
 					}
+					if sameAccDecision := checkSelectedAccountModeration(c, account.ID, account); sameAccDecision != nil && !sameAccDecision.AllowNextStage {
+						writeSecurityAuditWSError(ctx, wsConn, sameAccDecision)
+						closeOpenAIClientWS(wsConn, securityAuditWSCloseStatus(sameAccDecision), securityAuditWSCloseReason(sameAccDecision))
+						return
+					}
+					setOpsSelectedAccount(c, account.ID, account.Platform)
 					wsFirstMessage = wsAttemptMessage
 					if !service.OpenAISameAccountRetryAdmissible(ctx, account.ID) {
 						releaseTurnSlots()
@@ -4921,16 +5203,24 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		h.handleFailoverExhaustedSimple(c, http.StatusBadGateway, streamStarted)
 		return
 	}
+	if failoverErr.Reason == service.OpenAIAlphaSearchRejectedReason && !streamStarted {
+		h.gatewayService.WriteAlphaSearchResponse(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody)
+		return
+	}
 	if failoverErr.Reason == service.OpenAIResponsesToolsUnsupportedReason {
 		// No upstream request was sent for this local capability mismatch. Keep
 		// the original client error without attributing it to upstream health.
 		h.handleStreamingAwareError(c, failoverErr.ClientStatusCode, "invalid_request_error", failoverErr.ClientMessage, streamStarted)
 		return
 	}
-	copyFailoverRetryAfter(c, failoverErr.ResponseHeaders)
+	applyRateLimitRetryAfter(c, failoverErr, h.cfg)
 	// Local BPS image admission rejection: nothing reached the upstream, so
 	// keep the fixed code and message of the image relay limit.
 	if failoverErr.IsExcelBPSImageAdmissionRejection() {
+		if failoverErr.Reason == service.ExcelBPSImageRequestBusyReason && canWriteFailoverRetryAfter(c) {
+			// This one-second hint is generated locally before upstream dispatch.
+			c.Header("Retry-After", "1")
+		}
 		errType := "server_error"
 		if failoverErr.ClientStatusCode == http.StatusRequestEntityTooLarge {
 			errType = "invalid_request_error"
@@ -4987,6 +5277,7 @@ func (h *OpenAIGatewayHandler) handleFailoverExhausted(c *gin.Context, failoverE
 		return
 	}
 	if failoverErr.IsOpenAICapacityShed() && strings.TrimSpace(failoverErr.ClientMessage) != "" {
+		applyShortCapacityRetryAfter(c, failoverErr.ResponseHeaders, h.cfg)
 		status := failoverErr.ClientStatusCode
 		if status <= 0 {
 			status = http.StatusServiceUnavailable
@@ -5087,34 +5378,82 @@ func credentialFailoverClientResponse(failoverErr *service.UpstreamFailoverError
 	return http.StatusServiceUnavailable, service.GrokCredentialUnavailableClientMessage
 }
 
-func copyFailoverRetryAfter(c *gin.Context, headers http.Header) {
-	if c == nil || headers == nil {
+// applyRateLimitRetryAfter forwards an upstream rate-limit cooldown hint to the
+// downstream error response. Only explicit upstream 429s qualify: capacity-shed
+// and generic 5xx responses advertise long windows that clients would honor by
+// sleeping through a transient blip (#8560, #8938).
+func applyRateLimitRetryAfter(c *gin.Context, failoverErr *service.UpstreamFailoverError, cfg *config.Config) {
+	if !canWriteFailoverRetryAfter(c) || failoverErr == nil || failoverErr.IsOpenAICapacityShed() {
 		return
 	}
-	retryAfter := strings.TrimSpace(headers.Get("Retry-After"))
-	if retryAfter == "" || len(retryAfter) > 128 || strings.ContainsAny(retryAfter, "\r\n") || !isSafeRetryAfter(retryAfter) {
-		return
+	if failoverErr.Reason == service.ExcelBPSRateLimitedReason {
+		// Reject an unsafe BPS hint before the generic helper can cap it into
+		// an apparently valid window. Ordinary 429s retain upstream cap policy.
+		if _, _, ok := parseFailoverRetryAfter(failoverErr.ResponseHeaders); !ok {
+			return
+		}
 	}
-	c.Header("Retry-After", retryAfter)
+	service.SetUpstreamRateLimitRetryAfter(c, failoverErr.StatusCode, failoverErr.ResponseHeaders, failoverErr.ResponseBody, cfg)
 }
 
-func isSafeRetryAfter(value string) bool {
+func canWriteFailoverRetryAfter(c *gin.Context) bool {
+	return c != nil && !c.Writer.Written() && !service.IsResponseCommitted(c)
+}
+
+// parseFailoverRetryAfter restores the fork's strict header grammar and week
+// ceiling for narrow typed exceptions, accepting only positive future hints.
+func parseFailoverRetryAfter(headers http.Header) (string, time.Duration, bool) {
+	raw := headers.Get("Retry-After")
+	if strings.ContainsAny(raw, "\r\n") {
+		return "", 0, false
+	}
+	raw = strings.TrimSpace(raw)
+	if raw == "" || len(raw) > 128 {
+		return "", 0, false
+	}
+	const maxDelay = 7 * 24 * time.Hour
 	digitsOnly := true
-	for _, char := range value {
+	for _, char := range raw {
 		if char < '0' || char > '9' {
 			digitsOnly = false
 			break
 		}
 	}
 	if digitsOnly {
-		seconds, err := strconv.ParseUint(value, 10, 32)
-		return err == nil && seconds <= uint64((7*24*time.Hour)/time.Second)
+		seconds, err := strconv.ParseUint(raw, 10, 32)
+		if err != nil || seconds == 0 || seconds > uint64(maxDelay/time.Second) {
+			return "", 0, false
+		}
+		return raw, time.Duration(seconds) * time.Second, true
 	}
-	retryAt, err := http.ParseTime(value)
+	retryAt, err := http.ParseTime(raw)
 	if err != nil {
-		return false
+		return "", 0, false
 	}
-	return !retryAt.After(time.Now().Add(7 * 24 * time.Hour))
+	delay := time.Until(retryAt)
+	if delay <= 0 || delay > maxDelay {
+		return "", 0, false
+	}
+	return raw, delay, true
+}
+
+func applyShortCapacityRetryAfter(c *gin.Context, headers http.Header, cfg *config.Config) {
+	if !canWriteFailoverRetryAfter(c) {
+		return
+	}
+	_, delay, ok := parseFailoverRetryAfter(headers)
+	// This is a new downstream reconciliation boundary, aligned with the
+	// internal request-scoped retry maximum, not the fork's old week ceiling.
+	// Check the original delay: clipping long overload windows would advertise
+	// a recovery promise that upstream did not make.
+	if !ok || delay > 8*time.Second {
+		return
+	}
+	seconds := int((delay + time.Second - 1) / time.Second)
+	if limit := service.DownstreamRetryAfterMaxSeconds(cfg); seconds > limit {
+		seconds = limit
+	}
+	c.Header("Retry-After", strconv.Itoa(seconds))
 }
 
 // handleFailoverExhaustedSimple 简化版本，用于没有响应体的情况
@@ -5436,6 +5775,13 @@ func blockedModelAllowlistCandidate(group *service.Group, candidates []string) s
 	return ""
 }
 
+// openAIWSUserSlotWait bounds how long a WebSocket turn waits for a user
+// concurrency slot. It is longer than the HTTP wait because a rejected
+// WebSocket turn costs more: the client has already uploaded the full request,
+// and repeated rejections move the whole session to HTTP. It stays well below
+// the default Codex stream idle timeout of five minutes.
+var openAIWSUserSlotWait = 60 * time.Second
+
 func closeOpenAIClientWS(conn *coderws.Conn, status coderws.StatusCode, reason string) {
 	if conn == nil {
 		return
@@ -5540,6 +5886,33 @@ func writeContentModerationWSError(ctx context.Context, conn *coderws.Conn, deci
 	})
 	if err != nil {
 		payload = []byte(`{"event_id":"evt_content_moderation_blocked","type":"error","error":{"type":"invalid_request_error","code":"content_policy_violation","message":"content moderation blocked this request"}}`)
+	}
+	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	_ = service.WriteCapturedWSClient(writeCtx, conn, coderws.MessageText, payload)
+}
+
+// writePreviousResponseNotFoundWSError sends an error frame telling the client
+// that previous_response_id could not be resolved to its owning upstream chain.
+func writePreviousResponseNotFoundWSError(ctx context.Context, conn *coderws.Conn) {
+	if conn == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	payload, err := json.Marshal(gin.H{
+		"event_id": "evt_previous_response_not_found",
+		"type":     "error",
+		"status":   http.StatusBadRequest,
+		"error": gin.H{
+			"type":    "invalid_request_error",
+			"code":    "previous_response_not_found",
+			"message": "Previous response not found; reconnect with full input history.",
+		},
+	})
+	if err != nil {
+		payload = []byte(`{"event_id":"evt_previous_response_not_found","type":"error","status":400,"error":{"type":"invalid_request_error","code":"previous_response_not_found","message":"Previous response not found; reconnect with full input history."}}`)
 	}
 	writeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

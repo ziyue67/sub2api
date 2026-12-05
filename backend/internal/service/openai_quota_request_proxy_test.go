@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -80,10 +81,29 @@ func quotaMaintenanceResponse(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+type quotaMaintenanceRequestLog struct {
+	mu      sync.Mutex
+	entries []string
+}
+
+func (l *quotaMaintenanceRequestLog) record(r *http.Request) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.entries = append(l.entries, r.Method+" "+r.URL.Path)
+}
+
+func (l *quotaMaintenanceRequestLog) snapshot() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.entries...)
+}
+
 func TestOpenAIQuotaMaintenanceRequestProxyUsesSelectedGroup(t *testing.T) {
 	var selectedHits, outsideHits atomic.Int32
+	var selectedRequests, outsideRequests quotaMaintenanceRequestLog
 	selected := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		selectedHits.Add(1)
+		selectedRequests.record(r)
 		require.True(t, r.URL.IsAbs(), "request must cross the actual local proxy boundary")
 		require.Equal(t, "chatgpt.com", r.URL.Hostname())
 		quotaMaintenanceResponse(w, r)
@@ -91,6 +111,7 @@ func TestOpenAIQuotaMaintenanceRequestProxyUsesSelectedGroup(t *testing.T) {
 	defer selected.Close()
 	outside := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		outsideHits.Add(1)
+		outsideRequests.record(r)
 		quotaMaintenanceResponse(w, r)
 	}))
 	defer outside.Close()
@@ -117,18 +138,30 @@ func TestOpenAIQuotaMaintenanceRequestProxyUsesSelectedGroup(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "plus", usage.PlanType)
 	require.EqualValues(t, 2, selectedHits.Load())
+	require.Equal(t, []string{
+		"GET /backend-api/wham/usage",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+	}, selectedRequests.snapshot())
 	require.Zero(t, outsideHits.Load(), "quota must not use the old group-external ProxyID")
+	require.Empty(t, outsideRequests.snapshot())
 	require.EqualValues(t, 99, *account.ProxyID, "maintenance must not mutate the saved single proxy")
 
 	result, err := svc.ResetCredit(context.Background(), account.ID)
 	require.NoError(t, err)
 	require.Equal(t, "ok", result.Code)
-	require.EqualValues(t, 3, selectedHits.Load())
+	require.EqualValues(t, 4, selectedHits.Load())
+	require.Equal(t, []string{
+		"GET /backend-api/wham/usage",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+		"POST /backend-api/wham/rate-limit-reset-credits/consume",
+	}, selectedRequests.snapshot())
 	require.Zero(t, outsideHits.Load())
 
 	_, err = svc.ResetCreditTargeted(context.Background(), account.ID, "test-credit", "test-redeem")
 	require.NoError(t, err)
-	require.EqualValues(t, 4, selectedHits.Load())
+	require.EqualValues(t, 5, selectedHits.Load())
+	require.Equal(t, "POST /backend-api/wham/rate-limit-reset-credits/consume", selectedRequests.snapshot()[4])
 	require.Zero(t, outsideHits.Load())
 
 	// Existing BPS request groups use the same maintenance boundary when the
@@ -142,8 +175,20 @@ func TestOpenAIQuotaMaintenanceRequestProxyUsesSelectedGroup(t *testing.T) {
 	require.NoError(t, err)
 	_, err = svc.ResetCredit(context.Background(), account.ID)
 	require.NoError(t, err)
-	require.EqualValues(t, 7, selectedHits.Load())
+	require.EqualValues(t, 9, selectedHits.Load())
+	require.Equal(t, []string{
+		"GET /backend-api/wham/usage",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+		"POST /backend-api/wham/rate-limit-reset-credits/consume",
+		"POST /backend-api/wham/rate-limit-reset-credits/consume",
+		"GET /backend-api/wham/usage",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+		"GET /backend-api/wham/rate-limit-reset-credits",
+		"POST /backend-api/wham/rate-limit-reset-credits/consume",
+	}, selectedRequests.snapshot())
 	require.Zero(t, outsideHits.Load())
+	require.Empty(t, outsideRequests.snapshot())
 	require.EqualValues(t, 99, *account.ProxyID)
 }
 
@@ -215,8 +260,10 @@ func TestOpenAIQuotaMaintenanceSinglePreservesExistingProxyResolution(t *testing
 	for _, eager := range []bool{true, false} {
 		t.Run(fmt.Sprintf("eager=%t", eager), func(t *testing.T) {
 			var hits atomic.Int32
+			var requests quotaMaintenanceRequestLog
 			single := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				hits.Add(1)
+				requests.record(r)
 				quotaMaintenanceResponse(w, r)
 			}))
 			defer single.Close()
@@ -239,7 +286,14 @@ func TestOpenAIQuotaMaintenanceSinglePreservesExistingProxyResolution(t *testing
 			require.NoError(t, err)
 			_, err = svc.ResetCredit(context.Background(), account.ID)
 			require.NoError(t, err)
-			require.EqualValues(t, 3, hits.Load())
+			require.EqualValues(t, 4, hits.Load())
+			require.Equal(t, []string{
+				"GET /backend-api/wham/usage",
+				"GET /backend-api/wham/rate-limit-reset-credits",
+				"GET /backend-api/wham/rate-limit-reset-credits",
+				"POST /backend-api/wham/rate-limit-reset-credits/consume",
+			}, requests.snapshot())
+			require.EqualValues(t, 99, *account.ProxyID)
 		})
 	}
 }

@@ -217,5 +217,19 @@ func TestGeminiDocumentsSurviveAnthropicMIMEBridge(t *testing.T) {
 	}
 	textSource := map[string]any{"type": "document", "source": map[string]any{"type": "text", "media_type": "text/plain", "data": "synthetic"}}
 	require.Equal(t, "synthetic", extractClaudeContentText([]any{textSource}))
-	require.Empty(t, extractClaudeToolResultImageParts([]any{textSource}))
+	require.Empty(t, extractClaudeToolResultMediaParts([]any{textSource}))
+}
+
+func TestGeminiToolResultMediaPreservesImagesAndBase64Documents(t *testing.T) {
+	content := []any{
+		map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "png-image"}},
+		map[string]any{"type": "document", "source": map[string]any{"type": "base64", "media_type": "application/pdf", "data": "pdf-document"}},
+		map[string]any{"type": "document", "source": map[string]any{"type": "text", "media_type": "text/plain", "data": "text-document"}},
+		map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/jpeg", "data": "jpeg-image"}},
+	}
+	require.Equal(t, []any{
+		map[string]any{"inlineData": map[string]any{"mimeType": "image/png", "data": "png-image"}},
+		map[string]any{"inlineData": map[string]any{"mimeType": "application/pdf", "data": "pdf-document"}},
+		map[string]any{"inlineData": map[string]any{"mimeType": "image/jpeg", "data": "jpeg-image"}},
+	}, extractClaudeToolResultMediaParts(content))
 }

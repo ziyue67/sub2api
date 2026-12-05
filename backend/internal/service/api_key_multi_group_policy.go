@@ -181,10 +181,10 @@ func accountAllowedByAPIKeyGroup(ctx context.Context, account *Account) bool {
 }
 
 // simpleModeAccountScope preserves platform-wide legacy simple scheduling only
-// for requests that were not restricted from an original multi-group binding.
+// when the configured pool is shared and the request has no primary-only binding.
 func simpleModeAccountScope(ctx context.Context, cfg *config.Config) bool {
 	_, restricted := primaryOnlyGroupFromContext(ctx)
-	return cfg != nil && cfg.RunMode == config.RunModeSimple && !restricted
+	return cfg != nil && cfg.UsesSharedSimpleModePool() && !restricted
 }
 
 // Copy before filtering: scheduler/auth cache slices are shared with other keys.

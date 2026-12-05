@@ -4,6 +4,7 @@ import { createPinia } from 'pinia'
 import Select from '@/components/common/Select.vue'
 import type { ApiKey, ApiKeyGroupRouting } from '@/types'
 import { cloneGroupRouting, legacyGroupRouting, validGroupRouting } from '@/utils/keyGroupRouting'
+import { getKeyGroupProvider } from '@/utils/keyGroupProviders'
 import KeyGroupRoutingEditor from '../KeyGroupRoutingEditor.vue'
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
@@ -16,6 +17,10 @@ function render(value: ApiKeyGroupRouting | null = policy()) {
 }
 
 describe('unified group routing', () => {
+  it.each(['unknown-provider', '__proto__', 'constructor', 'toString'])('classifies %s as other', (platform) => {
+    expect(getKeyGroupProvider(platform)).toBe('other')
+  })
+
   const protocolGroups = [
     { value: 1, label: 'Same name', platform: 'anthropic' as const, rate: 1, userRate: 0 },
     { value: 2, label: 'Same name', platform: 'openai' as const, rate: 0.5, userRate: 0.3 },

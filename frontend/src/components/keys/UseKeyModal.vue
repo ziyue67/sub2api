@@ -1046,6 +1046,8 @@ review_model = "${modelToml}"
 service_tier = "fast"
 web_search = "live"
 ${reasoningEffortLine}${codexLocalCatalogToml.value}
+[sandbox_workspace_write]
+network_access = true
 
 [model_providers.OpenAI]
 name = "${providerName}"

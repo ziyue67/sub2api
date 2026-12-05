@@ -356,7 +356,16 @@ func TestIssue907NativeWSModelFailure(t *testing.T) {
 			require.Len(t, upstream.writes, wantWrites, "never replay the original prewarm or strip history")
 			actualInput, marshalErr := json.Marshal(upstream.writes[len(upstream.writes)-1]["input"])
 			require.NoError(t, marshalErr)
-			require.JSONEq(t, tc.input, string(actualInput), "the current task history must reach upstream intact")
+			var wantInput any
+			require.NoError(t, json.Unmarshal([]byte(tc.input), &wantInput))
+			if !tc.passthrough {
+				if text, ok := wantInput.(string); ok {
+					wantInput = []any{map[string]any{"type": "message", "role": "user", "content": text}}
+				}
+			}
+			var gotInput any
+			require.NoError(t, json.Unmarshal(actualInput, &gotInput))
+			require.Equal(t, wantInput, gotInput, "the current task history must reach upstream intact")
 			upstream.mu.Unlock()
 		})
 	}

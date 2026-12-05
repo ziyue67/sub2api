@@ -166,12 +166,8 @@ jobs:
         run: |
           set -euo pipefail
           blocked=378b152b3c3d2cb177ada6780096cd3f8f5e7aae
-          git worktree add --detach "$RUNNER_TEMP/discovery-proof-red" "$blocked"
-          target=backend/internal/service/openai_lossy_protocol_test.go
-          git show "$EXPECTED_HEAD_SHA:$target" > "$RUNNER_TEMP/discovery-proof-red/$target"
-          test "$(git hash-object "$RUNNER_TEMP/discovery-proof-red/$target")" = "$(git rev-parse "$EXPECTED_HEAD_SHA:$target")"
-          git -C "$RUNNER_TEMP/discovery-proof-red" diff --exit-code "$blocked" -- . ':!**/*_test.go'
-          printf 'baseline=%s candidate=%s oracle=%s blob=%s\n' "$blocked" "$EXPECTED_HEAD_SHA" "$target" "$(git rev-parse "$EXPECTED_HEAD_SHA:$target")" > "$RUNNER_TEMP/lossy-baseline-evidence/discovery-source.txt"
+          bash .github/scripts/prepare-lossy-protocol-baseline.sh "$EXPECTED_HEAD_SHA" "$RUNNER_TEMP/discovery-proof-red" "$blocked" > "$RUNNER_TEMP/lossy-baseline-evidence/discovery-source.txt"
+          cat "$RUNNER_TEMP/lossy-baseline-evidence/discovery-source.txt"
           set +e
           (cd "$RUNNER_TEMP/discovery-proof-red/backend" && go test -mod=readonly -race -json -tags=unit,lossyprotocol ./internal/service -run '^TestOpenAILossyProtocolDiscoveryProofFences$/(forged_pair|call|call_metadata|result_metadata|schema_after_completion|metadata_after_completion|failed_receipt|pending_receipt)$' -count=1 -timeout=3m) > "$RUNNER_TEMP/lossy-baseline-evidence/discovery-proof.jsonl" 2>&1
           result=$?

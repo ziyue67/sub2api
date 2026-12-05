@@ -19,9 +19,18 @@ func referenceRequestMaxOutputTokens(body []byte) int {
 }
 
 func TestOutputLimitFastPathCoversEverySupportedPath(t *testing.T) {
-	for _, path := range inflightOutputLimitPaths {
+	// The implementation scans keys directly; keep the supported paths explicit
+	// here so this coverage check stays independent of its internal layout.
+	for _, path := range []string{"max_tokens", "max_completion_tokens", "max_output_tokens", "generationConfig.maxOutputTokens", "generation_config.max_output_tokens"} {
 		if !strings.Contains(path, "max") {
 			t.Fatalf("output limit path %q is not covered by the fast path", path)
+		}
+		body := fmt.Sprintf(`{"%s":37}`, path)
+		if parent, child, nested := strings.Cut(path, "."); nested {
+			body = fmt.Sprintf(`{"%s":{"%s":37}}`, parent, child)
+		}
+		if got := requestMaxOutputTokens([]byte(body)); got != 37 {
+			t.Fatalf("output limit path %q: got %d, want 37", path, got)
 		}
 	}
 }

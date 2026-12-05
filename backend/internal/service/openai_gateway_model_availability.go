@@ -44,7 +44,7 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		queryGroupID = &primary
 	}
 	includeGrouped := false
-	if simpleModeAccountScope(ctx, s.cfg) {
+	if simpleModeAccountScope(ctx, s.cfg) && s.cfg.UsesSharedSimpleModePool() {
 		queryGroupID = nil
 		includeGrouped = true
 	}
@@ -62,6 +62,11 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 
 	diag := ModelAvailabilityDiagnosis{Complete: true}
 	now := time.Now()
+	var earliestRecovery time.Duration
+	// A supporting account with no persisted cooldown is waiting on a runtime
+	// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
+	// the pool-level hint must be omitted rather than inflated by a cooling peer.
+	hasUncooledCandidate := false
 	for i := range accounts {
 		if !accountAllowedByAPIKeyGroup(ctx, &accounts[i]) {
 			continue
@@ -73,7 +78,22 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 		// Only configured support can justify a downstream model_not_found.
 		// Keep old negative-cache records in the scheduler, not this verdict:
 		// otherwise another relay starts a new 30-minute cache near our expiry.
-		diag.recordAccount(&accounts[i], accounts[i].IsModelSupportedInGroup(groupID, requestedModel), now)
+		supported := accounts[i].IsModelSupportedInGroup(groupID, requestedModel)
+		diag.recordAccount(&accounts[i], supported, now)
+		if supported {
+			diag.HasModelSupport = true
+			if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {
+				if earliestRecovery == 0 || remaining < earliestRecovery {
+					earliestRecovery = remaining
+				}
+			} else {
+				hasUncooledCandidate = true
+			}
+		}
 	}
+	if hasUncooledCandidate {
+		earliestRecovery = 0
+	}
+	diag.RetryAfterSeconds = ceilRetryAfterSeconds(earliestRecovery, DownstreamRetryAfterMaxSeconds(s.cfg))
 	return diag
 }

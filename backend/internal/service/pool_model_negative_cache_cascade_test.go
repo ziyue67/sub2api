@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -49,7 +50,7 @@ func TestPoolModelNegativeCacheWriterRespectsPoolDefaultAndOverrides(t *testing.
 					case "http-fastpath":
 						gateway.handleOpenAIAccountUpstreamError(context.Background(), account, status, http.Header{}, body, "provider-sol")
 					}
-					wantWrite := policy == "custom-include" || policy == "nonpool" || (policy == "temp-rule" && entry != "writer")
+					wantWrite := policy == "custom-include" || policy == "nonpool" || policy == "temp-rule"
 					if !wantWrite {
 						require.Empty(t, repo.modelRateLimitCalls, "default pool must not cache a relay member's observation")
 					} else {
@@ -60,7 +61,16 @@ func TestPoolModelNegativeCacheWriterRespectsPoolDefaultAndOverrides(t *testing.
 						cooldown := 30 * time.Minute
 						if policy == "temp-rule" {
 							cooldown = 7 * time.Minute
-							require.Contains(t, call.reason, `"scope":"model"`)
+							var state TempUnschedState
+							require.NoError(t, json.Unmarshal([]byte(call.reason), &state))
+							require.Equal(t, TempUnschedScopeModel, state.Scope)
+							require.Equal(t, "provider-sol", state.Model)
+							require.Equal(t, status, state.StatusCode)
+							require.Equal(t, "unknown model", state.MatchedKeyword)
+							require.Equal(t, 0, state.RuleIndex)
+							require.Equal(t, string(body), state.ErrorMessage)
+							require.NotEqual(t, upstreamModelNotFoundReason, call.reason)
+							require.NotEqual(t, upstreamModelNotFound401Reason, call.reason)
 						} else if status == 401 {
 							require.Equal(t, upstreamModelNotFound401Reason, call.reason)
 						} else {

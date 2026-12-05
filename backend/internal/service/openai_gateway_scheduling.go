@@ -172,19 +172,28 @@ func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) 
 		return ""
 	}
 
-	sessionID := explicitOpenAIRequestSessionID(c, body)
-	if sessionID == "" && len(body) > 0 {
-		sessionID = deriveOpenAIContentSessionSeed(body)
+	isGrok := isGrokRequestContext(c)
+	sessionID := explicitOpenAIHeaderSessionID(c)
+	if sessionID == "" && isGrok {
+		sessionID = strings.TrimSpace(c.GetHeader(grokConversationIDHeader))
 	}
-	if sessionID == "" {
+	if sessionID != "" {
+		if isGrok {
+			sessionID = grokStickyAffinitySeed(sessionID, body)
+		}
+		currentHash, legacyHash := deriveOpenAISessionHashes(sessionID)
+		attachOpenAILegacySessionHashToGin(c, legacyHash)
+		c.Set("openai_auth_connection_session_hash", currentHash)
+		return currentHash
+	}
+	if len(body) == 0 {
 		return ""
 	}
 
-	if isGrokRequestContext(c) {
-		sessionID = grokStickyAffinitySeed(sessionID, body)
+	currentHash, legacyHash := deriveOpenAIBodySessionHashes(body, isGrok)
+	if currentHash == "" {
+		return ""
 	}
-
-	currentHash, legacyHash := deriveOpenAISessionHashes(sessionID)
 	attachOpenAILegacySessionHashToGin(c, legacyHash)
 	if c != nil {
 		c.Set("openai_auth_connection_session_hash", currentHash)
@@ -979,7 +988,7 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 		return nil, false, noAvailableOpenAISelectionError(requestedModel, compactBlocked, filterStats.summary(""))
 	}
 
-	hydrated, err := s.hydrateSelectedAccount(ctx, selected)
+	hydrated, err := s.hydrateSelectedAccount(withSchedulingHydrationGroup(ctx, groupID), selected)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1326,7 +1335,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if result.Lane != nil && sessionHash != "" {
 				s.bindSelectedLaneSticky(ctx, groupID, requestedModel, sessionHash, account, result.Lane, openaiStickySessionTTL)
 			}
-			selection, selectErr := s.newAcquiredSelectionResult(ctx, account, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
+			selection, selectErr := s.newAcquiredSelectionResult(withSchedulingHydrationGroup(ctx, groupID), account, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
 			if selectErr == nil && canBindSticky(selection.Account) {
 				_ = s.bindOpenAIStickySessionDuringSelection(ctx, groupID, sessionHash, account.ID)
 			}
@@ -1337,7 +1346,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			if waitingCount < cfg.StickySessionMaxWaiting {
 				plan, waitable := s.openAIWaitPlanForAccount(ctx, account, cfg.StickySessionWaitTimeout, cfg.StickySessionMaxWaiting)
 				if waitable {
-					selection, selectErr := s.newSelectionResult(ctx, account, false, nil, "", plan)
+					selection, selectErr := s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), account, false, nil, "", plan)
 					return markStickySessionHit(selection, stickyHit), selectErr
 				}
 			}
@@ -1346,7 +1355,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		if !waitable {
 			return nil, ErrNoAvailableAccounts
 		}
-		selection, selectErr := s.newSelectionResult(ctx, account, false, nil, "", plan)
+		selection, selectErr := s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), account, false, nil, "", plan)
 		return markStickySessionHit(selection, stickyHit), selectErr
 	}
 
@@ -1415,7 +1424,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 						}
 						result, err := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency, account)
 						if err == nil && result != nil && result.Acquired {
-							selection, selectErr := s.newAcquiredSelectionResult(ctx, account, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
+							selection, selectErr := s.newAcquiredSelectionResult(withSchedulingHydrationGroup(ctx, groupID), account, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
 							if selectErr != nil {
 								return nil, selectErr
 							}
@@ -1430,7 +1439,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 						if waitingCount < cfg.StickySessionMaxWaiting {
 							plan, waitable := s.openAIWaitPlanForAccount(ctx, account, cfg.StickySessionWaitTimeout, cfg.StickySessionMaxWaiting)
 							if waitable {
-								selection, selectErr := s.newSelectionResult(ctx, account, false, nil, "", plan)
+								selection, selectErr := s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), account, false, nil, "", plan)
 								return markStickySessionHit(selection, true), selectErr
 							}
 						}
@@ -1471,6 +1480,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		// are not selected again before the bucket is rebuilt.
 		if reason := openAICompatibleAccountEligibilityFailureReason(ctx, acc, groupID, platform, requestedModel, false, requiredCapability); reason != "" {
 			filterStats.exclude(reason)
+			if reason == "model_rate_limited" {
+				filterStats.excludeModelRateLimited(ctx, acc, requestedModel)
+			}
 			continue
 		}
 		if !parentHealthyForShadow(acc, parentLookupL2) {
@@ -1631,7 +1643,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency, fresh)
 			if err == nil && result != nil && result.Acquired {
-				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
+				selection, selectErr := s.newAcquiredSelectionResult(withSchedulingHydrationGroup(ctx, groupID), fresh, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
 				if selectErr != nil {
 					return nil, true, selectErr
 				}
@@ -1671,7 +1683,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			}
 			result, err := s.tryAcquireAccountSlot(ctx, fresh.ID, fresh.Concurrency, fresh)
 			if err == nil && result != nil && result.Acquired {
-				selection, selectErr := s.newAcquiredSelectionResult(ctx, fresh, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
+				selection, selectErr := s.newAcquiredSelectionResult(withSchedulingHydrationGroup(ctx, groupID), fresh, result.ReleaseFunc, result.RequestID, admissionMaxConcurrencyArgs(result)...)
 				if selectErr != nil {
 					return nil, selectErr
 				}
@@ -1731,7 +1743,7 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 		if !waitable {
 			continue
 		}
-		return s.newSelectionResult(ctx, fresh, false, nil, "", plan)
+		return s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), fresh, false, nil, "", plan)
 	}
 
 	if requireCompact && baseCandidateCount > 0 {
@@ -1761,7 +1773,7 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 	}
 	var accounts []Account
 	var err error
-	if simpleModeAccountScope(ctx, s.cfg) {
+	if simpleModeAccountScope(ctx, s.cfg) && s.cfg.UsesSharedSimpleModePool() {
 		accounts, err = s.accountRepo.ListSchedulableByPlatform(ctx, platform)
 	} else if groupID != nil {
 		accounts, err = s.accountRepo.ListSchedulableByGroupIDAndPlatform(ctx, *groupID, platform)
@@ -1943,10 +1955,10 @@ func (s *OpenAIGatewayService) recheckSelectedOpenAIAccountFromDBBeforeProfit(ct
 }
 
 func (s *OpenAIGatewayService) openAIAccountMatchesSchedulingGroup(account *Account, groupID *int64) bool {
-	if s != nil && s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+	if s != nil && s.cfg.UsesSharedSimpleModePool() {
 		return account != nil
 	}
-	return openAIStickyAccountMatchesGroup(account, groupID)
+	return account.matchesSchedulingGroup(groupID)
 }
 
 func (s *OpenAIGatewayService) getSchedulableAccount(ctx context.Context, accountID int64) (*Account, error) {
@@ -2023,7 +2035,12 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 	return s.rateLimitService.ApplyAccountSchedulingThreshold(ctx, account)
 }
 
-func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (*Account, error) {
+func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (result *Account, resultErr error) {
+	defer func() {
+		if resultErr == nil && !selectedSchedulingGroupAllowed(ctx, s.cfg, result) {
+			result, resultErr = nil, ErrNoAvailableAccounts
+		}
+	}()
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrNoAvailableAccounts
 	}
@@ -2033,7 +2050,7 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 	if account == nil || s.schedulerSnapshot == nil {
 		return account, nil
 	}
-	hydrated, err := s.schedulerSnapshot.GetAccount(ctx, account.ID)
+	hydrated, err := hydrateSchedulingAccount(ctx, s.schedulerSnapshot, account)
 	if err != nil {
 		return nil, err
 	}
@@ -2126,6 +2143,13 @@ func (s *OpenAIGatewayService) finalizeOpenAISelectionResult(ctx context.Context
 		}
 		selection.WaitPlan.MaxConcurrency = hydrated.SelectedProxyLane.Concurrency
 	}
+	if !selectedSchedulingGroupAllowed(ctx, s.cfg, hydrated) {
+		if selection.Acquired && selection.ReleaseFunc != nil {
+			selection.ReleaseFunc()
+			selection.ReleaseFunc = nil
+		}
+		return nil, ErrNoAvailableAccounts
+	}
 	selection.Account = hydrated
 	return selection, nil
 }
@@ -2215,6 +2239,12 @@ func (s *OpenAIGatewayService) newSelectionResult(ctx context.Context, account *
 		} else if waitPlan != nil && !laneCapable {
 			waitPlan.LaneID = 0
 		}
+	}
+	if !selectedSchedulingGroupAllowed(ctx, s.cfg, hydrated) {
+		if acquired && release != nil {
+			release()
+		}
+		return nil, ErrNoAvailableAccounts
 	}
 	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
 		Account:                    hydrated,

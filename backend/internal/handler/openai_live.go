@@ -130,6 +130,9 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 
 	identity := liveCallIdentity(c, apiKey, subject.UserID, subscription)
 	identity.BeforeGeneration = func(ctx context.Context, account *service.Account) error {
+		if d := checkSelectedAccountModeration(c, account.ID, account); d != nil && !d.AllowNextStage {
+			return &accountModerationBlockedError{decision: d}
+		}
 		return service.CheckUpstreamModeration(ctx, c, account)
 	}
 	identity.KeyReservation = keyReservation
@@ -146,6 +149,11 @@ func (h *OpenAIGatewayHandler) Live(c *gin.Context) {
 	created, err := h.gatewayService.CreateLiveCall(c.Request.Context(), request, identity, subject.Concurrency)
 	if err != nil {
 		if c.IsAborted() {
+			return
+		}
+		var modBlocked *accountModerationBlockedError
+		if errors.As(err, &modBlocked) && modBlocked.decision != nil {
+			h.openAISecurityAuditError(c, modBlocked.decision)
 			return
 		}
 		h.writeLiveCreateError(c, err)
