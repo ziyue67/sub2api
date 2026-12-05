@@ -785,11 +785,12 @@ func writeGatewayErrorResponse(c *gin.Context, status int, errType, message stri
 
 // streamingResult 流式响应结果
 type streamingResult struct {
-	usageObserved    bool // Explicit upstream numeric field presence, including zero.
-	usageUnavailable bool // No upstream usage fields were observed; explicit zero remains available.
-	usage            *ClaudeUsage
-	firstTokenMs     *int
-	clientDisconnect bool // 客户端是否在流式传输过程中断开
+	usageObserved     bool // Explicit upstream numeric field presence, including zero.
+	usageUnavailable  bool // No upstream usage fields were observed; explicit zero remains available.
+	usage             *ClaudeUsage
+	firstTokenMs      *int
+	clientDisconnect  bool // 客户端是否在流式传输过程中断开
+	finalUsageMissing bool
 }
 
 // hasObservedTokens 报告流式过程中是否已观测到任何上游计量的用量。
@@ -832,6 +833,7 @@ func partialStreamUsageResult(c *gin.Context, resp *http.Response, streamResult 
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  streamResult.firstTokenMs,
 		ClientDisconnect:              streamResult.clientDisconnect,
+		claudeStreamUsageIncomplete:   streamResult.finalUsageMissing,
 	}
 }
 
@@ -1284,9 +1286,10 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		}
 	}()
 	result := func() *streamingResult {
-		return &streamingResult{usageObserved: status.usageSeen, usageUnavailable: !status.usageSeen, usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected}
+		return &streamingResult{usageObserved: status.usageSeen, usageUnavailable: !status.usageSeen, usage: usage, firstTokenMs: firstTokenMs, clientDisconnect: clientDisconnected, finalUsageMissing: status.missingFinalOutputUsage()}
 	}
 	incompleteDrain := func(cause error) (*streamingResult, error) {
+		status.recoverBufferedEndingUsage(pendingEventLines, usage)
 		logger.LegacyPrintf("service.gateway", "Stream usage incomplete after client disconnect: account=%d observed_input=%d observed_output=%d reason=%v", account.ID, usage.InputTokens, usage.OutputTokens, cause)
 		return result(), fmt.Errorf("stream usage incomplete after client disconnected: %w", errors.Join(disconnectCause, cause))
 	}
@@ -1489,6 +1492,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 				return result(), nil
 			}
 			if ev.err != nil {
+				status.recoverBufferedEndingUsage(pendingEventLines, usage)
 				status.readErr = ev.err
 				if errors.Is(ev.err, context.Canceled) || errors.Is(ev.err, context.DeadlineExceeded) {
 					markClientDisconnected(ev.err)

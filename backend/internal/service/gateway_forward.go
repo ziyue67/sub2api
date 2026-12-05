@@ -977,6 +977,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 	var clientDisconnect bool
+	var claudeStreamUsageIncomplete bool
 	if reqStream {
 		var recoveryResult *streamingResult
 		var recoveryErr error
@@ -1017,6 +1018,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		usage = streamResult.usage
 		firstTokenMs = streamResult.firstTokenMs
 		clientDisconnect = streamResult.clientDisconnect
+		claudeStreamUsageIncomplete = streamResult.finalUsageMissing
 	} else {
 		usage, err = s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, reqModel)
 		if err != nil {
@@ -1041,6 +1043,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 		ClientDisconnect:              clientDisconnect,
+		claudeStreamUsageIncomplete:   claudeStreamUsageIncomplete,
 	}, nil
 }
 

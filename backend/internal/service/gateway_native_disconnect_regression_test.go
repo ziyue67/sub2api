@@ -55,6 +55,7 @@ func TestClaudeBillingProbeNativeFinalUsage(t *testing.T) {
 			require.Zero(t, failedWriter.flushesAfterError)
 			t.Logf("mode=%s observed_output=%d fixture_final_output=42 error=%v", name, result.usage.OutputTokens, err)
 			require.Equal(t, 42, result.usage.OutputTokens, "final upstream Usage should remain collectable after downstream write failure")
+			require.False(t, result.finalUsageMissing)
 		})
 	}
 }
@@ -88,6 +89,7 @@ func TestClaudeNativeDisconnectIncompleteStreamKeepsObservedUsage(t *testing.T) 
 			require.ErrorContains(t, err, "stream usage incomplete")
 			require.True(t, result.clientDisconnect)
 			require.Equal(t, 1, result.usage.OutputTokens)
+			require.True(t, result.finalUsageMissing)
 			require.Equal(t, 20, result.usage.InputTokens)
 			var failover *UpstreamFailoverError
 			var sseError *sseStreamErrorEventError
@@ -130,6 +132,7 @@ func TestClaudeNativeDisconnectTotalLimitStopsBusyUpstream(t *testing.T) {
 	require.Less(t, time.Since(start), time.Second)
 	require.True(t, result.clientDisconnect)
 	require.Equal(t, 1, result.usage.OutputTokens)
+	require.True(t, result.finalUsageMissing)
 	select {
 	case <-producerStopped:
 	case <-time.After(time.Second):
