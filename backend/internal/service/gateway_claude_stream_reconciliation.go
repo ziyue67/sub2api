@@ -12,7 +12,10 @@ import (
 )
 
 func (st *anthropicCompatStream) missingFinalOutputUsage() bool {
-	return st.usageSeen && !(st.endingUsageSeen || (st.sawTerminal && st.finalUsageSeen))
+	if st.endingUsageSeen || (st.sawTerminal && st.finalUsageSeen) {
+		return false
+	}
+	return st.usageSeen
 }
 
 // recoverBufferedEndingUsage uses a complete usage object from a frame whose
