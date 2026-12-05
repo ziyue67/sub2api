@@ -111,6 +111,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 				proxyURL = account.Proxy.URL()
 			}
 		}
+		settleNonStream := claudeNonStreamSettlementEnabled(ctx, input.RequestStream)
 		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, input.RequestStream)
 		upstreamReq, wireBody, err := s.buildUpstreamRequestAnthropicAPIKeyPassthrough(upstreamCtx, c, account, input.Body, token)
 		releaseUpstreamCtx()
@@ -125,6 +126,14 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 			input.Body = input.Parsed.Body.Bytes()
 		}
 
+		if settleNonStream {
+			var cancel context.CancelFunc
+			upstreamReq, cancel, err = prepareClaudeNonStreamSettlementRequest(ctx, upstreamReq)
+			if err != nil {
+				return nil, err
+			}
+			defer cancel()
+		}
 		recoveryRequest, recoveryWire = upstreamReq, wireBody
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
@@ -142,6 +151,10 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		}
 		if isAnthropicRequestTooLarge(account, resp) {
 			return handleAnthropicRequestTooLarge(c, resp)
+		}
+
+		if settleNonStream {
+			break
 		}
 
 		if resp.StatusCode == http.StatusBadRequest && aiwanwuThinkingRoute(account, input.RequestModel) {
@@ -315,6 +328,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		if err != nil {
 			return nil, err
 		}
+		clientDisconnect = claudeNonStreamSettlementEnabled(ctx, false) && c.Request.Context().Err() != nil
 	}
 	if usage == nil {
 		usage = &ClaudeUsage{}
@@ -713,6 +727,9 @@ func (s *GatewayService) handleNonStreamingResponseAnthropicAPIKeyPassthrough(
 		}
 	}
 
+	if err := validateClaudeNonStreamSettlementUsage(ctx, resp.StatusCode, body); err != nil {
+		return nil, err
+	}
 	usage := parseClaudeUsageFromResponseBody(body)
 	if IsForceCacheBilling(ctx) && usage.InputTokens > 0 {
 		body, err = classifyAnthropicResponseInputAsCacheRead(body, usage)

@@ -480,6 +480,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 
 	// Keep cancellation during header waits/retries; only an accepted stream may
 	// outlive the downstream request to collect final Usage within a bounded drain.
+	settleNonStream := claudeNonStreamSettlementEnabled(ctx, reqStream)
 	upstreamCtx, acceptUpstreamStream, releaseUpstream := newClaudeStreamUpstreamContext(ctx, reqStream)
 	defer releaseUpstream()
 	// 重试循环
@@ -499,6 +500,14 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		recoveryRequest = upstreamReq
 
 		// 发送请求
+		if settleNonStream {
+			var cancel context.CancelFunc
+			upstreamReq, cancel, err = prepareClaudeNonStreamSettlementRequest(ctx, upstreamReq)
+			if err != nil {
+				return nil, err
+			}
+			defer cancel()
+		}
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if err != nil {
@@ -517,6 +526,11 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 		if s.interceptAnthropicContextRejection(c, account, resp) {
 			return nil, errGatewayContextRejection
+		}
+
+		// A claimed non-stream request gets only one upstream attempt.
+		if settleNonStream {
+			break
 		}
 
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken &&
@@ -1005,6 +1019,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		if err != nil {
 			return nil, err
 		}
+		clientDisconnect = settleNonStream && c.Request.Context().Err() != nil
 	}
 
 	return &ForwardResult{

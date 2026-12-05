@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -253,6 +254,20 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	// 获取订阅信息（可能为nil）- 提前获取用于后续检查
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
+
+	var nonStreamSettlementKey string
+	if h.cfg != nil && !reqStream && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformAnthropic &&
+		slices.Contains(h.cfg.Gateway.ClaudeNonStreamSettlementAPIKeyIDs, apiKey.ID) {
+		nonStreamSettlementKey, err = service.NormalizeIdempotencyKey(c.GetHeader("Idempotency-Key"))
+		if err != nil {
+			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Invalid Idempotency-Key")
+			return
+		}
+		if nonStreamSettlementKey != "" {
+			ttl := time.Duration(h.cfg.Gateway.ConcurrencySlotTTLMinutes) * time.Minute
+			c.Request = c.Request.WithContext(service.WithDrainingSlotTTL(c.Request.Context(), ttl))
+		}
+	}
 
 	// 1. 首先获取用户并发槽位
 	userReleaseFunc, err := h.concurrencyHelper.AcquireUserSlotWithWait(c, subject.UserID, subject.Concurrency, apiKey.ID, apiKey.ConcurrencyLimit, reqStream, &streamStarted)
@@ -913,6 +928,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			// 账号槽位/等待计数需要在超时或断开时安全回收
 			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
+			if nonStreamSettlementKey != "" && accountReleaseFunc != nil {
+				// The drain marker moves ownership of release to this handler.
+				defer accountReleaseFunc()
+			}
 
 			// ===== 用户消息串行队列 START =====
 			var queueRelease func()
@@ -999,6 +1018,28 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 不开门时每次转发前选号都已把键写成当前账号，键里的失败账号只能是别的请求写的
 			if selection.ProfitGateActive() {
 				attemptedAccountIDs = append(attemptedAccountIDs, account.ID)
+			}
+			settleNonStream := nonStreamSettlementKey != "" && !attemptParsedReq.Stream &&
+				account.Platform == service.PlatformAnthropic && account.Type == service.AccountTypeAPIKey
+			if settleNonStream {
+				coordinator := service.DefaultIdempotencyCoordinator()
+				claimErr := coordinator.ClaimClaudeNonStreamSettlement(requestCtx, apiKey.ID, nonStreamSettlementKey, body)
+				if claimErr != nil {
+					if queueRelease != nil {
+						queueRelease()
+					}
+					if failoverClientGone(c) {
+						return
+					}
+					if errors.Is(claimErr, service.ErrIdempotencyKeyConflict) {
+						h.errorResponse(c, http.StatusConflict, "idempotency_conflict", "Idempotency-Key has already been used")
+					} else {
+						reqLog.Error("gateway.claude_non_stream_claim_failed", zap.Error(claimErr))
+						h.errorResponse(c, http.StatusServiceUnavailable, "api_error", "Could not reserve non-stream request")
+					}
+					return
+				}
+				requestCtx = service.WithClaudeNonStreamSettlement(requestCtx)
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()
@@ -1125,7 +1166,11 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					return
 				}
-				h.submitUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+				submitUsage := h.submitUsageRecordTask
+				if settleNonStream {
+					submitUsage = h.submitMandatoryUsageRecordTask
+				}
+				submitUsage(c.Request.Context(), func(ctx context.Context) {
 					if billingErr := record(ctx); billingErr != nil {
 						reqLog.Error("gateway.record_usage_failed", zap.Error(billingErr))
 					}
@@ -1189,6 +1234,12 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 				var failoverErr *service.UpstreamFailoverError
 				if errors.As(err, &failoverErr) {
+					if settleNonStream {
+						if !failoverClientGone(c) {
+							h.handleFailoverExhausted(c, failoverErr, account.Platform, streamStarted)
+						}
+						return
+					}
 					// 流式内容已写入客户端，无法撤销，禁止 failover 以防止流拼接腐化
 					if c.Writer.Size() != writerSizeBeforeForward {
 						h.handleFailoverExhausted(c, failoverErr, account.Platform, true)
