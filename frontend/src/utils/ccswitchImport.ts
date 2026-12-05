@@ -116,6 +116,9 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     // Keep Fast defaults and live search with provider-scoped image authentication.
     // CC Switch preserves global feature choices rather than importing them per provider.
     // service_tier is a root setting; CC Switch v4.0.25 still drops it from imported TOML.
+    // Authenticate with the provider's bearer token rather than the OpenAI login store.
+    // A ChatGPT login would send its own token; missing stored credentials can skip
+    // model_catalog_url discovery. CC Switch refills the provider token with apiKey.
     const model = escapeTomlBasicString(config.model ?? OPENAI_CC_SWITCH_CODEX_MODEL)
     const toml = `model_provider = "sub2api"
 model = "${model}"

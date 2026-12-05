@@ -266,6 +266,11 @@ func registerOpsRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	{
 		// AI observe mode uses a separate bounded companion service. These routes
 		// deliberately grant no production account/scheduling mutation capability.
+		ops.GET("/ai/foundation", h.Admin.Ops.GetAIOpsFoundation)
+		ops.GET("/ai/fallback-policy", h.Admin.Ops.GetAIOpsFallback)
+		ops.PUT("/ai/fallback-policy", h.Admin.Ops.SaveAIOpsFallback)
+		ops.GET("/ai/incidents", h.Admin.Ops.GetAIOpsIncidents)
+		ops.POST("/ai/investigations", h.Admin.Ops.InvestigateAIOpsIncident)
 		ops.GET("/ai/status", h.Admin.Ops.GetAIOpsStatus)
 		ops.GET("/ai/runs", h.Admin.Ops.ListAIOpsRuns)
 		ops.GET("/ai/runs/:id", h.Admin.Ops.GetAIOpsRun)
@@ -990,6 +995,7 @@ func registerScheduledTestRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	admin.GET("/account-ops/alerts", h.Admin.AccountOps.List)
 	admin.GET("/account-ops/balance-accounts", h.Admin.AccountOps.BalanceAccounts)
 	admin.GET("/account-ops/threshold-accounts", h.Admin.AccountOps.ThresholdAccounts)
+	admin.POST("/account-ops/accounts/:id/balance/refresh", h.Admin.Account.RefreshAccountOpsBalance)
 	admin.GET("/account-ops/groups", h.Admin.AccountOps.Groups)
 	admin.PUT("/account-ops/groups", h.Admin.AccountOps.SaveGroups)
 	admin.POST("/account-ops/webhooks/:id/test", h.Admin.AccountOps.TestWebhook)

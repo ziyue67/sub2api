@@ -121,7 +121,9 @@ func (s *OpenAIGatewayService) handleStreamingResponseWithReasoning(ctx context.
 		c.Header("X-Accel-Buffering", "no")
 	}
 
-	w := c.Writer
+	displayWriter := &openAIRecoveryDisplayWriter{ResponseWriter: c.Writer}
+	defer displayWriter.finish()
+	var w gin.ResponseWriter = displayWriter
 	_, ok := w.(http.Flusher)
 	if !ok {
 		return nil, errors.New("streaming not supported")
@@ -2146,6 +2148,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		}
 	}
 
+	body = cleanOpenAIRecoveryDisplayPayload(body)
 	deliveryErr := observeOpenAIAgentRecoveryOutput(c, body, false)
 	if deliveryErr == nil && !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		deliveryErr = writeOpenAINonStreamingBody(c, resp.StatusCode, contentType, body)
@@ -2277,6 +2280,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 			contentType = "text/event-stream"
 		}
 	}
+	body = cleanOpenAIRecoveryDisplayPayload(body)
 	deliveryErr := observeOpenAIAgentRecoveryOutput(c, body, false)
 	if deliveryErr == nil && !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		// 上游的 Content-Type（text/event-stream）已复制到响应头，而 c.Data

@@ -329,6 +329,8 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 				return true
 			})
 			if c.overflow {
+				c.finalItems, c.items, c.seen = nil, nil, nil
+				c.all = openAIWSReplayOutput{}
 				return
 			}
 		}
@@ -341,7 +343,7 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 		c.overflow = c.overflow || c.all.overflow
 		if c.overflow {
 			c.all = openAIWSReplayOutput{}
-			c.items, c.seen = nil, nil
+			c.items, c.seen, c.finalItems = nil, nil, nil
 		}
 		return !c.overflow
 	})
@@ -577,7 +579,7 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	// staged IDs; without staging, the bridge sends no account-level session_id, so clients without
 	// prompt_cache_key get random upstream prompt-cache routing and rarely hit the cache.
 	stageCodexFingerprintIDs(c, nil)
-	if account.UsesOpenAICodexProtocol() {
+	if account.UsesOpenAICodexProtocol() && !s.harvestPinsCodexIdentity(ctx, account, extractOpenAICodexTicketModel(body)) {
 		var clientHeaders http.Header
 		if c != nil && c.Request != nil {
 			clientHeaders = c.Request.Header
@@ -924,7 +926,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 		if replayCollector.disabled || replayCollector.overflow {
 			return false
 		}
-		if replayCollector.reserve != nil && !replayCollector.reserve(size) {
+		// The delivered-history helper requests one body and one item header.
+		// Also reserve its retained map/dedup storage before copying.
+		if replayCollector.reserve != nil && !replayCollector.reserve(2*size) {
 			replayCollector.overflow = true
 			return false
 		}
@@ -1301,7 +1305,15 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 						wroteDownstream = true
 					}
 					if preserveOAuthOutput {
+						if deliveredEvent := gjson.GetBytes(message, "type").String(); (deliveredEvent == "response.completed" || deliveredEvent == "response.done") &&
+							len(gjson.GetBytes(message, "response.output").Array()) == 0 &&
+							replayCollector.reserve != nil && !replayCollector.reserve(len(deliveredOutput.done)*2*responsesWSBridgeHistoryItemOverhead) {
+							deliveredOutput.overflow = true
+							deliveredOutput.completed = false
+							deliveredOutput.done, deliveredOutput.output = nil, nil
+						}
 						deliveredOutput.delivered(message)
+						replayCollector.overflow = replayCollector.overflow || deliveredOutput.overflow
 					}
 				}
 			}

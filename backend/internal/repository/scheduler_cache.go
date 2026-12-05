@@ -1325,9 +1325,11 @@ type schedulerCachedAccountPayload struct {
 }
 
 // schedulerAccountCacheChange 描述一个账号相对 Redis 中旧载荷的变化。
+// platformChanged 仅在读到旧精简记录且平台不一致时为 true，用于保留旧平台 bucket 的失效语义。
 type schedulerAccountCacheChange struct {
-	fullChanged bool
-	metaChanged bool
+	fullChanged     bool
+	metaChanged     bool
+	platformChanged bool
 }
 
 // writeAccountIDs 分块写入整账号与精简记录，返回成功编码并写入的有序账号 ID。
@@ -1403,6 +1405,7 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		for offset := range chunk {
 			change := changes[start+offset]
 			write := chunk[offset]
+			platformChanged = platformChanged || change.platformChanged
 			if !change.fullChanged {
 				key := schedulerAccountKey(write.keyID)
 				pipe.Persist(ctx, key)
@@ -1462,7 +1465,7 @@ func (c *schedulerCache) writeAccountIDs(ctx context.Context, accounts []service
 		for _, exists := range payloadExists {
 			if exists.Val() != 1 {
 				execFailed = true
-				return nil, fmt.Errorf("scheduler cache payload disappeared during account write: %v", exists.Args()[1])
+				return nil, fmt.Errorf("scheduler cache payload disappeared during persistence: %v", exists.Args()[1])
 			}
 		}
 		for _, write := range metaWrites {
@@ -1504,6 +1507,9 @@ func (c *schedulerCache) planSchedulerAccountWrites(ctx context.Context, writes 
 				cached := previous[offset]
 				change.fullChanged = !cached.fullPresent || cached.full != string(chunk[offset].fullPayload)
 				change.metaChanged = !cached.metaPresent || cached.meta != string(chunk[offset].metaPayload)
+				if change.metaChanged && cached.metaPresent {
+					change.platformChanged = schedulerMetaPlatformChangedValue(cached.meta, chunk[offset].platform)
+				}
 			}
 			changes[start+offset] = change
 			if change.fullChanged || change.metaChanged {

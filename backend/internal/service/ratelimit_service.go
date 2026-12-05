@@ -560,7 +560,7 @@ func (s *RateLimitService) handleUpstreamErrorAfterStreakReset(ctx context.Conte
 			authAccount = resolved
 		}
 		// OpenAI: token_invalidated / token_revoked 表示 token 被永久作废（非过期），直接标记 error
-		openai401Code := extractUpstreamErrorCode(responseBody)
+		openai401Code := strings.ToLower(strings.TrimSpace(extractUpstreamErrorCode(responseBody)))
 		if authAccount.Platform == PlatformOpenAI && (openai401Code == "token_invalidated" || openai401Code == "token_revoked") {
 			msg := "Token revoked (401): account authentication permanently revoked"
 			if upstreamMsg != "" {
@@ -578,6 +578,10 @@ func (s *RateLimitService) handleUpstreamErrorAfterStreakReset(ctx context.Conte
 			}
 			s.handleAuthError(ctx, authAccount, msg)
 			shouldDisable = true
+			break
+		}
+		if handled, disabled := s.markOpenAIRecoverableAuth(ctx, authAccount, headers, responseBody); handled {
+			shouldDisable = disabled
 			break
 		}
 		// OAuth 账号在 401 错误时临时不可调度（给 token 刷新窗口）；非 OAuth 账号保持原有 SetError 行为。

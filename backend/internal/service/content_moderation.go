@@ -1012,9 +1012,15 @@ func (s *ContentModerationService) Check(ctx context.Context, input ContentModer
 		cfg = cloneContentModerationConfig(cfg)
 		cfg.AutoBanEnabled = false
 	}
-	inGroupScope := cfg.includesGroup(input.GroupID)
-	inModelScope := cfg.includesModel(input.Model)
-	slog.Info("content_moderation.config_loaded",
+	inGroupScope := runtimeSnapshot.includesGroup(input.GroupID)
+	if input.UpstreamConfig != nil {
+		inGroupScope = cfg.includesGroup(input.GroupID)
+	}
+	inModelScope := runtimeSnapshot.includesModel(input.Model)
+	if input.UpstreamConfig != nil {
+		inModelScope = cfg.includesModel(input.Model)
+	}
+	slog.Debug("content_moderation.config_loaded",
 		"user_id", input.UserID,
 		"api_key_id", input.APIKeyID,
 		"group_id", contentModerationLogGroupID(input.GroupID),
@@ -1660,7 +1666,7 @@ func (s *ContentModerationService) worker(id int) {
 }
 
 func (s *ContentModerationService) runWorker(workerCtx context.Context, id int) {
-	for s.waitForAsyncWork(workerCtx) {
+	for !s.stopped() && s.waitForAsyncWork(workerCtx) {
 		ctx, cancel := context.WithTimeout(workerCtx, maxContentModerationTimeoutMS*time.Millisecond+10*time.Second)
 		runtimeSnapshot, err := s.loadRuntimeSnapshot(ctx)
 		if err != nil || runtimeSnapshot == nil || runtimeSnapshot.config == nil || id >= runtimeSnapshot.config.WorkerCount {
@@ -3649,6 +3655,7 @@ type CyberPolicyRecordInput struct {
 	UpstreamStatus    int
 	UpstreamInTok     int
 	UpstreamOutTok    int
+	AccountID         int64
 }
 
 // RecordCyberPolicyEvent 把一次 cyber_policy 硬阻断写入风控中心日志、计入违规计数、

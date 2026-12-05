@@ -6,6 +6,8 @@ Manual releases build the branch or workflow source selected for the dispatch. T
 
 The `update-version` job verifies the committed application VERSION against the requested release version before building or publishing. A tag push must point to a commit whose `backend/cmd/server/VERSION` already matches the tag. An intentional manual re-release with a different committed VERSION requires `allow_version_mismatch=true`; that override changes the runner's build VERSION and does not rewrite main during a manual dispatch.
 
+Release runs are serialized. Tags must already contain the intended VERSION; no post-release job writes VERSION back to main. Stable release announcements require the explicit manual `notify_release=true` opt-in; prereleases do not announce.
+
 The scripts in this directory retain the upstream matrix planning, provenance verification, and version-mismatch support for independent validation. The active fork workflow does not invoke their `prepare`/matrix pipeline and does not expose the upstream `dry_run` input. Do not dispatch the release workflow to run helper tests: a release dispatch can publish images and update release metadata.
 
 Run the helper checks locally without publication:
