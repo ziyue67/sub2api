@@ -69,6 +69,27 @@ func (r *moderationWSRPMCache) snapshot() (count, acquires int) {
 	return r.count, r.acquires
 }
 
+type moderationWSRPMIdentityRepo struct {
+	*contentModerationHandlerTestRepo
+	accounts *openAIWSUsageHandlerAccountRepoStub
+}
+
+func (r *moderationWSRPMIdentityRepo) ListModerationAccountsByIDs(ctx context.Context, ids []int64) ([]service.ContentModerationExcludedAccount, error) {
+	accounts := make([]service.ContentModerationExcludedAccount, 0, len(ids))
+	for _, id := range ids {
+		account, err := r.accounts.GetByID(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if account != nil && account.ID == id {
+			accounts = append(accounts, service.ContentModerationExcludedAccount{
+				ID: account.ID, Name: account.Name, Platform: account.Platform, Type: account.Type,
+			})
+		}
+	}
+	return accounts, nil
+}
+
 func TestResponsesWebSocketDeferredModerationPreservesRPM(t *testing.T) {
 	for _, excluded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("selected_excluded=%t", excluded), func(t *testing.T) {
@@ -119,7 +140,8 @@ func TestResponsesWebSocketDeferredModerationPreservesRPM(t *testing.T) {
 			slots := &helperConcurrencyCacheStub{userSeq: []bool{true, true, true}, accountSeq: []bool{true, true, true}}
 			concurrency := service.NewConcurrencyService(slots)
 			rpm := &moderationWSRPMCache{resetAt: time.Now().Add(time.Hour)}
-			moderation := service.NewContentModerationService(settings, &contentModerationHandlerTestRepo{}, nil, nil, nil, nil, nil, nil, repo)
+			moderationRepo := &moderationWSRPMIdentityRepo{contentModerationHandlerTestRepo: &contentModerationHandlerTestRepo{}, accounts: repo}
+			moderation := service.NewContentModerationService(settings, moderationRepo, nil, nil, nil, nil, nil, nil, repo)
 			defer moderation.Stop()
 			usage := &openAIWSUsageHandlerUsageLogRepoStub{created: make(chan *service.UsageLog, 8)}
 			billing := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
