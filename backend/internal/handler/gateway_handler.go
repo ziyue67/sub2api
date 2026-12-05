@@ -256,17 +256,16 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 	subscription, _ := middleware2.GetSubscriptionFromContext(c)
 
 	var nonStreamSettlementKey string
-	if h.cfg != nil && !reqStream && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformAnthropic &&
-		slices.Contains(h.cfg.Gateway.ClaudeNonStreamSettlementAPIKeyIDs, apiKey.ID) {
+	nonStreamSettlementOptIn := h.cfg != nil && !reqStream && apiKey.Group != nil && apiKey.Group.Platform == service.PlatformAnthropic &&
+		slices.Contains(h.cfg.Gateway.ClaudeNonStreamSettlementAPIKeyIDs, apiKey.ID)
+	if nonStreamSettlementOptIn {
 		nonStreamSettlementKey, err = service.NormalizeIdempotencyKey(c.GetHeader("Idempotency-Key"))
 		if err != nil {
 			h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "Invalid Idempotency-Key")
 			return
 		}
-		if nonStreamSettlementKey != "" {
-			ttl := time.Duration(h.cfg.Gateway.ConcurrencySlotTTLMinutes) * time.Minute
-			c.Request = c.Request.WithContext(service.WithDrainingSlotTTL(c.Request.Context(), ttl))
-		}
+		ttl := time.Duration(h.cfg.Gateway.ConcurrencySlotTTLMinutes) * time.Minute
+		c.Request = c.Request.WithContext(service.WithDrainingSlotTTL(c.Request.Context(), ttl))
 	}
 
 	// 1. 首先获取用户并发槽位
@@ -928,7 +927,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			}
 			// 账号槽位/等待计数需要在超时或断开时安全回收
 			accountReleaseFunc = wrapReleaseOnDone(c.Request.Context(), accountReleaseFunc)
-			if nonStreamSettlementKey != "" && accountReleaseFunc != nil {
+			if nonStreamSettlementOptIn && accountReleaseFunc != nil {
 				// The drain marker moves ownership of release to this handler.
 				defer accountReleaseFunc()
 			}
@@ -1019,9 +1018,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if selection.ProfitGateActive() {
 				attemptedAccountIDs = append(attemptedAccountIDs, account.ID)
 			}
-			settleNonStream := nonStreamSettlementKey != "" && !attemptParsedReq.Stream &&
+			settleNonStream := nonStreamSettlementOptIn && !attemptParsedReq.Stream &&
 				account.Platform == service.PlatformAnthropic && account.Type == service.AccountTypeAPIKey
-			if settleNonStream {
+			if settleNonStream && nonStreamSettlementKey != "" {
 				coordinator := service.DefaultIdempotencyCoordinator()
 				claimErr := coordinator.ClaimClaudeNonStreamSettlement(requestCtx, apiKey.ID, nonStreamSettlementKey, body)
 				if claimErr != nil {
@@ -1039,7 +1038,9 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 					}
 					return
 				}
-				requestCtx = service.WithClaudeNonStreamSettlement(requestCtx)
+			}
+			if settleNonStream {
+				requestCtx = service.WithClaudeNonStreamSettlement(requestCtx, currentAPIKey, pricingAt)
 			}
 			// 记录 Forward 前已写入字节数，Forward 后若增加则说明 SSE 内容已发，禁止 failover
 			writerSizeBeforeForward := c.Writer.Size()

@@ -83,7 +83,7 @@ func TestClaudeNonStreamSettlementAfterDisconnect(t *testing.T) {
 			}
 			account.Credentials["base_url"] = "https://api.anthropic.com"
 			if tc.optedIn {
-				ctx = WithClaudeNonStreamSettlement(ctx)
+				ctx = WithClaudeNonStreamSettlement(ctx, nil, time.Time{})
 			}
 			result, err := svc.Forward(ctx, c, account, parsed)
 			require.Equal(t, 1, transport.calls)
@@ -150,6 +150,7 @@ func TestClaudeNonStreamSettlementOnlyDetachesLiveDispatch(t *testing.T) {
 	deadline, ok := out.Context().Deadline()
 	require.True(t, ok)
 	require.WithinDuration(t, time.Now().Add(ClaudeNonStreamSettlementTimeout), deadline, time.Second)
+	require.Equal(t, ClaudeNonStreamSettlementTimeout, HTTPUpstreamResponseHeaderTimeoutFromContext(out.Context()))
 	require.True(t, HTTPUpstreamRedirectsDisabled(out.Context()))
 	require.Empty(t, out.Header.Get("Idempotency-Key"))
 	require.Empty(t, out.Header.Get("X-Idempotency-Key"))

@@ -137,6 +137,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		recoveryRequest, recoveryWire = upstreamReq, wireBody
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
+		if settleNonStream && (err != nil || (resp != nil && resp.StatusCode >= http.StatusInternalServerError)) {
+			s.recordUnsettledClaudeNonStream(ctx, account, input.RequestModel, resp, "upstream_outcome_unknown")
+		}
 		if err != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
@@ -326,6 +329,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	} else {
 		usage, err = s.handleNonStreamingResponseAnthropicAPIKeyPassthrough(ctx, resp, c, account)
 		if err != nil {
+			if claudeNonStreamSettlementEnabled(ctx, false) && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+				s.recordUnsettledClaudeNonStream(ctx, account, input.RequestModel, resp, "final_usage_unavailable")
+			}
 			return nil, err
 		}
 		clientDisconnect = claudeNonStreamSettlementEnabled(ctx, false) && c.Request.Context().Err() != nil

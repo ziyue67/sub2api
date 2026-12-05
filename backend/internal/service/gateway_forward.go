@@ -510,6 +510,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		}
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, tlsProfile)
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
+		if settleNonStream && (err != nil || (resp != nil && resp.StatusCode >= http.StatusInternalServerError)) {
+			s.recordUnsettledClaudeNonStream(ctx, account, mappedModel, resp, "upstream_outcome_unknown")
+		}
 		if err != nil {
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
@@ -528,7 +531,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return nil, errGatewayContextRejection
 		}
 
-		// A claimed non-stream request gets only one upstream attempt.
+		// An opted-in non-stream request gets only one upstream attempt.
 		if settleNonStream {
 			break
 		}
@@ -1017,6 +1020,9 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	} else {
 		usage, err = s.handleNonStreamingResponse(ctx, resp, c, account, originalModel, reqModel)
 		if err != nil {
+			if settleNonStream && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
+				s.recordUnsettledClaudeNonStream(ctx, account, mappedModel, resp, "final_usage_unavailable")
+			}
 			return nil, err
 		}
 		clientDisconnect = settleNonStream && c.Request.Context().Err() != nil

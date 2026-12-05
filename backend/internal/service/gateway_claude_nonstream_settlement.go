@@ -16,6 +16,11 @@ const claudeNonStreamClaimTTL = 24 * time.Hour
 
 type claudeNonStreamSettlementKey struct{}
 
+type claudeNonStreamSettlementScope struct {
+	apiKeyID, userID, groupID int64
+	pricingAt                 time.Time
+}
+
 var ErrClaudeNonStreamFinalUsage = errors.New("final Anthropic non-stream response lacks output usage")
 
 // ClaimClaudeNonStreamSettlement reserves one upstream dispatch per API key and
@@ -43,13 +48,20 @@ func (c *IdempotencyCoordinator) ClaimClaudeNonStreamSettlement(ctx context.Cont
 	return nil
 }
 
-// WithClaudeNonStreamSettlement marks an authenticated, claimed gateway request.
-func WithClaudeNonStreamSettlement(ctx context.Context) context.Context {
-	return context.WithValue(ctx, claudeNonStreamSettlementKey{}, true)
+// WithClaudeNonStreamSettlement marks an opted-in native Claude request.
+func WithClaudeNonStreamSettlement(ctx context.Context, key *APIKey, pricingAt time.Time) context.Context {
+	scope := claudeNonStreamSettlementScope{pricingAt: pricingAt}
+	if key != nil {
+		scope.apiKeyID, scope.userID = key.ID, key.UserID
+		if key.GroupID != nil {
+			scope.groupID = *key.GroupID
+		}
+	}
+	return context.WithValue(ctx, claudeNonStreamSettlementKey{}, scope)
 }
 
 func claudeNonStreamSettlementEnabled(ctx context.Context, stream bool) bool {
-	enabled, _ := ctx.Value(claudeNonStreamSettlementKey{}).(bool)
+	_, enabled := ctx.Value(claudeNonStreamSettlementKey{}).(claudeNonStreamSettlementScope)
 	return !stream && enabled
 }
 
@@ -60,6 +72,7 @@ func prepareClaudeNonStreamSettlementRequest(ctx context.Context, req *http.Requ
 		return nil, nil, err
 	}
 	upstreamCtx, cancel := context.WithTimeout(context.WithoutCancel(req.Context()), ClaudeNonStreamSettlementTimeout)
+	upstreamCtx = WithHTTPUpstreamResponseHeaderTimeout(upstreamCtx, ClaudeNonStreamSettlementTimeout)
 	out := req.Clone(WithHTTPUpstreamRedirectsDisabled(upstreamCtx))
 	// The client's key is for our reservation, not the upstream transport.
 	out.Header.Del("Idempotency-Key")
