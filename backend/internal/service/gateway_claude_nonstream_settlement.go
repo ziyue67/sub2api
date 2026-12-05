@@ -16,7 +16,7 @@ const claudeNonStreamClaimTTL = 24 * time.Hour
 
 type claudeNonStreamSettlementKey struct{}
 
-var ErrClaudeNonStreamFinalUsage = errors.New("Anthropic non-stream response lacks final output usage")
+var ErrClaudeNonStreamFinalUsage = errors.New("final Anthropic non-stream response lacks output usage")
 
 // ClaimClaudeNonStreamSettlement reserves one upstream dispatch per API key and
 // client idempotency key. Never reclaim an ambiguous dispatch during the TTL.
