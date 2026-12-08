@@ -4,6 +4,7 @@ package service
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/tlsfingerprint"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 type nonStreamSettlementLoopback struct {
@@ -41,18 +44,27 @@ func TestClaudeNonStreamSettlementAfterDisconnect(t *testing.T) {
 		cancel      bool
 		response    string
 		wantBilled  bool
+		rejectClear bool
 	}{
-		{"normal_completion", false, true, false, `"usage":{"input_tokens":5,"output_tokens":42}`, true},
-		{"disconnected", false, true, true, `"usage":{"input_tokens":5,"output_tokens":42}`, true},
-		{"passthrough_disconnected", true, true, true, `"usage":{"input_tokens":5,"output_tokens":42}`, true},
-		{"not_opted_in", true, false, true, `"usage":{"input_tokens":5,"output_tokens":42}`, false},
-		{"missing_final_usage", true, true, true, `"usage":{"input_tokens":5}`, false},
+		{"normal_completion", false, true, false, `"usage":{"input_tokens":5,"output_tokens":42}`, true, false},
+		{"disconnected", false, true, true, `"usage":{"input_tokens":5,"output_tokens":42}`, true, false},
+		{"passthrough_disconnected", true, true, true, `"usage":{"input_tokens":5,"output_tokens":42}`, true, false},
+		{"not_opted_in", true, false, true, `"usage":{"input_tokens":5,"output_tokens":42}`, false, false},
+		{"missing_final_usage", true, true, true, `"usage":{"input_tokens":5}`, false, false},
+		{"clear_thinking_recovery_then_disconnect", false, true, true, `"usage":{"input_tokens":5,"output_tokens":42}`, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = io.Copy(io.Discard, r.Body)
+				body, _ := io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "application/json")
+				if tc.rejectClear && gjson.GetBytes(body, "context_management.edits.0.type").String() == "clear_thinking_20251015" {
+					w.Header().Set("X-Request-ID", "fixture-clear-rejected")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = fmt.Fprintf(w, `{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, clearThinkingRejectionForTest)
+					return
+				}
 				if tc.cancel {
 					cancel()
 					select {
@@ -61,7 +73,6 @@ func TestClaudeNonStreamSettlementAfterDisconnect(t *testing.T) {
 					case <-time.After(25 * time.Millisecond):
 					}
 				}
-				w.Header().Set("Content-Type", "application/json")
 				w.Header().Set("X-Request-ID", "fixture-non-stream")
 				_, _ = io.WriteString(w, `{"id":"msg_fixture","type":"message","model":"claude-sonnet-4","stop_reason":"end_turn","content":[],`+tc.response+`}`)
 			}))
@@ -75,7 +86,14 @@ func TestClaudeNonStreamSettlementAfterDisconnect(t *testing.T) {
 			gin.SetMode(gin.TestMode)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil).WithContext(ctx)
-			parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(`{"model":"claude-sonnet-4","stream":false,"max_tokens":64,"messages":[{"role":"user","content":"fixture"}]}`)), PlatformAnthropic)
+			body := `{"model":"claude-sonnet-4","stream":false,"max_tokens":64,"messages":[{"role":"user","content":"fixture"}]}`
+			wantCalls := 1
+			if tc.rejectClear {
+				body = `{"context_management":{"edits":[{"type":"clear_thinking_20251015"}]},` + body[1:]
+				c.Request.Header.Set("anthropic-beta", claude.BetaContextManagement)
+				wantCalls = 2
+			}
+			parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(body)), PlatformAnthropic)
 			require.NoError(t, err)
 			account := newAnthropicAPIKeyAccountForTest()
 			if !tc.passthrough {
@@ -86,7 +104,7 @@ func TestClaudeNonStreamSettlementAfterDisconnect(t *testing.T) {
 				ctx = WithClaudeNonStreamSettlement(ctx, nil, time.Time{})
 			}
 			result, err := svc.Forward(ctx, c, account, parsed)
-			require.Equal(t, 1, transport.calls)
+			require.Equal(t, wantCalls, transport.calls)
 			if !tc.wantBilled {
 				require.Error(t, err)
 				require.Nil(t, result)
@@ -105,6 +123,51 @@ func TestClaudeNonStreamSettlementAfterDisconnect(t *testing.T) {
 			require.Len(t, billing.seen, 1)
 			require.Positive(t, billing.cmds[0].BalanceCost)
 			require.Equal(t, 42, billing.cmds[0].OutputTokens)
+		})
+	}
+}
+
+func TestClaudeNonStreamSettlementClearThinkingRetryBoundaries(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		status       int
+		message      string
+		thinking     string
+		transportErr error
+		passthrough  bool
+		wantCalls    int
+	}{
+		{name: "unrelated 400", status: http.StatusBadRequest, message: "invalid max_tokens", wantCalls: 1},
+		{name: "transport error", transportErr: io.ErrUnexpectedEOF, wantCalls: 1},
+		{name: "5xx containing the same message", status: http.StatusServiceUnavailable, message: clearThinkingRejectionForTest, wantCalls: 1},
+		{name: "passthrough", status: http.StatusBadRequest, message: clearThinkingRejectionForTest, passthrough: true, wantCalls: 1},
+		{name: "explicit adaptive", status: http.StatusBadRequest, message: clearThinkingRejectionForTest, thinking: `"thinking":{"type":"adaptive"},`, wantCalls: 1},
+		{name: "explicit null", status: http.StatusBadRequest, message: clearThinkingRejectionForTest, thinking: `"thinking":null,`, wantCalls: 1},
+		{name: "repeated rejection", status: http.StatusBadRequest, message: clearThinkingRejectionForTest, wantCalls: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := newGinContextForClearThinkingTest()
+			body := []byte(`{"model":"claude-opus-5","max_tokens":64,` + tc.thinking +
+				`"context_management":{"edits":[{"type":"clear_thinking_20251015"}]},"messages":[{"role":"user","content":"fixture"}]}`)
+			parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
+			require.NoError(t, err)
+			upstream := &httpUpstreamSequenceRecorder{errs: []error{tc.transportErr}}
+			if tc.transportErr == nil {
+				upstream.responses = []*http.Response{
+					clearThinkingResponseForTest(tc.status, tc.message),
+					clearThinkingResponseForTest(tc.status, tc.message),
+				}
+			}
+			svc := newForwardPartialUsageServiceForTest(nil)
+			svc.httpUpstream = upstream
+			account := newAnthropicAPIKeyAccountForTest()
+			delete(account.Credentials, "base_url")
+			account.Extra["anthropic_passthrough"] = tc.passthrough
+			ctx := WithClaudeNonStreamSettlement(c.Request.Context(), nil, time.Time{})
+			result, err := svc.Forward(ctx, c, account, parsed)
+			require.Error(t, err)
+			require.Nil(t, result)
+			require.Equal(t, tc.wantCalls, upstream.callCount)
 		})
 	}
 }

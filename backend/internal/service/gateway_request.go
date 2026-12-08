@@ -1149,6 +1149,38 @@ func removeThinkingDependentContextStrategies(body []byte) []byte {
 	return body
 }
 
+// withoutClearThinkingEdit also drops the now-empty context_management object.
+// Its edits field is required when the object is sent upstream.
+func withoutClearThinkingEdit(body []byte) ([]byte, bool) {
+	out := removeThinkingDependentContextStrategies(body)
+	if bytes.Equal(body, out) {
+		return body, false
+	}
+	contextManagement := gjson.GetBytes(out, "context_management")
+	if contextManagement.IsObject() && len(contextManagement.Map()) == 0 {
+		if cleaned, err := sjson.DeleteBytes(out, "context_management"); err == nil {
+			out = cleaned
+		}
+	}
+	return out, true
+}
+
+// An omitted thinking field can enable thinking by default. Keep the strategy
+// on the initial request and remove it only if the relay explicitly rejects it.
+func retryOmittedThinkingWithoutClearEdit(body, wireBody, errorBody []byte) ([]byte, bool) {
+	if gjson.GetBytes(wireBody, "thinking").Exists() || !gjson.ValidBytes(errorBody) {
+		return body, false
+	}
+	message := strings.ToLower(strings.ReplaceAll(extractUpstreamErrorMessage(errorBody), "`", ""))
+	if !strings.Contains(message, "clear_thinking_20251015 strategy requires thinking to be enabled or adaptive") {
+		return body, false
+	}
+	if !gjson.GetBytes(wireBody, `context_management.edits.#(type=="clear_thinking_20251015")`).Exists() {
+		return body, false
+	}
+	return withoutClearThinkingEdit(body)
+}
+
 // anthropicBetaContextManagementToken 是 context_management 字段受的 beta token。
 // 与 claude.BetaContextManagement 保持一致；在本文件本地定义以避免震荡
 // claude package 的该常量含义。
@@ -1197,7 +1229,7 @@ const anthropicBetaContextManagementToken = "context-management-2025-06-27"
 //   - 缺 token 时净化消息级 output_config（详见 stripAnthropicMessageOutputConfigUnlessBeta）
 //
 // 本函数按最终发送的 anthropic-beta header 决定是否保留 body 中的上述字段：
-// 缺对应 beta token → strip；客户端 header 已带对应 beta → 保留（不过度删除）。
+// 缺对应 beta token 时移除字段。明确关闭 thinking 时也移除依赖它的清理策略。
 // 这将限制完全建立在 "能力维度" 上，与 model 名 / token type / mimicry 子路径无关。
 //
 // 调用约束：必须在 CCH 签名之前调用，否则签名 hash 与最终 body
@@ -1217,6 +1249,10 @@ func sanitizeAnthropicBodyForBetaTokens(body []byte, anthropicBetaHeader string)
 		body, "context_management", anthropicBetaHeader, anthropicBetaContextManagementToken,
 	); deleted {
 		body, changed = b, true
+	} else if gjson.GetBytes(body, "thinking.type").String() == "disabled" {
+		if b, removed := withoutClearThinkingEdit(body); removed {
+			body, changed = b, true
+		}
 	}
 
 	// thinking.block_binding：需要 thinking-binding-controls beta。

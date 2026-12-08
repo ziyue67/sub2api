@@ -89,6 +89,121 @@ func TestSanitizeAnthropicBodyForBetaTokens_FieldKeptWhenBetaPresent(t *testing.
 		gjson.GetBytes(out, "context_management.edits.0.type").String())
 }
 
+func TestSanitizeAnthropicBodyForBetaTokens_ClearThinkingWithExplicitlyDisabledThinking(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		edits       string
+		wantContext string
+	}{
+		{"only clear_thinking", `[{"type":"clear_thinking_20251015"}]`, ""},
+		{"keep other context edits", `[{"type":"clear_thinking_20251015"},{"type":"clear_tool_uses_20250919"}]`, `{"edits":[{"type":"clear_tool_uses_20250919"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"thinking":{"type":"disabled"},"context_management":{"edits":` + tc.edits + `},"messages":[]}`)
+			out, changed := sanitizeAnthropicBodyForBetaTokens(body, claude.BetaContextManagement)
+			require.True(t, changed)
+			require.Equal(t, tc.wantContext, gjson.GetBytes(out, "context_management").Raw)
+			require.Equal(t, "disabled", gjson.GetBytes(out, "thinking.type").String())
+			require.Equal(t, "[]", gjson.GetBytes(out, "messages").Raw)
+			again, changedAgain := sanitizeAnthropicBodyForBetaTokens(out, claude.BetaContextManagement)
+			require.False(t, changedAgain)
+			require.Equal(t, out, again)
+		})
+	}
+}
+
+const clearThinkingRejectionForTest = "`clear_thinking_20251015` strategy requires `thinking` to be enabled or adaptive"
+
+func clearThinkingResponseForTest(status int, message string) *http.Response {
+	return &http.Response{
+		StatusCode: status,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(fmt.Sprintf(`{"type":"error","error":{"type":"invalid_request_error","message":%q}}`, message))),
+	}
+}
+
+func TestGatewayForward_ClearThinkingCompatibility(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		thinking         string
+		passthrough      bool
+		stream           bool
+		rejection        string
+		wantAttempts     int
+		wantContextFirst bool
+	}{
+		{name: "explicitly disabled", thinking: `"thinking":{"type":"disabled"},`, wantAttempts: 1},
+		{name: "explicitly disabled in passthrough", thinking: `"thinking":{"type":"disabled"},`, passthrough: true, wantAttempts: 1},
+		{name: "omitted and accepted", wantAttempts: 1, wantContextFirst: true},
+		{name: "omitted and rejected", rejection: clearThinkingRejectionForTest, wantAttempts: 2, wantContextFirst: true},
+		{name: "omitted and rejected before stream", stream: true, rejection: clearThinkingRejectionForTest, wantAttempts: 2, wantContextFirst: true},
+		{name: "enabled and accepted", thinking: `"thinking":{"type":"enabled","budget_tokens":1024},`, wantAttempts: 1, wantContextFirst: true},
+		{name: "adaptive and accepted", thinking: `"thinking":{"type":"adaptive"},`, wantAttempts: 1, wantContextFirst: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newGinContextForClearThinkingTest()
+			body := []byte(fmt.Sprintf(`{"model":"claude-opus-5","max_tokens":2048,"stream":%t,%s`+
+				`"context_management":{"edits":[{"type":"clear_thinking_20251015"},{"type":"clear_tool_uses_20250919","keep":{"type":"tool_uses","value":3}}]},"messages":[{"role":"user","content":"hello"}]}`,
+				tc.stream, tc.thinking))
+			parsed, err := ParseGatewayRequest(NewRequestBodyRef(body), PlatformAnthropic)
+			require.NoError(t, err)
+
+			var responses []*http.Response
+			if tc.rejection != "" {
+				responses = append(responses, clearThinkingResponseForTest(http.StatusBadRequest, tc.rejection))
+			}
+			contentType := "application/json"
+			response := `{"type":"message","model":"claude-opus-5","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":12,"output_tokens":8}}`
+			if tc.stream {
+				contentType = "text/event-stream"
+				response = strings.Join([]string{
+					"event: message_start", `data: {"type":"message_start","message":{"id":"msg_fixture","type":"message","role":"assistant","model":"claude-opus-5","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}`, "",
+					"event: content_block_delta", `data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}`, "",
+					"event: message_delta", `data: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":8}}`, "",
+					"event: message_stop", `data: {"type":"message_stop"}`, "", "",
+				}, "\n")
+			}
+			responses = append(responses, &http.Response{StatusCode: http.StatusOK,
+				Header: http.Header{"Content-Type": {contentType}, "X-Request-Id": {"msg_accepted"}},
+				Body:   io.NopCloser(strings.NewReader(response))})
+			upstream := &httpUpstreamSequenceRecorder{responses: responses}
+			service := newForwardPartialUsageServiceForTest(nil)
+			service.httpUpstream = upstream
+			account := newAnthropicAPIKeyAccountForTest()
+			delete(account.Credentials, "base_url")
+			account.Extra["anthropic_passthrough"] = tc.passthrough
+
+			result, err := service.Forward(c.Request.Context(), c, account, parsed)
+			require.NoError(t, err)
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Equal(t, "msg_accepted", result.RequestID)
+			require.Equal(t, 8, result.Usage.OutputTokens)
+			if tc.stream {
+				require.True(t, result.Stream)
+				require.Contains(t, rec.Body.String(), "event: message_stop")
+			}
+			require.Len(t, upstream.bodies, tc.wantAttempts)
+			require.Equal(t, tc.wantContextFirst, gjson.GetBytes(upstream.bodies[0], "context_management.edits.#(type==\"clear_thinking_20251015\")").Exists())
+			for _, sent := range upstream.bodies {
+				require.Equal(t, gjson.GetBytes(body, "thinking").Raw, gjson.GetBytes(sent, "thinking").Raw)
+				require.Equal(t, "hello", gjson.GetBytes(sent, "messages.0.content").String())
+			}
+			if tc.wantAttempts == 2 {
+				require.JSONEq(t, `[{"type":"clear_tool_uses_20250919","keep":{"type":"tool_uses","value":3}}]`,
+					gjson.GetBytes(upstream.bodies[1], "context_management.edits").Raw)
+			}
+		})
+	}
+}
+
+func newGinContextForClearThinkingTest() (*gin.Context, *httptest.ResponseRecorder) {
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	c.Request.Header.Set("anthropic-beta", claude.BetaContextManagement)
+	return c, rec
+}
+
 func TestSanitizeAnthropicBodyForBetaTokens_FieldStrippedWhenBetaMissing(t *testing.T) {
 	body := []byte(`{"model":"claude-haiku-4-5","context_management":{"edits":[{"type":"clear_thinking_20251015"}]},"messages":[]}`)
 	out, changed := sanitizeAnthropicBodyForBetaTokens(body, "oauth-2025-04-20,interleaved-thinking-2025-05-14")
