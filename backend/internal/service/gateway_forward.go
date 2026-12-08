@@ -489,6 +489,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 	lastWireBody := body
 	retryStart := time.Now()
 	retriedRotatedToken := false
+	retriedClearThinking := false
 	for attempt := 1; attempt <= maxRetryAttempts; attempt++ {
 		// 构建上游请求（每次重试需要重新构建，因为请求体需要重新读取）
 		upstreamReq, wireBody, err := s.buildUpstreamRequest(upstreamCtx, c, account, body, token, tokenType, reqModel, reqStream, shouldMimicClaudeCode)
@@ -531,8 +532,8 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			return nil, errGatewayContextRejection
 		}
 
-		// An opted-in non-stream request gets only one upstream attempt.
-		if settleNonStream {
+		// Settlement can only retry the specific pre-generation rejection below.
+		if settleNonStream && resp.StatusCode != http.StatusBadRequest {
 			break
 		}
 
@@ -546,11 +547,36 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 			}
 		}
 
-		// 优先检测thinking block签名错误（400）并重试一次
-		if resp.StatusCode == 400 {
+		// Handle deterministic Anthropic parameter rejections before other rectifiers.
+		if resp.StatusCode == http.StatusBadRequest {
 			respBody, readErr := s.readUpstreamErrorBody(resp)
 			if readErr == nil {
 				_ = resp.Body.Close()
+
+				if account.Platform == PlatformAnthropic && !retriedClearThinking &&
+					attempt < maxRetryAttempts && time.Since(retryStart) < maxRetryElapsed {
+					if retryBody, changed := retryOmittedThinkingWithoutClearEdit(body, wireBody, respBody); changed {
+						appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
+							ProxyID:            opsUpstreamProxyID(account),
+							ProxyName:          opsUpstreamProxyName(account),
+							Platform:           account.Platform,
+							AccountID:          account.ID,
+							AccountName:        account.Name,
+							UpstreamStatusCode: resp.StatusCode,
+							UpstreamRequestID:  resp.Header.Get("x-request-id"),
+							UpstreamURL:        safeUpstreamURL(upstreamReq.URL.String()),
+							Kind:               "retry",
+							Message:            "Upstream rejected clear_thinking with implicit thinking; retrying without that edit",
+						})
+						body = retryBody
+						retriedClearThinking = true
+						continue
+					}
+				}
+				if settleNonStream {
+					resp.Body = io.NopCloser(bytes.NewReader(respBody))
+					break
+				}
 
 				if aiwanwuThinkingRoute(account, reqModel) {
 					if failure := aiwanwuThinkingFailover(c, account, resp, respBody); failure != nil {

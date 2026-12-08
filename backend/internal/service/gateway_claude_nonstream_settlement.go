@@ -23,7 +23,7 @@ type claudeNonStreamSettlementScope struct {
 
 var ErrClaudeNonStreamFinalUsage = errors.New("final Anthropic non-stream response lacks output usage")
 
-// ClaimClaudeNonStreamSettlement reserves one upstream dispatch per API key and
+// ClaimClaudeNonStreamSettlement reserves one logical request per API key and
 // client idempotency key. Never reclaim an ambiguous dispatch during the TTL.
 // In particular, a server restart cannot turn a lost result into another charge.
 func (c *IdempotencyCoordinator) ClaimClaudeNonStreamSettlement(ctx context.Context, apiKeyID int64, key string, body []byte) error {
