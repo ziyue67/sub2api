@@ -285,7 +285,7 @@ func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID i
 		return nil, err
 	}
 
-	// 执行请求
+	// 执行请求（按配置对上游 JSON 请求体做 gzip 压缩）
 	client := s.httpClientForUpstreamRequest(entry.client, req)
 	client = httpClientWithUpstreamPolicies(client, s.wrapUpstreamRequestCompression)
 	var bpsTrace *transportdiag.Trace

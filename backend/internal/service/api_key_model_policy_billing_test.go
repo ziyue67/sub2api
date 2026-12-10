@@ -59,7 +59,7 @@ func TestGatewayRecordUsageAPIKeyModelPolicyBilling(t *testing.T) {
 		RequestID: "key-policy-generic-billing", Model: "gpt-5.6-sol", UpstreamModel: "gpt-5.6-sol",
 		Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second,
 	}
-	require.Equal(t, "gpt-5.6-sol", svc.recordUsageBillingModel(context.Background(), key, result, fields))
+	require.Equal(t, "gpt-5.6-sol", svc.recordUsageBillingModel(context.Background(), key, nil, result, fields))
 	expected, err := svc.billingService.CalculateCost("gpt-5.6-sol", UsageTokens{InputTokens: 100, OutputTokens: 20}, 1.1)
 	require.NoError(t, err)
 	err = svc.RecordUsage(context.Background(), &RecordUsageInput{
@@ -115,7 +115,7 @@ func TestGatewayRecordUsageAPIKeyModelPolicyUnmappedChannel(t *testing.T) {
 		RequestID: "key-policy-unmapped-channel", Model: "gpt-5.6-sol", UpstreamModel: "gpt-5.6-sol",
 		Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second,
 	}
-	require.Equal(t, "gpt-5.6-sol", svc.recordUsageBillingModel(context.Background(), key, result, fields))
+	require.Equal(t, "gpt-5.6-sol", svc.recordUsageBillingModel(context.Background(), key, nil, result, fields))
 	err := svc.RecordUsage(context.Background(), &RecordUsageInput{
 		Result: result, APIKey: key, User: &User{ID: 20}, Account: &Account{ID: 30}, ChannelUsageFields: fields,
 	})
@@ -208,7 +208,7 @@ func TestAPIKeyModelPolicyExplicitChannelBackMappingBilling(t *testing.T) {
 			RequestID: "key-policy-back-mapping-generic", Model: original, UpstreamModel: upstream,
 			Usage: ClaudeUsage{InputTokens: 100, OutputTokens: 20}, Duration: time.Second,
 		}
-		require.Equal(t, original, svc.recordUsageBillingModel(context.Background(), key, result, fields))
+		require.Equal(t, original, svc.recordUsageBillingModel(context.Background(), key, nil, result, fields))
 		expected, err := svc.billingService.CalculateCost(original, UsageTokens{InputTokens: 100, OutputTokens: 20}, 1.1)
 		require.NoError(t, err)
 		err = svc.RecordUsage(context.Background(), &RecordUsageInput{
