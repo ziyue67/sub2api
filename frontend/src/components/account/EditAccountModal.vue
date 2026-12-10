@@ -2916,6 +2916,15 @@
             />
           </button>
         </div>
+        <label v-if="anthropicPassthroughEnabled" class="mt-3 flex items-start gap-2 text-sm">
+          <input v-model="anthropicPayloadPassthroughEnabled" type="checkbox" class="mt-1" />
+          <span>
+            {{ t('admin.accounts.anthropic.strictPayloadPassthrough') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.strictPayloadPassthroughDesc') }}
+            </span>
+          </span>
+        </label>
       </div>
 
       <!-- Anthropic API Key 按请求 TTL 计费开关 -->
@@ -5178,6 +5187,7 @@ type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicPayloadPassthroughEnabled = ref(false)
 const forceAnthropicCacheTTL1hEnabled = ref(false)
 const cacheCreationBilling1hEnabled = ref(false)
 const anthropicToolResultImagesEnabled = ref(false)
@@ -5801,6 +5811,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
+  anthropicPayloadPassthroughEnabled.value = false
   forceAnthropicCacheTTL1hEnabled.value = false
   cacheCreationBilling1hEnabled.value = false
   anthropicToolResultImagesEnabled.value = false
@@ -5916,6 +5927,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
     anthropicPassthroughEnabled.value = extra?.anthropic_passthrough === true
+    anthropicPayloadPassthroughEnabled.value = extra?.anthropic_payload_passthrough === true
     forceAnthropicCacheTTL1hEnabled.value = extra?.force_anthropic_cache_ttl_1h === true
     cacheCreationBilling1hEnabled.value = extra?.cache_creation_billing_1h_enabled === true
     anthropicToolResultImagesEnabled.value = extra?.anthropic_tool_result_images === true
@@ -7680,6 +7692,11 @@ const handleSubmit = async () => {
         newExtra.anthropic_passthrough = true
       } else {
         delete newExtra.anthropic_passthrough
+      }
+      if (anthropicPassthroughEnabled.value && anthropicPayloadPassthroughEnabled.value) {
+        newExtra.anthropic_payload_passthrough = true
+      } else {
+        delete newExtra.anthropic_payload_passthrough
       }
       if (cacheCreationBilling1hEnabled.value) {
         newExtra.cache_creation_billing_1h_enabled = true

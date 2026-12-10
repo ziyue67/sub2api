@@ -11,7 +11,7 @@ import (
 func TestAnthropicPayloadGatewayViewRequiresExplicitSourceOptIn(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
 		repo, ctx := gatewayProtocolFixture(PlatformAnthropic)
-		repo.account.Extra = map[string]any{"anthropic_passthrough": enabled}
+		repo.account.Extra = map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": enabled}
 		view, err := prepareGatewayProtocolAccount(ctx, repo.account, repo, domain.PlatformGatewayAnthropic, "public-model")
 		require.NoError(t, err)
 		require.True(t, view.IsAnthropicAPIKeyPassthroughEnabled(), "legacy native transport selector stays intact")

@@ -210,9 +210,17 @@ func TestBinancePostgresAccounting(t *testing.T) {
 		metadata := map[string]string{"currency": "USDT", "receiver_id": "123", "crypto_amount": PaymentOrderBinanceDetails(o).ExactAmount, "payment_reference": PaymentOrderBinanceDetails(o).Reference}
 		trade := fmt.Sprintf("receipt-%d", i)
 		short := decimal.NewFromFloat(o.PayAmount).Sub(decimal.NewFromFloat(0.01)).InexactFloat64()
-		require.Error(t, s.confirmPayment(ctx, o.ID, trade, short, payment.TypeBinancePay, metadata))
+		notification := &payment.PaymentNotification{
+			TradeNo:  trade,
+			OrderID:  o.OutTradeNo,
+			Status:   payment.NotificationStatusSuccess,
+			Metadata: metadata,
+			Amount:   short,
+		}
+		require.Error(t, s.HandlePaymentNotification(ctx, notification, payment.TypeBinancePay))
+		notification.Amount = o.PayAmount
 		for range 2 {
-			require.NoError(t, s.confirmPayment(ctx, o.ID, trade, o.PayAmount, payment.TypeBinancePay, metadata))
+			require.NoError(t, s.HandlePaymentNotification(ctx, notification, payment.TypeBinancePay))
 		}
 		require.Equal(t, float64((i+1)*10), credited)
 		reloaded, err := s.entClient.PaymentOrder.Get(ctx, o.ID)

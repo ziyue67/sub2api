@@ -244,7 +244,7 @@ func TestAnthropicTruePassthroughHTTP(t *testing.T) {
 				ID: 8241, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
 				Status: service.StatusActive, Schedulable: true, Concurrency: 1,
 				Credentials:   map[string]any{"api_key": "fixture-key", "base_url": provider.URL, "model_mapping": map[string]any{"claude-sonnet-4-5": "rewritten-model"}},
-				Extra:         map[string]any{"anthropic_passthrough": tc.name != "non_passthrough_guard" && tc.name != "queued_compatibility", "claude_tool_text_recovery": true},
+				Extra:         map[string]any{"anthropic_passthrough": tc.name != "non_passthrough_guard" && tc.name != "queued_compatibility", "anthropic_payload_passthrough": true, "claude_tool_text_recovery": true},
 				AccountGroups: []service.AccountGroup{{AccountID: 8241, GroupID: groupID}},
 			}
 			if meteringCase {

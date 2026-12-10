@@ -1315,8 +1315,9 @@ export default {
       },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
-        apiKeyPassthroughDesc:
-          'Only applies to Anthropic API Key accounts. When enabled, messages/count_tokens are forwarded in passthrough mode with auth replacement only, while billing/concurrency/audit and safety filtering are preserved. Disable to roll back immediately.',
+        apiKeyPassthroughDesc: 'Use compatibility passthrough with existing cache policy, request adjustments, and disconnect settlement.',
+        strictPayloadPassthrough: 'Strict payload passthrough',
+        strictPayloadPassthroughDesc: 'Forward payload bytes unchanged. Compatibility rewrites, automatic retries, and draining after disconnect are disabled.',
         toolResultImages: 'Tool result image compatibility',
         toolResultImagesDesc: 'Only for this Anthropic API Key account. Lift structured tool-result images into the same user message, preserving tool references and cache markers. For upstreams that treat nested images as text. Does not compress images or rewrite usage or billing.',
         cacheCreationBilling1h: 'Bill cache writes as 1h',

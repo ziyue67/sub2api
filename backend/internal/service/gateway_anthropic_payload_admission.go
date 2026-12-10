@@ -6,16 +6,22 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
 )
 
-// A Gateway view's synthesized transport flag is not administrator opt-in.
+// Strict payload passthrough is a separate opt-in. Existing Anthropic passthrough
+// accounts keep the compatibility path, including cache policy and disconnect billing.
 func (a *Account) IsAnthropicPayloadPassthroughEnabled() bool {
 	if !a.IsAnthropicAPIKeyPassthroughEnabled() {
 		return false
 	}
 	if a.gatewayProtocolSource != nil {
-		enabled, _ := a.gatewayProtocolSource.Extra["anthropic_passthrough"].(bool)
-		return enabled
+		return a.gatewayProtocolSource.anthropicPayloadPassthroughOptedIn()
 	}
-	return true
+	return a.anthropicPayloadPassthroughOptedIn()
+}
+
+func (a *Account) anthropicPayloadPassthroughOptedIn() bool {
+	compatibility, _ := a.Extra["anthropic_passthrough"].(bool)
+	strict, _ := a.Extra["anthropic_payload_passthrough"].(bool)
+	return compatibility && strict
 }
 
 // ResolveAnthropicMessagesPassthrough checks the authorized routing view only
@@ -28,8 +34,7 @@ func (s *GatewayService) ResolveAnthropicMessagesPassthrough(ctx context.Context
 	if !account.gatewayProtocolsPending() {
 		return account.IsAnthropicPayloadPassthroughEnabled(), nil
 	}
-	enabled, _ := account.Extra["anthropic_passthrough"].(bool)
-	if !enabled {
+	if !account.anthropicPayloadPassthroughOptedIn() {
 		return false, nil
 	}
 	view, err := s.gatewayProtocolAccount(ctx, account, "anthropic", model)

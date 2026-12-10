@@ -229,7 +229,7 @@ func TestEasyPayRecoveryRejectsChangedMerchant(t *testing.T) {
 	require.Zero(t, f.userRepo.getByIDUser.Balance)
 }
 
-func TestEasyPayRecoveryKeepsOtherProviderGrace(t *testing.T) {
+func TestOfficialAlipayRecoveryRequiresVerifiedWebhookBeyondGrace(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		age     time.Duration
@@ -253,7 +253,15 @@ func TestEasyPayRecoveryKeepsOtherProviderGrace(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, recovered)
 			require.Zero(t, f.queries.Load(), "official Alipay must not enter the EasyPay scan")
-			require.NoError(t, f.svc.toPaid(ctx, f.order, "official-alipay-trade", 50, payment.TypeAlipay))
+			if tc.age > paymentGraceMinutes*time.Minute {
+				require.NoError(t, f.svc.toPaid(ctx, f.order, "official-alipay-trade", 50, payment.TypeAlipay))
+				unverified, err := f.client.PaymentOrder.Get(ctx, f.order.ID)
+				require.NoError(t, err)
+				require.Equal(t, OrderStatusExpired, unverified.Status)
+				require.Zero(t, f.userRepo.getByIDUser.Balance)
+			}
+			verified := context.WithValue(ctx, verifiedPaymentWebhookKey{}, true)
+			require.NoError(t, f.svc.toPaid(verified, f.order, "official-alipay-trade", 50, payment.TypeAlipay))
 			order, err := f.client.PaymentOrder.Get(ctx, f.order.ID)
 			require.NoError(t, err)
 			require.Equal(t, tc.status, order.Status, "verified official Alipay payment recovers regardless of the former five-minute grace")

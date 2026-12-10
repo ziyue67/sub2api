@@ -248,7 +248,7 @@ func TestGatewayProtocolMessagesChannelMappingPreservesBindingModel(t *testing.T
 				if legacy {
 					account.Platform, account.Type = service.PlatformAnthropic, service.AccountTypeAPIKey
 					account.Credentials["base_url"] = peer.URL + "/tenant"
-					account.Extra = map[string]any{"anthropic_passthrough": true}
+					account.Extra = map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true}
 					sharedCache.accounts = []*service.Account{account}
 				}
 				repo := &gatewayMessagesHandlerRepo{account: account, group: group}

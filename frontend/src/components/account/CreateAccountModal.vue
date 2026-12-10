@@ -3823,6 +3823,15 @@
             />
           </button>
         </div>
+        <label v-if="anthropicPassthroughEnabled" class="mt-3 flex items-start gap-2 text-sm">
+          <input v-model="anthropicPayloadPassthroughEnabled" type="checkbox" class="mt-1" />
+          <span>
+            {{ t('admin.accounts.anthropic.strictPayloadPassthrough') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.strictPayloadPassthroughDesc') }}
+            </span>
+          </span>
+        </label>
       </div>
 
       <!-- Anthropic API Key 强制真实 1h 缓存 -->
@@ -5686,6 +5695,7 @@ const codexFingerprintModeOptions = computed(() => [
 ])
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicPayloadPassthroughEnabled = ref(false)
 const forceAnthropicCacheTTL1hEnabled = ref(false)
 const cacheCreationBilling1hEnabled = ref(false)
 const anthropicToolResultImagesEnabled = ref(false)
@@ -6242,6 +6252,7 @@ watch(
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
+      anthropicPayloadPassthroughEnabled.value = false
       forceAnthropicCacheTTL1hEnabled.value = false
       cacheCreationBilling1hEnabled.value = false
       anthropicToolResultImagesEnabled.value = false
@@ -6281,6 +6292,7 @@ watch(
     }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
+      anthropicPayloadPassthroughEnabled.value = false
       forceAnthropicCacheTTL1hEnabled.value = false
       cacheCreationBilling1hEnabled.value = false
       anthropicToolResultImagesEnabled.value = false
@@ -6834,6 +6846,7 @@ const resetForm = () => {
   codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
+  anthropicPayloadPassthroughEnabled.value = false
   forceAnthropicCacheTTL1hEnabled.value = false
   cacheCreationBilling1hEnabled.value = false
   anthropicToolResultImagesEnabled.value = false
@@ -7043,6 +7056,11 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
     extra.anthropic_passthrough = true
   } else {
     delete extra.anthropic_passthrough
+  }
+  if (anthropicPassthroughEnabled.value && anthropicPayloadPassthroughEnabled.value) {
+    extra.anthropic_payload_passthrough = true
+  } else {
+    delete extra.anthropic_payload_passthrough
   }
   if (cacheCreationBilling1hEnabled.value) {
     extra.cache_creation_billing_1h_enabled = true

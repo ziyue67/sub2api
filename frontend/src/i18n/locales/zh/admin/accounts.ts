@@ -1433,8 +1433,9 @@ export default {
       },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',
-        apiKeyPassthroughDesc:
-          '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',
+        apiKeyPassthroughDesc: '沿用兼容透传，保留账号缓存策略、请求兼容和断线结算。',
+        strictPayloadPassthrough: '严格报文直通',
+        strictPayloadPassthroughDesc: '原样转发报文。此模式关闭兼容改写、自动重试和断线后继续读取。',
         toolResultImages: '工具结果图片兼容',
         toolResultImagesDesc: '仅对此 Anthropic API Key 账号生效。将工具结果中的结构化图片移到同一用户消息的顶层，保留工具关联与缓存标记，兼容会把嵌套图片当文本处理的上游。不压缩图片，不改写 Usage 或计费。',
         cacheCreationBilling1h: '缓存创建按 1h 计费',
