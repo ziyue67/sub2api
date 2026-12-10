@@ -188,6 +188,7 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 
 	openAIGatewayService := service.NewOpenAIGatewayService(
 		nil,
+		nil,       // proxyRepo
 		usageRepo, // usageLogRepo：委派链结果按 OpenAI 计费链入账
 		nil, nil, nil, nil, nil,
 		cfg,
