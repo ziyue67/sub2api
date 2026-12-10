@@ -55,7 +55,14 @@ type paymentFulfillmentLease struct {
 
 // --- Payment Notification & Fulfillment ---
 
+type verifiedPaymentWebhookKey struct{}
+
+// HandlePaymentNotification accepts a webhook after the handler verifies it.
 func (s *PaymentService) HandlePaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) error {
+	return s.processVerifiedPaymentNotification(context.WithValue(ctx, verifiedPaymentWebhookKey{}, true), n, pk)
+}
+
+func (s *PaymentService) processVerifiedPaymentNotification(ctx context.Context, n *payment.PaymentNotification, pk string) error {
 	if n.Status != payment.NotificationStatusSuccess {
 		return nil
 	}
@@ -251,6 +258,11 @@ func paymentRecoveryEligibility(ctx context.Context, o *dbent.PaymentOrder, pk s
 		grace = now.Add(-bepusdtOrderRecoveryWindow)
 	}
 	expired := paymentorder.And(paymentorder.StatusEQ(OrderStatusExpired), paymentorder.UpdatedAtGTE(grace))
+	if verified, _ := ctx.Value(verifiedPaymentWebhookKey{}).(bool); verified && pk != payment.TypeBEpusdt {
+		// The webhook has already passed signature, provider and amount checks.
+		// Its proof remains valid after the ordinary reconciliation window.
+		expired = paymentorder.StatusEQ(OrderStatusExpired)
+	}
 	if payment.GetBasePaymentType(pk) == payment.TypeEasyPay {
 		expired = paymentorder.And(paymentorder.StatusEQ(OrderStatusExpired), paymentorder.ExpiresAtGTE(now.Add(-easyPayOrderRecoveryWindow)))
 	}

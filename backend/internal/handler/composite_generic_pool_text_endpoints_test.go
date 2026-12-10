@@ -407,7 +407,7 @@ func TestCompositePoolTextEndpointDelegationPredicates(t *testing.T) {
 // openAIResponsesOKResponse 返回一份带 usage 的非流式 Responses 成功响应。
 func openAIResponsesOKResponse(model string, inputTokens, outputTokens int) *http.Response {
 	body := fmt.Sprintf(
-		`{"id":"resp_pool","object":"response","created_at":1,"status":"completed","model":%q,"output":[],"usage":{"input_tokens":%d,"output_tokens":%d}}`,
+		`{"id":"resp_pool","object":"response","created_at":1,"status":"completed","model":%q,"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":%d,"output_tokens":%d}}`,
 		model, inputTokens, outputTokens)
 	return &http.Response{
 		StatusCode: http.StatusOK,

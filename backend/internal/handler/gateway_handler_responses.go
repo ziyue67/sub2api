@@ -564,15 +564,15 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
-		if h.antigravityGatewayService == nil {
-			h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
-			if accountReleaseFunc != nil {
-				accountReleaseFunc()
-			}
-			return
-		}
-		setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 		if shouldUseAntigravityCompat(account) {
+			if h.antigravityGatewayService == nil {
+				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
+			setActualUpstreamEndpoint(c, EndpointAntigravityGenerateContent)
 			result, err = h.antigravityGatewayService.ForwardAsResponses(attemptCtx, c, account, forwardBody, parsedReq)
 		} else if account.Platform == service.PlatformGemini {
 			if h.geminiCompatService == nil {

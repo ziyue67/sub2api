@@ -1949,7 +1949,7 @@ func (a *Account) GetAPIProtocol() string {
 	case APIProtocolChatCompletions:
 		return APIProtocolChatCompletions
 	case APIProtocolAnthropic:
-		if a.IsCNProvider() {
+		if a.IsCNProvider() || a.providerSupportsProtocol(APIProtocolAnthropic) {
 			return APIProtocolAnthropic
 		}
 	case APIProtocolResponses:

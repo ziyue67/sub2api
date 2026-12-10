@@ -234,12 +234,13 @@ func (h *compositePoolMessagesHarness) newRequest(t *testing.T, path, body strin
 	c.Request = req
 
 	apiKey := &service.APIKey{
-		ID:      41012,
-		UserID:  41013,
-		GroupID: &h.group.ID,
-		Status:  service.StatusActive,
-		User:    &service.User{ID: 41013, Concurrency: 10, Balance: 100},
-		Group:   h.group,
+		ID:               41012,
+		AllowLongContext: true,
+		UserID:           41013,
+		GroupID:          &h.group.ID,
+		Status:           service.StatusActive,
+		User:             &service.User{ID: 41013, Concurrency: 10, Balance: 100},
+		Group:            h.group,
 	}
 	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: apiKey.UserID, Concurrency: 10})

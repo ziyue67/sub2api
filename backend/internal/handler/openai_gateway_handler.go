@@ -1525,7 +1525,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			// 与计费 QuotaPlatform 都跟随实际平台，不写回 c.Request。
 			forwardCtx := c.Request.Context()
 			if isPoolAttempt {
-				forwardCtx = attemptPolicy.AttemptCtx
+				forwardCtx = compositePoolAttemptContext(forwardCtx, account)
 			}
 			return h.gatewayService.Forward(rpmAdmission.forwardContext(forwardCtx, account), c, account, attemptBody)
 		}()
@@ -2346,7 +2346,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			// 计费 QuotaPlatform 跟随实际平台，不写回 c.Request。
 			forwardCtx := c.Request.Context()
 			if isPoolAttemptMsg {
-				forwardCtx = attemptPolicyMsg.AttemptCtx
+				forwardCtx = compositePoolAttemptContext(forwardCtx, account)
 			}
 			return h.gatewayService.ForwardAsAnthropic(rpmAdmission.forwardContext(forwardCtx, account), c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()

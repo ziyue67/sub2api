@@ -1800,6 +1800,15 @@ func availableModelsFromAccounts(accounts []Account, groupID *int64, platform st
 			modelSet[model] = struct{}{}
 			hasAnyMapping = true
 		}
+		if acc.IsOllamaCloud() && len(mapping) == 0 {
+			for _, model := range ollamaCloudOutboundModelNames(&acc) {
+				if acc.IsModelAllowedInGroup(groupID, model) {
+					modelSet[model] = struct{}{}
+					hasAnyMapping = true
+				}
+			}
+			continue
+		}
 		// 没有映射的账号默认支持全部模型；在本分组被限制时改为公布限制清单里的具体模型名。
 		if len(mapping) == 0 && !acc.hasOAuthInitialModelSelection() {
 			for _, model := range groupAllowedConcreteModels(&acc, groupID) {

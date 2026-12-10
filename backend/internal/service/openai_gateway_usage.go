@@ -326,6 +326,23 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Use the rewrite captured during forwarding, never current key settings:
 	// skipped endpoints and policy changes after admission retain their price.
 	requestedBillingModel, billingModel, billingModels := openAIUsageBillingModels(result, input.ChannelUsageFields)
+	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite {
+		concreteModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
+		if explicitModel := strings.TrimSpace(result.BillingModel); explicitModel != "" {
+			concreteModel = explicitModel
+		}
+		upstreamModel := strings.TrimSpace(result.UpstreamModel)
+		if upstreamModel != "" && strings.EqualFold(concreteModel, strings.TrimSpace(result.Model)) &&
+			!strings.EqualFold(concreteModel, upstreamModel) &&
+			(s.billingService == nil || !s.billingService.HasIdentifiedPositiveTokenPricing(concreteModel)) {
+			concreteModel = upstreamModel
+		}
+		if concreteModel != "" && concreteModel != billingModel &&
+			!compositeAliasHasExplicitChannelPrice(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), billingModel) {
+			billingModel = concreteModel
+			billingModels = usageBillingModelCandidates(billingModel, billingModels...)
+		}
+	}
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
 	requestedServiceTier := optionalStringValue(result.ServiceTier)
 	var tierPricing *ModelPricing
