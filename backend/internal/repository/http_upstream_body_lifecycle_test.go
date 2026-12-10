@@ -197,27 +197,31 @@ func TestHTTPUpstreamCompletedBodyPreservesKeepAlive(t *testing.T) {
 func TestHTTPUpstreamCancellationReleasesAttempt(t *testing.T) {
 	for _, beforeHeaders := range []bool{false, true} {
 		t.Run(fmt.Sprintf("before_headers=%v", beforeHeaders), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if !beforeHeaders {
 					w.WriteHeader(http.StatusOK)
 					_ = http.NewResponseController(w).Flush()
+				} else {
+					cancel() // The request reached upstream without receiving headers.
 				}
 				<-r.Context().Done()
 			}))
 			defer srv.Close()
 			defer srv.CloseClientConnections()
 			s, do := lifecycleClient(t, srv, false)
-			ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-			defer cancel()
 			req, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
 			require.NoError(t, err)
 			resp, err := do(req)
 			if beforeHeaders {
-				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				require.NoError(t, err)
+				defer resp.Body.Close()
+				cancel() // The response headers have arrived, but the body is still open.
 				_, err = io.ReadAll(resp.Body)
-				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.ErrorIs(t, err, context.Canceled)
 				require.NoError(t, resp.Body.Close())
 			}
 			requireNoUpstreamInFlight(t, s)

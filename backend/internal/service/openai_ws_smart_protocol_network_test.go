@@ -216,7 +216,7 @@ func (f *smartProtocolNetwork) events(body []byte) []string {
 	}
 	id := "resp_" + seed
 	events := []string{fmt.Sprintf(`{"type":"response.created","response":{"id":%q}}`, id)}
-	if f.hasTimingStages() {
+	if f.hasTimingStages() || f.fail == "http_first_timing" {
 		events = append(events, `{"type":"keepalive","test_stage":"metadata"}`)
 	}
 	if f.fail == "content_prefix" || f.fail == "no_content" || f.fail == "reasoning_item_only" || f.fail == "reasoning_part_only" {
@@ -276,11 +276,16 @@ func smartProtocolIsTypedReasoning(event string) bool {
 }
 
 func (f *smartProtocolNetwork) waitForTimingPredecessor(event string) bool {
-	if !f.hasTimingStages() {
+	if !f.hasTimingStages() && f.fail != "http_first_timing" {
 		return true
 	}
 	var observed <-chan struct{}
 	switch {
+	case f.fail == "http_first_timing":
+		if gjson.Get(event, "type").String() != "response.function_call_arguments.delta" {
+			return true
+		}
+		observed = f.createdRead
 	case smartProtocolIsTypedReasoning(event):
 		observed = f.createdRead
 	case f.fail == "content_prefix" && gjson.Get(event, "type").String() == "response.function_call_arguments.delta":
@@ -327,7 +332,7 @@ func (f *smartProtocolNetwork) terminal(c *coderws.Conn) string {
 	for {
 		_, event, err := c.Read(f.ctx)
 		require.NoError(f.t, err)
-		if f.hasTimingStages() && gjson.GetBytes(event, "type").String() == "keepalive" {
+		if (f.hasTimingStages() || f.fail == "http_first_timing") && gjson.GetBytes(event, "type").String() == "keepalive" {
 			var observed chan struct{}
 			switch gjson.GetBytes(event, "test_stage").String() {
 			case "metadata":
@@ -362,7 +367,7 @@ func (f *smartProtocolNetwork) result() *OpenAIForwardResult {
 }
 
 func TestSmartProtocolHTTPFirstSession(t *testing.T) {
-	f := newSmartProtocolNetwork(t, "auto", true, "")
+	f := newSmartProtocolNetwork(t, "auto", true, "http_first_timing")
 	c := f.dial()
 	changed := make(chan struct{})
 	var changeOnce sync.Once

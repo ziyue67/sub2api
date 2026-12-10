@@ -249,15 +249,21 @@ func TestInflightReservation_SequentialInBillingWindowAdmitsOnlyWhatBalanceCover
 }
 
 func TestInflightReservation_RenewalKeepsStreamingReservationAlive(t *testing.T) {
-	_, cache, svc := newInflightTestEnv(t, true, 1)
+	const ttlSeconds = 5
+	_, cache, svc := newInflightTestEnv(t, true, ttlSeconds)
 	ctx := context.Background()
 	user := &service.User{ID: 78}
 	require.NoError(t, cache.SetUserBalance(ctx, user.ID, 1.0))
 
 	res, err := svc.ReserveInflight(ctx, user, nil, nil, 0.8)
 	require.NoError(t, err)
-	time.Sleep(2500 * time.Millisecond) // streaming well past the 1s TTL
-	_, err = svc.ReserveInflight(ctx, user, nil, nil, 0.8)
+	t.Cleanup(res.HandlerDone)
+	// Cross the original TTL with enough scheduling margin for the local Redis fixture.
+	time.Sleep((ttlSeconds + 1) * time.Second)
+	second, err := svc.ReserveInflight(ctx, user, nil, nil, 0.8)
+	if second != nil {
+		t.Cleanup(second.HandlerDone)
+	}
 	require.ErrorIs(t, err, service.ErrInsufficientBalance, "renewed reservation must still count")
 	require.Equal(t, int64(1), inflightCount(t, cache, user.ID))
 
