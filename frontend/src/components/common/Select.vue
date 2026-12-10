@@ -6,6 +6,7 @@
       @click="toggle"
       :disabled="disabled"
       :aria-expanded="isOpen"
+      :aria-controls="isOpen ? instanceId : undefined"
       :aria-haspopup="true"
       :id="id"
       :aria-label="ariaLabel ?? 'Select option'"
@@ -52,6 +53,7 @@
         <div
           v-if="isOpen"
           ref="dropdownRef"
+          :id="instanceId"
           class="select-dropdown-portal"
           :class="[instanceId, theme === 'dark' && 'select-theme-dark']"
           :style="dropdownStyle"
@@ -514,6 +516,9 @@ const onDropdownKeyDown = (e: KeyboardEvent) => {
       triggerRef.value?.focus()
       break
     case 'Tab':
+      // Move the browser's tab origin back into the form before removing the portal.
+      // The enclosing dialog can then wrap only at its actual first/last control.
+      triggerRef.value?.focus()
       isOpen.value = false
       break
   }

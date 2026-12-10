@@ -214,7 +214,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		// A compatible group failover can change the provider as well as the group.
 		requestPlatform := openAICompatibleRequestPlatform(c.Request.Context(), apiKey)
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
-		attemptChannelMapping, _ := h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+		attemptChannelMapping := channelMapping
+		if !compositePoolAttemptPolicyApplies(c, apiKey) {
+			attemptChannelMapping, _ = h.gatewayService.ResolveChannelMappingAndRestrict(c.Request.Context(), apiKey.GroupID, reqModel)
+		}
 		forwardModel := openAIChannelForwardModel(attemptChannelMapping, reqModel)
 		// 记录本轮实际转发的模型（映射后），供上游渠道限制检查与优先调度准入使用。
 		// 每轮重新写入，避免失败切换后残留上一轮的映射结果。
@@ -478,6 +481,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			clientIP := ip.GetClientIP(c)
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := resolveOpenAIUpstreamEndpoint(c, account, res)
+			if err == nil && openAIForwardSucceededForScheduling(res) {
+				service.ConfirmGroupRouteServed(c.Request.Context(), apiKey)
+			}
 			// 池请求按选中平台计量 user×platform 配额（尝试 ctx 携带 resolved 平台）；
 			// 非池保持准入语义不变。
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)

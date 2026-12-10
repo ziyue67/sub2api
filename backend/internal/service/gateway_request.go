@@ -566,14 +566,24 @@ func (p *ParsedRequest) SystemValue() (any, bool) {
 	return system, true
 }
 
+func sameByteSlice(a, b []byte) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	if len(a) == 0 {
+		return true
+	}
+	return &a[0] == &b[0]
+}
+
 // CloneForBody 为单次账号尝试创建独立 body 视图，避免 failover 复用已改写的 ParsedRequest。
 func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 	if p == nil {
 		return nil, fmt.Errorf("parse request: empty request")
 	}
 	clone := *p
-	clone.Body = NewRequestBodyRef(body)
 	clone.OnUpstreamAccepted = nil
+	clone.Body = NewRequestBodyRef(body)
 	if state := p.reusableBodyState(body); state != nil {
 		clone.Body.parsed = state
 		// Restore derived fields just as reparsing would; callers can have

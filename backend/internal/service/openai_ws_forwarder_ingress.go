@@ -1588,7 +1588,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			// HTTP cannot resolve an opaque parent unless this connection holds its
 			// replay chain, the platform handles continuations natively on HTTP bridge,
 			// or turn 1 sticky-routed to the API-key account bound to that response ID.
-			if parent := currentBridgePayload.previousResponseID; parent != "" {
+			// Typed agent history is checked by the immutable recovery gate at the actual HTTP write.
+			// Its producer can differ from this socket's previous warm-up response.
+			managedHistory := agentRecovery != nil && len(openAIAgentRecoveryItemDigests(currentBridgePayload.clientPayloadRaw)) > 0
+			if parent := currentBridgePayload.previousResponseID; parent != "" && !managedHistory {
 				resolvedInConnection := parent == bridgeLastResponseID && bridgeReplayInputExists && len(bridgeReplayInput) > 0
 				resolvedBoundAPIKey := turn == 1 &&
 					account != nil &&
@@ -1863,6 +1866,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 			if smartStrict && !warmupHandled {
 				smartSession.LastResponse = responseID
+			}
+			bridgeLastResponseID = ""
+			if result.UpstreamTerminalEvent == "response.completed" || result.UpstreamTerminalEvent == "response.done" {
+				bridgeLastResponseID = responseID
 			}
 			if responseID != "" && stateStore != nil && !warmupHandled {
 				ttl := s.openAIWSResponseStickyTTL()
@@ -2990,20 +2997,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			}
 		}
 		skipBeforeTurn = false
-		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
-		// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
-		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, openAIEncryptedLineageKey(c, account.ID, sessionHash)); !s.openAILegacyCompatibility() && len(invalidDigests) > 0 && !s.preserveOpenAIAgentHistory(currentPayload) {
-			strippedPayload, strippedCount := s.stripSessionInvalidEncryptedContentLogged(
-				currentPayload, invalidDigests, "ingress_ws_invalid_encrypted_lineage_strip", account.ID, turn,
-			)
-			if strippedCount > 0 {
-				currentPayload = strippedPayload
-				currentPayloadBytes = len(strippedPayload)
-			}
-			if lastTurnReplayInputExists {
-				lastTurnReplayInput, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(lastTurnReplayInput, invalidDigests)
-			}
-		}
 		boundaryPayload, contextWindowBoundary, boundaryErr := normalizeOpenAIWSContextWindowBoundary(
 			currentPayload,
 			lastTurnWindowID,
@@ -3038,6 +3031,20 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				truncateOpenAIWSLogValue(contextWindowBoundary.WindowID, openAIWSIDValueMaxLen),
 				contextWindowBoundary.PreviousResponseIDRemoved,
 			)
+		}
+		// 剥离本会话已知失效的加密项，阻断同一失效密文随历史反复触发上游拒绝。
+		// 历史序列须同步剥离，否则与已剥离的当前 input 项错位，prefix 复用失配。
+		if invalidDigests := s.sessionInvalidEncryptedContentDigests(groupID, openAIEncryptedLineageKey(c, account.ID, sessionHash)); !s.openAILegacyCompatibility() && len(invalidDigests) > 0 && !s.preserveOpenAIAgentHistory(currentPayload) {
+			strippedPayload, strippedCount := s.stripSessionInvalidEncryptedContentLogged(
+				currentPayload, invalidDigests, "ingress_ws_invalid_encrypted_lineage_strip", account.ID, turn,
+			)
+			if strippedCount > 0 {
+				currentPayload = strippedPayload
+				currentPayloadBytes = len(strippedPayload)
+			}
+			if lastTurnReplayInputExists {
+				lastTurnReplayInput, _ = stripOpenAIInvalidEncryptedContentFromReplayItems(lastTurnReplayInput, invalidDigests)
+			}
 		}
 		currentPreviousResponseID := openAIWSPayloadStringFromRaw(currentPayload, "previous_response_id")
 		expectedPrev := strings.TrimSpace(lastTurnResponseID)

@@ -17,15 +17,14 @@ func ProvideAdminService(
 	rpm UserRPMCache, billing *BillingCacheService, prober ProxyExitInfoProber, latency ProxyLatencyCache,
 	auth APIKeyAuthCacheInvalidator, client *dbent.Client, settings *SettingService, assigner DefaultSubscriptionAssigner,
 	subs UserSubscriptionRepository, privacy PrivacyClientFactory, blocker AccountRuntimeBlocker, affiliate *AffiliateService,
-	routes CompositeModelRouteRepository, resolver *CompositeRouteResolver, channels ChannelCacheInvalidator, lottery *LotteryService,
-	billingService *BillingService, quotaRepo UserPlatformQuotaRepository,
+	routes CompositeModelRouteRepository, resolver *CompositeRouteResolver, channels ChannelCacheInvalidator, lottery *LotteryService, pricing *BillingService, quotas UserPlatformQuotaRepository,
 ) AdminService {
-	s := NewAdminService(cfg, users, groups, accounts, proxies, keys, codes, rates, rpm, billing, prober, latency, auth, client, settings, assigner, subs, privacy, blocker, affiliate, routes, resolver, channels, quotaRepo)
+	s := NewAdminService(cfg, users, groups, accounts, proxies, keys, codes, rates, rpm, billing, prober, latency, auth, client, settings, assigner, subs, privacy, blocker, affiliate, routes, resolver, channels, quotas)
 	impl, ok := s.(*adminServiceImpl)
 	if !ok {
 		panic("unexpected AdminService implementation")
 	}
 	impl.lottery = lottery
-	impl.billingService = billingService
+	impl.billingService = pricing
 	return s
 }

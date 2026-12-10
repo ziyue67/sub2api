@@ -150,6 +150,13 @@ func (h *OpenAIGatewayHandler) ResponsesInputTokens(c *gin.Context) {
 	if err := service.CheckUpstreamModeration(c.Request.Context(), c, account); err != nil {
 		return
 	}
+	if compositePoolAttemptPolicyApplies(c, apiKey) {
+		attemptMapping := h.gatewayService.CompositePoolAttemptChannelMapping(
+			compositePoolAttemptContext(c.Request.Context(), account), apiKey.GroupID, reqModel)
+		if attemptMapping.Mapped {
+			forwardBody = h.gatewayService.ReplaceModelInBody(body, attemptMapping.MappedModel)
+		}
+	}
 	if err := h.gatewayService.ForwardResponsesInputTokens(c.Request.Context(), c, account, forwardBody); err != nil {
 		reqLog.Error("openai_input_tokens.forward_failed", zap.Int64("account_id", account.ID), zap.Error(err))
 	}

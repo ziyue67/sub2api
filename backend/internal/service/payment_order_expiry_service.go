@@ -117,6 +117,19 @@ func (s *PaymentOrderExpiryService) runOnce() {
 		slog.Info("[PaymentOrderExpiry] recovered EasyPay orders", "count", recovered)
 	}
 
+	binanceCtx, binanceCancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
+	_, binanceErr := s.paymentSvc.ReconcileBinancePaymentOrders(binanceCtx)
+	binanceCancel()
+	if binanceErr != nil {
+		slog.Warn("[PaymentOrderExpiry] failed to reconcile Binance UID orders", "error", binanceErr)
+	}
+	okxCtx, okxCancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
+	_, okxErr := s.paymentSvc.ReconcileOKXPaymentOrders(okxCtx)
+	okxCancel()
+	if okxErr != nil {
+		slog.Warn("[PaymentOrderExpiry] failed to reconcile OKX UID orders", "error", okxErr)
+	}
+
 	expireCtx, cancel := context.WithTimeout(context.Background(), expiryCheckTimeout)
 	defer cancel()
 	expired, err := s.paymentSvc.ExpireTimedOutOrders(expireCtx)

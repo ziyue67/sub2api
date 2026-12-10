@@ -794,7 +794,7 @@
 
       <!-- No data at all -->
       <div
-        v-if="!todayStats && !todayStatsLoading && !hasApiKeyQuota && !(account.platform === 'deepseek' && cnBalanceCellVisible) && !account.ollama_cloud_usage?.eligible && !account.opencode_go_usage?.eligible"
+        v-if="!todayStats && !todayStatsLoading && !hasApiKeyQuota && !(account.platform === 'deepseek' && cnBalanceCellVisible) && !account.ollama_cloud_usage && !account.opencode_go_usage?.eligible"
         class="text-xs text-gray-400"
       >-</div>
     </div>
@@ -916,6 +916,7 @@ const showUsageWindows = computed(() => {
   // today-stats 行）。eligibility 由后端下发的 ollama_cloud_usage.eligible 决定。
   if (props.account.platform === 'ollama_cloud' && props.account.type === 'apikey') return false
   // 多协议 API Key 供应商：apikey 账号也有滚动用量窗口（coding plan / 订阅）或余额，
+  if (props.account.platform === 'ollama_cloud' && props.account.type === 'apikey') return false
   // 由 CNProviderQuotaCell / CNProviderBalanceCell 自行探测与展示。
   if (isMultiProtocolApiKeyPlatform(props.account.platform)) {
     return true

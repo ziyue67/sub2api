@@ -70,6 +70,10 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
+	if groupID != nil {
+		key.requestGroupID = *groupID
+	}
+	key.primaryOnlyGroupID, _ = primaryOnlyGroupFromContext(ctx)
 	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(
 			ctx,
@@ -78,14 +82,13 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			includeGrouped,
 		)
 		if err != nil {
-			// Conservative fallback so the caller keeps returning 503; we do
-			// not want a transient lookup failure to flip into 404
-			// model_not_found. Do not cache the failure: the next request
-			// retries.
+			// Conservative fallback so the caller keeps returning 503; we do not
+			// want a transient lookup failure to flip into 404 model_not_found.
 			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
 		}
 
 		diag := ModelAvailabilityDiagnosis{Complete: true}
+		now := time.Now()
 		var earliestRecovery time.Duration
 		// A supporting account with no persisted cooldown is waiting on a runtime
 		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
@@ -101,11 +104,12 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			}
 			supported := false
 			if poolActive {
-				supported = openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
+				supported = accounts[i].IsModelAllowedInGroup(groupID, requestedModel) &&
+					openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
 			} else {
-				supported = accounts[i].IsModelSupported(requestedModel)
+				supported = accounts[i].IsModelSupportedInGroup(groupID, requestedModel)
 			}
-			diag.recordAccount(&accounts[i], supported, time.Now())
+			diag.recordAccount(&accounts[i], supported, now)
 			if supported {
 				diag.HasModelSupport = true
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {

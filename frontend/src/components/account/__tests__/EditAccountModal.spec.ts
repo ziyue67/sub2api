@@ -6,6 +6,17 @@ import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import type { InternalAxiosRequestConfig } from 'axios'
 import { getAutoConfig } from '@/api/admin/autoConfig'
 import { defaultExcelBPSDefaults } from '@/utils/excelBPSDefaults'
+// The independently tested guard card has its own read endpoint; this editor
+// suite must not issue real XHRs or reuse unrelated account-list payloads.
+vi.mock('@/api/admin/costGuard', () => ({
+  getCostGuard: vi.fn().mockResolvedValue({
+    config: { enabled: false, auto_resume: true, max_rate_multiplier: 0, max_age_seconds: 900, hysteresis_percent: 5 },
+    revision: '2026-12-06T12:00:00Z',
+    evaluation: { status: 'disabled', reason: 'disabled', source: 'sub2api.effective_rate_multiplier', held: false }
+  }),
+  saveCostGuard: vi.fn()
+}))
+
 vi.mock('@/api/admin/autoConfig', () => ({ getAutoConfig: vi.fn() }))
 beforeEach(() => { setActivePinia(createPinia()); vi.mocked(getAutoConfig).mockResolvedValue({ excel_bps: defaultExcelBPSDefaults() } as Awaited<ReturnType<typeof getAutoConfig>>) })
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -533,7 +544,7 @@ describe('EditAccountModal', () => {
     expect(notices.isDismissed(41, NEW_FEATURE_NOTICES.usageRateCard)).toBe(false)
   })
 
-  it('switches API key platform and saves the target form without stale mappings or groups', async () => {
+  it('switches API key platform retaining explicit mappings and removing incompatible groups', async () => {
     authIsSimpleMode.value = false
     const account = { ...buildAccount(), group_ids: [10], extra: { openai_passthrough: true } }
     updateAccountMock.mockReset().mockResolvedValue({ ...account, platform: 'anthropic' })
@@ -549,7 +560,7 @@ describe('EditAccountModal', () => {
       platform: 'anthropic', group_ids: [], credentials: expect.objectContaining({ base_url: 'https://api.openai.com' })
     }))
     const payload = updateAccountMock.mock.calls[0][1]
-    expect(payload.credentials.model_mapping).toBeUndefined()
+    expect(payload.credentials.model_mapping).toEqual(account.credentials.model_mapping)
     expect(payload.extra.openai_passthrough).toBeUndefined()
     expect(account.platform).toBe('openai')
     expect(account.credentials.model_mapping).toEqual({ 'gpt-5.2': 'gpt-5.2' })
@@ -3837,6 +3848,19 @@ describe('independent account cost multiplier', () => {
     expect(updateAccountMock.mock.calls.at(-1)?.[1]?.extra?.cost_multiplier_auto_sync).toBe(true)
     wrapper.unmount()
   })
+  it('saves explicit model sync changes and omits a stale unchanged policy', async () => {
+    const account = { ...buildAccount(), extra: { model_whitelist_auto_sync: { enabled: false } } }
+    const wrapper = mountModal(account)
+    expect(wrapper.get('[data-testid="model-auto-sync-toggle"]').attributes('aria-checked')).toBe('false')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('model_whitelist_auto_sync')
+    await wrapper.get('[data-testid="model-auto-sync-toggle"]').trigger('click')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock.mock.calls.at(-1)?.[1]?.extra?.model_whitelist_auto_sync).toEqual({ enabled: true })
+    wrapper.unmount()
+  })
   it('rejects a negative cost before saving', async () => {
     const wrapper = mountModal()
     await wrapper.get('[data-testid="account-cost-multiplier"]').setValue(-1)
@@ -4621,5 +4645,27 @@ describe('EditAccountModal ollama_cloud regressions', () => {
       account_scheduling_threshold: null
     })
     wrapper.unmount()
+  })
+})
+
+describe('EditAccountModal pool error-rate policy', () => {
+  beforeEach(() => {
+    resetPlatformCatalog()
+    authIsSimpleMode.value = true
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+  })
+  it('loads, validates and saves the policy through the existing account form', async () => {
+    const account = buildAccount()
+    account.credentials.pool_mode = true
+    account.credentials.pool_error_guard = { enabled: true, threshold_percent: 90, window_minutes: 5, min_samples: 20 }
+    updateAccountMock.mockResolvedValue(account)
+    const w = mountModal(account)
+    await flushPromises()
+    expect(w.find('[data-testid="pool-error-guard"]').exists()).toBe(true)
+    await w.get('[data-testid="pool-guard-threshold_percent"]').setValue('95')
+    await w.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(updateAccountMock).toHaveBeenCalledWith(1, expect.objectContaining({ credentials: expect.objectContaining({ pool_mode: true, pool_error_guard: { enabled: true, threshold_percent: 95, window_minutes: 5, min_samples: 20 } }) }))
   })
 })

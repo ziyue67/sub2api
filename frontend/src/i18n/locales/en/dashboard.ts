@@ -1,5 +1,17 @@
 export default {
   dashboard: {
+    unknownServerTimezone: 'server statistics timezone (unknown)',
+    retryLoad: 'Retry',
+    summaryPeriod: "Today: calendar day in {timezone} (not rolling 24 hours)",
+    rangePeriod: "Charts and recent usage: selected calendar dates · {timezone}",
+    snapshotUpdated: "Summary updated at {time}",
+    snapshotPending: "Summary not loaded yet",
+    summaryLoadError: "Could not load the summary. Please retry.",
+    retainedSnapshot: "Showing the last successful data.",
+    quotaLoadError: "Could not load platform quotas. Please retry.",
+    chartsLoadError: "Could not load charts and model statistics. Please retry.",
+    recentLoadError: "Could not load recent usage. Please retry.",
+
     title: 'Dashboard',
     welcomeMessage: "Welcome back! Here's an overview of your account.",
     balance: 'Balance',
@@ -148,7 +160,14 @@ export default {
     groupLabel: 'Group',
     singleGroupHint: 'This site uses the primary group only. Existing additional bindings are preserved and resume when multi-group is enabled again.',
     additionalGroups: 'Use additional groups',
-    multiGroupHint: 'Each request selects an available group with a lower effective multiplier and is billed by the selected group. Select up to 20 groups.',
+    groupPlatformFilter: 'Platform filter',
+    allGroupPlatforms: 'All platforms',
+    groupRateSort: 'Sort by multiplier',
+    groupDefaultOrder: 'Default order',
+    groupRateAscending: 'Multiplier: low to high',
+    groupRateDescending: 'Multiplier: high to low',
+    groupSelectionSummary: 'Showing {visible} groups · {selected}/{max} selected (including primary)',
+    multiGroupHint: 'Each request selects an available group according to site policy and uses that group’s current prices. Multipliers may differ between groups. Select up to 20 groups.',
     multiGroupCount: 'Auto · {count} groups',
     providerLabel: 'Provider',
     providers: {
@@ -421,9 +440,34 @@ export default {
 
   // Usage
   usage: {
+    troubleshooting: {
+      retry: 'Retry',
+      title: 'Usage and troubleshooting',
+      billing: 'Actual cost is settled using the request’s selected group, multiplier and billing mode. Standard cost is a reference, not a cash top-up amount. TTFT measures time to first token; TPS measures output speed.',
+      hint: 'Copy the request ID from usage records. Open an error record for guidance, a diagnostic summary or support.',
+      nextSteps: 'Next steps',
+      requestId: 'Request ID',
+      gatewayRequestId: 'Gateway request ID',
+      noRequestId: 'Not recorded; provide the error record number and time',
+      copySummary: 'Copy diagnostic summary',
+      createTicket: 'Prepare support ticket',
+      ticketTitle: 'Request troubleshooting',
+      summaryHint: 'The summary includes only record number, request ID, time, model, group, statuses and category. Review before sharing; do not attach keys or conversation content.',
+      errorBilling: 'An error record alone does not establish billing. Usage may accrue before interruption. The gateway request ID helps support trace the request and may differ from the usage record ID; compare time, model and group when checking actual cost.',
+      disconnected: '499 indicates the request connection ended early. Cancellation, client timeout or a network/proxy interruption may be involved. The status alone cannot identify responsibility. Check client cancellation and timeout logs before retrying, including whether the prior request produced a result or cost.',
+      transport: 'The connection was interrupted during transport. HTTP 200 does not guarantee successful stream completion. Preserve the final client event and time, and contact support with the request ID.',
+      quota: 'This record is classified as a quota issue. Check balance, Key limits and group subscription. If quota is still available, send the summary to support.',
+      auth: 'This record is classified as an authentication issue. Check Key validity, client URL and permissions. Do not paste a full Key into a ticket.',
+      invalid: 'This record is classified as a request parameter issue. Check model, endpoint protocol and parameters. If needed, provide reproduction conditions without conversation content.',
+      rateLimit: 'The request hit a rate or concurrency limit. Check client concurrency and retry settings, and follow any retry delay. Do not replay concurrent requests immediately.',
+      unknown: 'Keep the recorded category, statuses and message. A status alone cannot identify the cause. Provide the request ID and time so support can correlate upstream, gateway and client evidence.'
+    },
+
     title: 'Usage Records',
     description: 'View and analyze your API usage history',
     costDetails: 'Cost Breakdown',
+    imageSafetyRejected: 'Generation failed · Safety rejection',
+    imageGenerationFailed: 'Generation failed',
     tokenDetails: 'Token Breakdown',
     cacheBillingConverted: 'Upstream reported 5m; billed as 1h',
     cacheBillingException: '1h billing conversion not applied: {status}',
@@ -589,6 +633,8 @@ export default {
     },
     tabs: { usage: 'Usage', errors: 'Error Requests', ranking: 'User Ranking' },
     errors: {
+      status499Badge: '499 · Connection ended early',
+      status499Label: 'Connection ended early; check cancellation, timeout and transport records.',
       peerReset: 'Upstream connection reset by peer ({protocol}). Content may be incomplete. Do not automatically retry the same request.',
       http200StreamFailure: '200 — Stream failed after headers',
       time: 'Time', model: 'Model', endpoint: 'Endpoint', status: 'Status',
@@ -894,6 +940,17 @@ export default {
         '; prices in this row exclude the peak-hour rate — where this period overlaps the peak hours {window}, the overlapping portion is additionally multiplied by ×{multiplier}',
       timePricingWeekdays: 'Weekdays',
       timePricingRateHint: 'Effective rate {rate} × period multiplier {multiplier}',
+      separatePricing: 'Custom pricing',
+      basePriceMultiplierBasis: 'Versus default base · included in discounted price',
+      basePriceMultiplierHint: 'Site model base price divided by the default model billing base, before currency conversion. This is not the group rate or a ratio to the CNY official price. Input, output and cache are compared separately; ranges cover context tiers. Your reference price already includes this base and group/personal and time rates; do not multiply it again. Service tier and reasoning effort rules apply separately.',
+      basePriceFields: {
+        input_price: 'Input',
+        output_price: 'Output',
+        cache_read_price: 'Cache read',
+        cache_write_price: 'Cache write',
+        cache_write_1h_price: 'Cache write 1h',
+        cache_write_12h_price: 'Cache write 12h'
+      },
       paidPrice: 'Your Reference Price (Discounted)',
       officialPrice: 'Official Reference',
       rate: 'Rate',
@@ -956,6 +1013,24 @@ export default {
       line3: 'Transfer rebate quota to balance at any time.',
       line4: 'Newly earned rebates may have a waiting period before they can be transferred.'
     }
+  },
+
+  agentReseller: {
+    loadMore: 'Load earlier entries',
+    admin: {
+      confirmSettle: 'Complete the off-site settlement first. This records pending entries in this period; a retry returns the original batch. No money is sent automatically.',
+      title: 'Agent consumption commission', description: 'Manage agents, group purchase multipliers, usage commission, and offline settlements.', search: 'Search users by name or email', agent: 'Agent', customer: 'Regular user', empty: 'No matching users', selectAgent: 'Select a user to manage agent pricing', agentEnabled: 'Agent role',
+      groupsTitle: 'Assigned group prices', groupsHint: 'Only standard balance groups can be assigned. The platform sets purchase rates; agents edit sale rates.', chooseGroup: 'Choose a standard group', purchaseMultiplier: 'Purchase multiplier', sellMultiplier: 'Selling multiplier', assignGroup: 'Assign group', group: 'Group', status: 'Status', enabled: 'Enabled', disabled: 'Disabled', enable: 'Enable', disable: 'Disable', noGroups: 'No groups assigned',
+      ledgerTitle: 'Consumption commission ledger', totals: 'Total {commission} · Pending {pending} · Settled {settled}', from: 'From', to: 'To', settle: 'Record offline settlement', settledResult: 'Recorded {amount} settlement for {count} entries', time: 'Time', customerCharge: 'Customer charge', purchaseAmount: 'Purchase amount', commission: 'Commission', pending: 'Pending', settled: 'Settled', reversal: 'Reversal', reverse: 'Record reversal', reversed: 'Reversed', confirmReverse: 'Record a commission reversal? This does not refund the customer balance.', noLedger: 'No usage ledger entries'
+    },
+    title: 'Agent consumption commission',
+    description: 'Set selling multipliers for assigned groups and review balance usage commission.',
+    total: 'Total commission', pending: 'Pending', settled: 'Settled',
+    group: 'Group', purchase: 'Purchase', sell: 'Sell', customerCharge: 'Customer charge', profit: 'Commission',
+    time: 'Time', customer: 'Customer', status: 'Status', reversal: 'Reversal',
+    noGroups: 'No assigned groups', noLedger: 'No usage ledger entries',
+    formula: 'Customer charge = base group cost × selling multiplier; commission = customer charge − base group cost × purchase multiplier.',
+    saved: 'Selling multiplier saved', loadFailed: 'Failed to load agent data', saveFailed: 'Failed to save selling multiplier'
   },
 
   // Redeem
@@ -1181,6 +1256,7 @@ export default {
       providers: {
         email: 'Email',
         linuxdo: 'LinuxDo',
+        qq: 'QQ',
         dingtalk: 'DingTalk',
         oidc: '{providerName}',
         wechat: 'WeChat',

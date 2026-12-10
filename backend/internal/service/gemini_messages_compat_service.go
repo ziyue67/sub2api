@@ -500,7 +500,10 @@ func (s *GeminiMessagesCompatService) getSchedulableAccount(ctx context.Context,
 	return s.accountRepo.GetByID(ctx, accountID)
 }
 
-func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context, account *Account) (result *Account, resultErr error) {
+func (s *GeminiMessagesCompatService) hydrateSelectedAccount(ctx context.Context, account *Account, groups ...*int64) (result *Account, resultErr error) {
+	if len(groups) > 0 {
+		ctx = withSchedulingHydrationGroup(ctx, groups[0])
+	}
 	defer func() {
 		if resultErr == nil && !selectedSchedulingGroupAllowed(ctx, s.cfg, result) {
 			result, resultErr = nil, ErrNoAvailableAccounts
@@ -569,7 +572,7 @@ func (s *GeminiMessagesCompatService) projectGeminiLaneSelection(ctx context.Con
 	if hydrated == nil {
 		return nil, ErrNoSchedulableAccountProxyLane
 	}
-	if !accountAllowedByAPIKeyGroup(ctx, hydrated) {
+	if !selectedSchedulingGroupAllowed(ctx, s.cfg, hydrated) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
 	if !account.HasProxyLanes() && account.SelectedProxyLane == nil && !hydrated.HasProxyLanes() && hydrated.SelectedProxyLane == nil {
@@ -681,6 +684,9 @@ func (s *GeminiMessagesCompatService) HasAntigravityAccounts(ctx context.Context
 }
 
 func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Context, account *Account, body []byte) (*ForwardResult, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
@@ -1278,6 +1284,9 @@ func isGeminiSignatureRelatedError(respBody []byte) bool {
 }
 
 func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.Context, account *Account, originalModel string, action string, stream bool, body []byte) (*ForwardResult, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}

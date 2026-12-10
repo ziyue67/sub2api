@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"mime"
+	"mime/multipart"
 	"mime/quotedprintable"
 	"net/mail"
+	"net/textproto"
 	"strings"
 	"time"
 )
@@ -19,7 +21,19 @@ type smtpMessage struct {
 	data         []byte
 }
 
+func buildSMTPMessage(config *SMTPConfig, to, subject, body string) (smtpMessage, error) {
+	return buildSMTPMessageAlternative(config, to, subject, body, "")
+}
+
+func buildSMTPMessageAlternative(config *SMTPConfig, to, subject, body, plain string) (smtpMessage, error) {
+	return buildSMTPMessageParts(config, to, subject, body, plain, "text/html; charset=UTF-8")
+}
+
 func buildSMTPMessageWithContentType(config *SMTPConfig, to, subject, body, contentType string) (smtpMessage, error) {
+	return buildSMTPMessageParts(config, to, subject, body, "", contentType)
+}
+
+func buildSMTPMessageParts(config *SMTPConfig, to, subject, body, plain, contentType string) (smtpMessage, error) {
 	if config == nil {
 		return smtpMessage{}, errors.New("missing SMTP configuration")
 	}
@@ -61,16 +75,37 @@ func buildSMTPMessageWithContentType(config *SMTPConfig, to, subject, body, cont
 	fmt.Fprintf(&message, "Date: %s\r\n", time.Now().UTC().Format(time.RFC1123Z))
 	fmt.Fprintf(&message, "Message-ID: %s\r\n", messageID)
 	fmt.Fprintf(&message, "Subject: %s\r\n", subjectHeader)
-	fmt.Fprint(&message, "MIME-Version: 1.0\r\n"+
-		"Content-Type: "+contentType+"\r\n"+
-		"Content-Transfer-Encoding: quoted-printable\r\n\r\n")
-
-	bodyWriter := quotedprintable.NewWriter(&message)
-	if _, err := bodyWriter.Write([]byte(body)); err != nil {
-		return smtpMessage{}, fmt.Errorf("encode email body: %w", err)
-	}
-	if err := bodyWriter.Close(); err != nil {
-		return smtpMessage{}, fmt.Errorf("close email body encoder: %w", err)
+	if plain != "" {
+		writer := multipart.NewWriter(&message)
+		fmt.Fprintf(&message, "MIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=%q\r\n\r\n", writer.Boundary())
+		for _, part := range []struct{ kind, body string }{{"text/plain", plain}, {"text/html", body}} {
+			header := textproto.MIMEHeader{}
+			header.Set("Content-Type", part.kind+"; charset=UTF-8")
+			header.Set("Content-Transfer-Encoding", "quoted-printable")
+			target, err := writer.CreatePart(header)
+			if err != nil {
+				return smtpMessage{}, err
+			}
+			encoded := quotedprintable.NewWriter(target)
+			if _, err := encoded.Write([]byte(part.body)); err != nil {
+				return smtpMessage{}, err
+			}
+			if err := encoded.Close(); err != nil {
+				return smtpMessage{}, err
+			}
+		}
+		if err := writer.Close(); err != nil {
+			return smtpMessage{}, err
+		}
+	} else {
+		fmt.Fprint(&message, "MIME-Version: 1.0\r\nContent-Type: "+contentType+"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
+		bodyWriter := quotedprintable.NewWriter(&message)
+		if _, err := bodyWriter.Write([]byte(body)); err != nil {
+			return smtpMessage{}, fmt.Errorf("encode email body: %w", err)
+		}
+		if err := bodyWriter.Close(); err != nil {
+			return smtpMessage{}, fmt.Errorf("close email body encoder: %w", err)
+		}
 	}
 
 	return smtpMessage{

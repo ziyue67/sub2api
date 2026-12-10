@@ -561,7 +561,7 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 			return true
 		}
 		raw := strings.Join(pendingLines, "\n") + "\n"
-		pendingLines = nil
+		pendingLines = pendingLines[:0]
 		if strings.TrimSpace(payload) == "[DONE]" {
 			return true
 		}
@@ -574,7 +574,9 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 				return false
 			}
 			if known {
-				observer.ObserveAnthropic([]byte(payload))
+				if jsonStringMayContain(payload, `"model"`) {
+					observer.ObserveAnthropic([]byte(payload))
+				}
 				status.observe(&event, payload)
 				parseSSEUsagePassthrough(payload, usage)
 				downstreamPayload := payload
@@ -606,7 +608,7 @@ func (s *OpenAIGatewayService) relayAnthropicStream(ctx context.Context, resp *h
 				if clientDisconnected {
 					return true
 				}
-				if toolMarkupGuard != nil {
+				if toolMarkupGuard.needsInspection(event.Type) {
 					var object map[string]any
 					if err := json.Unmarshal([]byte(payload), &object); err != nil {
 						status.protocolFailure = "invalid Anthropic event JSON"

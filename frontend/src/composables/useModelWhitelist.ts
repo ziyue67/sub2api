@@ -562,6 +562,10 @@ export function getModelsByPlatform(platform: string): string[] {
     case 'antigravity': return antigravityModels
     case 'zhipu': return zhipuModels
     case 'qwen': return qwenModels
+    // Exact model IDs come from the account's own catalog or explicit mapping.
+    case 'mimo':
+    case 'doubao':
+    case 'hunyuan': return []
     case 'deepseek': return deepseekModels
     case 'mistral': return mistralModels
     case 'meta': return metaModels
@@ -609,11 +613,9 @@ export function getModelsByPlatform(platform: string): string[] {
       'deepseek-v4-flash:0731',
       'deepseek-v4-pro:0813'
     ]
-    case 'doubao': return doubaoModels
     case 'minimax': return minimaxModels
     case 'baidu': return baiduModels
     case 'spark': return sparkModels
-    case 'hunyuan': return hunyuanModels
     case 'perplexity': return perplexityModels
     default:
       // 平台清单中没有内置模型列表的多协议供应商（多为多模型聚合平台，模型多且常变）

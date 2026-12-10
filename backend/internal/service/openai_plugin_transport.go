@@ -17,6 +17,14 @@ func (s *OpenAIGatewayService) SetPluginManager(manager *PluginManager) {
 // 代理泳道上下文与 Codex ticket 绑定同时生效：泳道上下文在插件/原生转发前注入，
 // ticket 绑定则围绕每次出口尝试做观测与严格校验。
 func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL string, account *Account) (result *http.Response, resultErr error) {
+	if account.RequireInitialProxy() {
+		if err := account.ValidateInitialProxy(); err != nil {
+			return nil, err
+		}
+		// Native turn-state belongs to this OAuth session. Keep the saved exit;
+		// it does not opt this request into the independent harvest route.
+		proxyURL = openAIAccountProxyURL(account)
+	}
 	if request != nil {
 		request = request.WithContext(WithSelectedAccountProxyLane(request.Context(), account))
 		if err := verifyDeepseekFileDestination(request.Context(), s.cache, account, request.URL); err != nil {
@@ -145,7 +153,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 			// Fast admission may have installed the ticket inside the upstream
 			// adapter. Capture the binding before observation can revoke it.
 			observedRequest := request
-			if result != nil && result.Request != nil && s.UnifiedAstraTicketsEnabled(request.Context()) && s.codexTicketRequestBound(result.Request, account) {
+			if result != nil && result.Request != nil && s.codexTicketRequestBound(result.Request, account) {
 				// Timing/fallback layers clone request headers before the routing
 				// adapter installs a newly acquired bundle. Observe the sent copy.
 				observedRequest = result.Request
@@ -184,6 +192,29 @@ func (s *AccountTestService) doOpenAIAccountTestUpstream(
 		request = request.WithContext(WithSelectedAccountProxyLane(request.Context(), account))
 	}
 	gateway := s.openaiGatewayService
+	if account.RequireInitialProxy() {
+		if err := account.ValidateInitialProxy(); err != nil {
+			return nil, err
+		}
+		proxyURL = openAIAccountProxyURL(account)
+	}
+	if gateway != nil && gateway.excelOAuthReauth != nil {
+		if err := gateway.excelOAuthReauth.validateAuthConnectionPolicy(request.Context(), account); err != nil {
+			return nil, err
+		}
+	}
+	if account.AuthConnectionID != "" {
+		if gateway == nil || gateway.excelOAuthReauth == nil {
+			return nil, fmt.Errorf("authorization connection service unavailable")
+		}
+		// Reuse the production final send fence after all preparation/waits;
+		// managed grants cannot enter legacy ticket or plugin restoration.
+		resp, err := gateway.doOpenAIUpstream(request, proxyURL, account)
+		if err == nil && resp != nil && resp.StatusCode == http.StatusUnauthorized {
+			_ = gateway.excelOAuthReauth.FailAuthConnection(request.Context(), account, resp.StatusCode)
+		}
+		return resp, err
+	}
 	if account.OpenAIRequestProxyEnabled() {
 		if account.AuthConnectionID != "" {
 			return nil, errOpenAIRequestProxyUnavailable

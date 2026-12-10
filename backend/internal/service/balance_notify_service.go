@@ -377,14 +377,17 @@ func (s *BalanceNotifyService) sendBalanceLowEmails(parent context.Context, reci
 	if displayName == "" {
 		displayName = userEmail
 	}
-	// Deduplicate the same debit while allowing alerts after a later top-up.
+	// Deduction crossings have their own identity; rejection reminders stay daily.
 	reminderKey := balanceLowReminderKey(deductionKey)
 	sourceID := strconv.FormatInt(userID, 10)
 	delivery := &NotificationEmailService{settingRepo: s.settingRepo}
 	subject := fmt.Sprintf("[%s] 余额不足提醒 / Balance Low Alert", sanitizeEmailHeader(siteName))
 	body := s.buildBalanceLowEmailBody(html.EscapeString(displayName), balance, threshold, html.EscapeString(siteName), rechargeURL)
 	for _, to := range recipients {
-		ctx, cancel := context.WithTimeout(context.Background(), emailSendTimeout)
+		if parent.Err() != nil {
+			return
+		}
+		ctx, cancel := context.WithTimeout(parent, emailSendTimeout)
 		func() {
 			defer cancel()
 			key := notificationEmailDeliveryKey(NotificationEmailEventBalanceLow, "balance_low", sourceID, to, reminderKey)

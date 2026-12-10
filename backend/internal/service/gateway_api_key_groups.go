@@ -65,7 +65,7 @@ func (s *GatewayService) ProbeAPIKeyGroup(ctx context.Context, group *Group, mod
 		}
 		if !s.isAccountSchedulableForSelection(account) || !s.isGatewayAccountProfitEligible(ctx, account) ||
 			(group.RequirePrivacySet && !account.IsPrivacySet()) ||
-			(model != "" && !s.isModelSupportedByAccountInGroup(ctx, account, &group.ID, model)) ||
+			(model != "" && !s.gatewaySchedulingModelSupported(ctx, account, model, &group.ID)) ||
 			!s.isAccountSchedulableForModelSelection(ctx, account, model) ||
 			!s.isAccountSchedulableForQuota(account) ||
 			!s.isAccountSchedulableForWindowCost(ctx, account, false) ||

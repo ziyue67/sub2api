@@ -147,6 +147,11 @@ export const FeatureFlags = {
     mode: 'opt-out',
     label: 'Leaderboard actual cost',
   }),
+  agentReseller: defineFlag({
+    key: 'agent_reseller_enabled',
+    mode: 'opt-in',
+    label: 'Agent Reseller',
+  }),
   supportTickets: defineFlag({
     key: 'support_ticket_enabled',
     mode: 'opt-in',

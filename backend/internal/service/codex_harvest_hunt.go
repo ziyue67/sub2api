@@ -11,6 +11,9 @@ import (
 
 // Singleflight owns the entire node hunt, not each individual HTTP attempt.
 func (s *OpenAIGatewayService) probeOnceOpenAICodexTicket(ctx context.Context, account *Account, model string) {
+	if account.RequireInitialProxy() {
+		return
+	}
 	if account != nil && (account.AuthConnectionID != "" || account.HasManagedOpenAIConnections()) {
 		return
 	}
@@ -25,6 +28,9 @@ func (s *OpenAIGatewayService) probeOnceOpenAICodexTicket(ctx context.Context, a
 }
 
 func (s *OpenAIGatewayService) huntCodexHarvestTicket(ctx context.Context, account *Account, model string) {
+	if account.RequireInitialProxy() {
+		return
+	}
 	if !s.codexHarvestRunMu.TryRLock() {
 		return
 	}
@@ -34,23 +40,6 @@ func (s *OpenAIGatewayService) huntCodexHarvestTicket(ctx context.Context, accou
 	round, _ := ctx.Value(codexHarvestRoundKey{}).(*codexHarvestRound)
 	if round == nil {
 		round = &codexHarvestRound{limit: controls.Speed.MaxRequestsPerRound}
-	}
-	// Try one already collected donor before spending the same round budget
-	// on node discovery. Manual collection remains the explicit self path.
-	if fresh, ok := s.freshHarvestAccount(ctx, account, model); ok {
-		attempted, reused := s.tryBorrowStoredAstraTicket(ctx, fresh, model, time.Duration(controls.Speed.AttemptTimeoutSeconds)*time.Second, func() bool {
-			return s.reserveHarvestRequest(ctx, fresh, model, round, false)
-		})
-		if attempted && (reused.Kind == "account_error" || reused.Kind == "rate_limited") {
-			round.stopped.Store(account.ID, struct{}{})
-		}
-		if attempted && (reused.Kind == "success" || reused.Terminal || reused.Kind == "account_error" || reused.Kind == "rate_limited" || reused.Kind == "persist_failed") {
-			if reused.Kind != "success" {
-				cooldown := astraTicketCooldown(controls.Speed.CooldownSeconds, reused.RetryAfter)
-				s.openaiCodexTicketProbeCooldown.Store(openAICodexTicketKey(account.ID, model), time.Now().Add(cooldown))
-			}
-			return
-		}
 	}
 	tried := map[string]bool{}
 	attempts := 0

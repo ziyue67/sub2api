@@ -160,16 +160,21 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 	if queryGroupID != nil {
 		key.groupID = *queryGroupID
 	}
+	if groupID != nil {
+		key.requestGroupID = *groupID
+	}
+	key.primaryOnlyGroupID, _ = primaryOnlyGroupFromContext(ctx)
 	return s.modelAvailabilityDiagCache.getOrLoad(key, func() (ModelAvailabilityDiagnosis, bool) {
 		accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, queryGroupID, platforms, includeGrouped)
 		if err != nil {
 			// Conservative fallback: pretend everything is fine so the caller
 			// returns 503 (we don't want to flip to 404 just because a lookup
-			// hiccup'd). Do not cache the failure: the next request retries.
+			// hiccup'd).
 			return ModelAvailabilityDiagnosis{HasAccountsInPool: true, HasModelSupport: true}, false
 		}
 
 		diag := ModelAvailabilityDiagnosis{Complete: true}
+		now := time.Now()
 		var earliestRecovery time.Duration
 		// A supporting account with no persisted cooldown is waiting on a runtime
 		// filter (quota, RPM, window cost, ...) whose recovery time is unknown, so
@@ -188,11 +193,11 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 			diag.HasAccountsInPool = true
 			supported := false
 			if poolActive {
-				supported = s.gatewaySchedulingModelSupported(ctx, &accounts[i], requestedModel)
+				supported = s.gatewaySchedulingModelSupported(ctx, &accounts[i], requestedModel, groupID)
 			} else {
-				supported = s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel)
+				supported = s.isModelSupportedByAccountInGroup(ctx, &accounts[i], groupID, requestedModel)
 			}
-			diag.recordAccount(&accounts[i], supported, time.Now())
+			diag.recordAccount(&accounts[i], supported, now)
 			if supported {
 				diag.HasModelSupport = true
 				if remaining := accountCooldownRemaining(ctx, &accounts[i], requestedModel); remaining > 0 {

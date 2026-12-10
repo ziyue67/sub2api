@@ -1524,7 +1524,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			// 与计费 QuotaPlatform 都跟随实际平台，不写回 c.Request。
 			forwardCtx := c.Request.Context()
 			if isPoolAttempt {
-				forwardCtx = compositePoolAttemptContext(forwardCtx, account)
+				forwardCtx = attemptPolicy.AttemptCtx
 			}
 			return h.gatewayService.Forward(rpmAdmission.forwardContext(forwardCtx, account), c, account, attemptBody)
 		}()
@@ -1563,6 +1563,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		submitResponsesUsage := func(res *service.OpenAIForwardResult) {
 			if res == nil {
 				return
+			}
+			if err == nil && openAIForwardSucceededForScheduling(res) {
+				service.ConfirmGroupRouteServed(c.Request.Context(), apiKey)
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
@@ -2344,7 +2347,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			// 计费 QuotaPlatform 跟随实际平台，不写回 c.Request。
 			forwardCtx := c.Request.Context()
 			if isPoolAttemptMsg {
-				forwardCtx = compositePoolAttemptContext(forwardCtx, account)
+				forwardCtx = attemptPolicyMsg.AttemptCtx
 			}
 			return h.gatewayService.ForwardAsAnthropic(rpmAdmission.forwardContext(forwardCtx, account), c, account, forwardBody, promptCacheKey, defaultMappedModel)
 		}()
@@ -2378,6 +2381,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		submitMessagesUsage := func(res *service.OpenAIForwardResult) {
 			if res == nil {
 				return
+			}
+			if err == nil && openAIForwardSucceededForScheduling(res) {
+				service.ConfirmGroupRouteServed(c.Request.Context(), apiKey)
 			}
 			stampOpenAIRequestedReasoningEffort(res, c)
 			userAgent := c.GetHeader("User-Agent")
@@ -2649,95 +2655,6 @@ func (h *OpenAIGatewayHandler) ensureAnthropicErrorResponse(c *gin.Context, stre
 	}
 	h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted || c.Writer.Written())
 	return true
-}
-
-type openAIResponsesIngressFields struct {
-	Model              string
-	ModelValid         bool
-	Stream             bool
-	StreamValid        bool
-	ServiceTier        gjson.Result
-	PreviousResponseID string
-	ReasoningEffort    string
-	ReasoningEffortTop string
-	OutputConfigEffort string
-}
-
-// parseOpenAIResponsesIngressFields 单次只读扫描 /v1/responses 顶层入口字段，
-// 提取出的字符串全部 clone 断开对原始请求体的引用；ServiceTier 仅在本次同步校验期间使用。
-func parseOpenAIResponsesIngressFields(body []byte) openAIResponsesIngressFields {
-	fields := openAIResponsesIngressFields{StreamValid: true}
-	if len(body) == 0 {
-		return fields
-	}
-	root := gjson.Parse(unsafe.String(unsafe.SliceData(body), len(body)))
-	if !root.IsObject() {
-		return fields
-	}
-	const (
-		seenModel uint8 = 1 << iota
-		seenStream
-		seenServiceTier
-		seenPrevRespID
-		seenReasoning
-		seenReasoningTop
-		seenOutputConfig
-		seenAll = seenModel | seenStream | seenServiceTier | seenPrevRespID |
-			seenReasoning | seenReasoningTop | seenOutputConfig
-	)
-	var seen uint8
-	root.ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
-		case "model":
-			if seen&seenModel == 0 {
-				seen |= seenModel
-				if value.Type == gjson.String && value.String() != "" {
-					fields.ModelValid = true
-					fields.Model = strings.Clone(value.String())
-				}
-			}
-		case "stream":
-			if seen&seenStream == 0 {
-				seen |= seenStream
-				if value.Type != gjson.True && value.Type != gjson.False {
-					fields.StreamValid = false
-				} else {
-					fields.Stream = value.Bool()
-				}
-			}
-		case "service_tier":
-			if seen&seenServiceTier == 0 {
-				seen |= seenServiceTier
-				fields.ServiceTier = value
-			}
-		case "previous_response_id":
-			if seen&seenPrevRespID == 0 {
-				seen |= seenPrevRespID
-				fields.PreviousResponseID = strings.Clone(strings.TrimSpace(value.String()))
-			}
-		case "reasoning":
-			if seen&seenReasoning == 0 {
-				if effort := value.Get("effort"); effort.Exists() {
-					seen |= seenReasoning
-					fields.ReasoningEffort = strings.Clone(strings.TrimSpace(effort.String()))
-				}
-			}
-		case "reasoning_effort":
-			if seen&seenReasoningTop == 0 {
-				seen |= seenReasoningTop
-				fields.ReasoningEffortTop = strings.Clone(strings.TrimSpace(value.String()))
-			}
-		case "output_config":
-			if seen&seenOutputConfig == 0 {
-				if effort := value.Get("effort"); effort.Exists() {
-					seen |= seenOutputConfig
-					fields.OutputConfigEffort = strings.Clone(strings.TrimSpace(effort.String()))
-				}
-			}
-		}
-		return seen != seenAll
-	})
-	return fields
 }
 
 func (h *OpenAIGatewayHandler) validateFunctionCallOutputRequest(c *gin.Context, body []byte, reqLog *zap.Logger) bool {
@@ -3306,13 +3223,25 @@ type openAIWSTurnBillingAPIKeys struct {
 
 // begin 在 BeforeTurn 重装利润门前调用：后续 turn 重取计费分组并按 turn 记下，
 // 返回换入该分组的上下文供本 turn 的利润门使用。
-func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey) context.Context {
+func (k *openAIWSTurnBillingAPIKeys) begin(ctx context.Context, apiKeyService *service.APIKeyService, turn int, conn *service.APIKey) (context.Context, error) {
 	turnKey := conn
 	if turn > 1 && apiKeyService != nil {
 		turnKey = refreshOpenAIWSTurnBillingAPIKey(ctx, apiKeyService, conn)
 	}
+	if turn > 1 && apiKeyService != nil && turnKey != nil && turnKey.GroupID != nil {
+		terms, err := apiKeyService.CaptureAgentBillingTerms(ctx, turnKey.UserID, *turnKey.GroupID)
+		if err != nil {
+			return ctx, err
+		}
+		copyKey := *turnKey
+		copyKey.AgentPricing = terms
+		turnKey = &copyKey
+	}
 	k.set(turn, turnKey)
-	return withOpenAIWSTurnBillingGroup(ctx, turnKey)
+	if turnKey != nil {
+		ctx = service.WithAgentBillingTerms(ctx, turnKey.AgentPricing)
+	}
+	return withOpenAIWSTurnBillingGroup(ctx, turnKey), nil
 }
 
 func (k *openAIWSTurnBillingAPIKeys) set(turn int, key *service.APIKey) {
@@ -4083,7 +4012,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		if !service.OpenAIWSIngressCanFailover(ctx, c) {
 			return false
 		}
-		if account == nil || failoverErr == nil || failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero() {
+		if account == nil || failoverErr == nil {
+			return false
+		}
+		if (failoverErr.StatusCode != http.StatusTooManyRequests || failoverErr.SameAccountRetryDeadline.IsZero()) && !failoverErr.RequestScopedTransient {
 			return false
 		}
 		retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
@@ -4431,6 +4363,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		ctx = rpmAdmission.forwardContext(ctx, account)
+		wsAttemptCtx = ctx
+		if compositePoolAttemptPolicyApplies(c, apiKey) {
+			wsAttemptCtx = compositePoolAttemptContext(ctx, account)
+		}
 		// Account selection starts a fresh upstream attempt. Clear any model
 		// captured by the previous failover account before credential lookup.
 		setOpsSelectedAccount(c, account.ID, account.Platform)
@@ -4717,7 +4653,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				// 长连接跨峰谷/倍率刷新防护：每个 turn 按当前时刻重装门并复核
 				// 当前账号，越线即要求客户端重连重选（连接绑定单一上游账号，
 				// 无法中途换号）。本 turn 的准入与计费共用同一 pricingAt。
-				turnBillingCtx := turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+				turnBillingCtx, agentPriceErr := turnBillingAPIKeys.begin(wsAttemptCtx, h.apiKeyService, turn, apiKey)
+				if agentPriceErr != nil {
+					return newOpenAIWSLocalAdmissionCloseError("Could not confirm request pricing")
+				}
 				turnCtx, turnAt := h.gatewayService.WithOpenAITurnPricingContext(turnBillingCtx, apiKey.GroupID)
 				// Refresh the request-local account on every turn.  The initial
 				// selection may have been hydrated minutes earlier; lane status,
@@ -4873,6 +4812,9 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 				turnBillingAPIKey := turnBillingAPIKeys.forTurn(turn, apiKey)
 				cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 				if turnErr == nil && !cyberBlocked {
+					if openAIForwardSucceededForScheduling(result) {
+						service.ConfirmGroupRouteServed(ctx, turnBillingAPIKey, turnRequestedModel)
+					}
 					h.gatewayService.ObserveGroupAntiDistillationUsage(ctx, turnBillingAPIKey, account, result, turnStart, cyberBlockBody)
 				}
 				h.submitOpenAIUsageRecordTask(ctx, result, func(taskCtx context.Context) {
@@ -5122,6 +5064,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 					)
 				}
 				if waitForWSSameAccountRetry(account, failoverErr) {
+					wsAttemptCtx = service.WithOpenAISameAccountRetry(wsAttemptCtx, account.ID, failoverErr)
 					if failoverErr.ShouldReportAccountScheduleFailure() {
 						h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, wsForwardModel, false, nil), false, nil, err)
 					}

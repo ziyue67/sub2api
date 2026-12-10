@@ -8,6 +8,8 @@
 
 手动 `workflow_dispatch`、`v*` tag 以及安全扫描的每周 schedule 强制执行对应工作流的全部检查，不复用旧结果。安全数据库随时间变化，因此每周安全扫描始终保留。选择器仅使用 `contents: read`、`actions: read`，不创建虚假的成功 check。
 
+2026-12-06 删除 14 份独立 UI 验收工作流、15 个 job，活跃工作流从 151 份减少到 137 份。它们用于组件截图、固定旧版本前后对比或重复前端验收；显式 Vitest 用例已与根 Makefile 的 `FRONTEND_CRITICAL_VITEST` 逐项核对，继续由主前端 CI 执行。浏览器中的布局、交互和旧基线对照改为按需取证，不再随普通 PR 自动运行；取证脚本和测试源码保留。原工作流可从清理前的 production 提交 `acc68be3e3aa885a09dcf200836ed88f04bf9c01` 找回，恢复前核对基线与工具链。主 CI、安全扫描、Release 构建、多机验收和混合后端检查保持原状。
+
 专用回归保留功能路径；共享提示 ID、类型登记和通用翻译由主前端检查覆盖，避免一处文案变更触发多个功能的后端/截图验收。历史 feature 分支 push 入口移除，有 PR 时自动按路径运行；需要独立验收可手动触发。
 
 验证选择器只需：
@@ -60,3 +62,23 @@ python3 -m unittest discover -s .github/ci -p 'test_*.py' -v
 - `shards.json`：四片完整包列表，便于核对漏测或重新平衡。
 
 [Go JSON 事件](https://pkg.go.dev/cmd/test2json)中的 Elapsed 不包含编译和 Runner 排队；命中测试缓存时可能回放之前的耗时，嵌套/并行用例也不能直接累加。评估加速应同时比较 Actions 的排队时间、job/step 墙钟时间及新报告，不能把四分片等同于四倍加速。首阶段保留完整回归，不引入基于依赖图的用例裁剪；慢测试时钟改造、进一步集成分片、Runner 扩容与发布缓存按采集结果另行评估。
+
+## Issue #1177 临时 UI 验收归档
+
+九个临时 UI/固定基线入口及多分组路由的一次性 UI job 收入 [历史归档](../workflow-archive/README.md#issue-1177-客户体验专属验收收尾)，成功候选和 run 在索引中逐项列出。原专属命令的 37 个缺失 spec 去重纳入根 Makefile 的主前端关键集；脚本和测试源码保留。`group-quality-routing.yml` 继续运行原 race 与 benchmark，只移走 UI job 和它的路径触发。主 CI、安全扫描与发布流程不变，#1191 已删除的旧入口不恢复。
+
+
+## 2026-12-08 清理已完成的专属验收
+
+按维护者要求直接删除 133 份固定历史基线、已合并 Issue/PR 的一次性验收与重复功能工作流；新增一份合并的协议回归，活跃入口由 143 份降为 11 份。删除清单及清理前提交见 `retired-workflows-20261208.json`，不再新增归档 YAML。旧的对照与截图脚本保留，按需从 Git 历史恢复对应入口；历史对照不会继续随日常 PR 重跑。
+
+持续验证的归属：
+
+- 主 CI 继续运行完整 Go 单元与集成套件、lint、部署脚本及发布工具检查；前端从关键子集改为完整 Vitest 套件，包含原功能工作流选中的组件用例，保留类型检查与 lint。
+- `protocol-regressions.yml` 在当前候选 SHA 上运行特殊 build tag 的所有新增测试，包括请求代理、WS 所有权、续传、历史、错误、SSE 和配额路径。按文件集合与普通 unit 的差异发现测试，用 race detector 执行，要求每个根用例确实通过；PostgreSQL 与 Redis 均为隔离实例。常规 unit 测试仍由主 CI 执行。
+- 主集成 CI 原有 Anthropic SDK/PostgreSQL、QQ Bot 数据库回归继续保留。Key risk、VIP 入账、嵌入式收款、重新登录运行时打包/部署、多节点 Caddy 与完整应用验收保留各自入口。
+- Security Scan 与 Release 构建入口保留。正式发布仍需绑定发布候选 SHA 验证；此次清理不发布版本。
+
+新协议工作流使用 PR 并发取消旧 head，避免过时任务继续占用队列。删除入口不等于测试通过，当前候选必须通过保留的检查后才可合并。
+
+2026-12-09：按维护者要求，主 integration job 移除独立的 `QQ Bot PostgreSQL polling and race evidence` 步骤及对应脚本的触发依赖。QQ Bot 仍随完整 integration suite 执行，因此保留 `QQBOT_TEST_DSN` 与隔离数据库准备；取证脚本留作按需手动使用。

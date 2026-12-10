@@ -24,7 +24,7 @@ const dependencyInputs=['package.json','pnpm-lock.yaml'].map(path=>{
  return{path,before,after,equal:before.equals(after)}
 })
 const sharedDependencies=dependencyInputs.every(input=>input.equal)
-const dependencies={identical_manifests:sharedDependencies,differing_files:dependencyInputs.filter(input=>!input.equal).map(input=>input.path),files:Object.fromEntries(dependencyInputs.map(input=>[input.path,{baseline_sha256:hash(input.before),candidate_sha256:hash(input.after),equal:input.equal}])),method:sharedDependencies?'shared-node_modules-with-exact-manifests':'isolated-baseline-frozen-lockfile',baseline_install:sharedDependencies?null:{command:'corepack pnpm@9.15.9 install --frozen-lockfile',COREPACK_ENABLE_AUTO_PIN:'0'},boundary:'Package registry access is dependency preparation only; rendered browser requests remain restricted to the local preview origin.'}
+const dependencies={identical_manifests:sharedDependencies,differing_files:dependencyInputs.filter(input=>!input.equal).map(input=>input.path),files:Object.fromEntries(dependencyInputs.map(input=>[input.path,{baseline_sha256:hash(input.before),candidate_sha256:hash(input.after),equal:input.equal}])),method:sharedDependencies?'shared-node_modules-with-exact-manifests':'isolated-baseline-frozen-lockfile',baseline_install:sharedDependencies?null:{command:'corepack pnpm@9.15.9 install --frozen-lockfile --ignore-scripts',COREPACK_ENABLE_AUTO_PIN:'0'},boundary:'Package registry access is dependency preparation only; rendered browser requests remain restricted to the local preview origin.'}
 const assertDependencyInputs=()=>{
  for(const input of dependencyInputs){
   assert(readFileSync(join(beforeRoot,input.path)).equals(input.before), 'Baseline dependency input changed: '+input.path)
@@ -33,7 +33,7 @@ const assertDependencyInputs=()=>{
 }
 try{
  if(sharedDependencies)symlinkSync(join(root,'node_modules'),join(beforeRoot,'node_modules'),'dir')
- else execFileSync('corepack',['pnpm@9.15.9','install','--frozen-lockfile'],{cwd:beforeRoot,env:{...process.env,COREPACK_ENABLE_AUTO_PIN:'0'},stdio:'inherit'})
+ else execFileSync('corepack',['pnpm@9.15.9','install','--frozen-lockfile','--ignore-scripts'],{cwd:beforeRoot,env:{...process.env,COREPACK_ENABLE_AUTO_PIN:'0'},stdio:'inherit'})
 }finally{assertDependencyInputs()}
 const testSource=readFileSync(join(root,'src/views/admin/__tests__/SettingsView.spec.ts'),'utf8')
 const start=testSource.indexOf('const baseSettingsResponse = {'),end=testSource.indexOf('\n};',start)+3

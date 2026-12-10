@@ -41,7 +41,7 @@ importers:
         specifier: ^4.4.1
         version: 4.6.1
       dompurify:
-        specifier: ^3.5.0
+        specifier: ^3.5.1
         version: 3.5.1
       driver.js:
         specifier: ^1.4.0

@@ -607,12 +607,7 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 			inboundEndpoint := GetInboundEndpoint(c)
 			upstreamEndpoint := GetUpstreamEndpoint(c, account.Platform)
 
-			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
-			// 池请求按选中平台计量 user×platform 配额（attempt ctx 携带 resolved
-			// 平台）；非池保持准入语义不变。
-			if isPoolAttempt {
-				quotaPlatform = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
-			}
+			quotaPlatform := service.QuotaPlatform(attemptCtx, apiKey)
 			sessionID := service.ExtractClientSessionID(c)
 			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)

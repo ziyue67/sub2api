@@ -170,20 +170,22 @@ func BuildUpstreamBillingRateSnapshotItems(accounts []Account) []UpstreamBilling
 }
 
 type upstreamBillingProbeResponse struct {
-	Object                  string   `json:"object"`
-	SchemaVersion           int      `json:"schema_version"`
-	BillingScope            string   `json:"billing_scope"`
-	GroupRateMultiplier     *float64 `json:"group_rate_multiplier"`
-	UserRateMultiplier      *float64 `json:"user_rate_multiplier"`
-	ResolvedRateMultiplier  *float64 `json:"resolved_rate_multiplier"`
-	PeakRateEnabled         *bool    `json:"peak_rate_enabled"`
-	PeakStart               *string  `json:"peak_start"`
-	PeakEnd                 *string  `json:"peak_end"`
-	PeakRateMultiplier      *float64 `json:"peak_rate_multiplier"`
-	AppliedPeakMultiplier   *float64 `json:"applied_peak_multiplier"`
-	EffectiveRateMultiplier *float64 `json:"effective_rate_multiplier"`
-	Timezone                *string  `json:"timezone"`
-	ObservedAt              string   `json:"observed_at"`
+	Object                  string          `json:"object"`
+	SchemaVersion           int             `json:"schema_version"`
+	BillingScope            string          `json:"billing_scope"`
+	BillingMode             string          `json:"billing_mode"`
+	Groups                  json.RawMessage `json:"groups"`
+	GroupRateMultiplier     *float64        `json:"group_rate_multiplier"`
+	UserRateMultiplier      *float64        `json:"user_rate_multiplier"`
+	ResolvedRateMultiplier  *float64        `json:"resolved_rate_multiplier"`
+	PeakRateEnabled         *bool           `json:"peak_rate_enabled"`
+	PeakStart               *string         `json:"peak_start"`
+	PeakEnd                 *string         `json:"peak_end"`
+	PeakRateMultiplier      *float64        `json:"peak_rate_multiplier"`
+	AppliedPeakMultiplier   *float64        `json:"applied_peak_multiplier"`
+	EffectiveRateMultiplier *float64        `json:"effective_rate_multiplier"`
+	Timezone                *string         `json:"timezone"`
+	ObservedAt              string          `json:"observed_at"`
 }
 
 // GetUpstreamBillingProbeSettings returns defaults when the setting is absent.
@@ -258,19 +260,20 @@ type UpstreamBillingProbeService struct {
 	settingService     *SettingService
 	cnBalance          *CNProviderBalanceService
 
-	parentCtx    context.Context
-	parentCancel context.CancelFunc
-	wg           sync.WaitGroup
-	mu           sync.Mutex
-	started      bool
-	stopped      bool
-	cycleMu      sync.Mutex
-	probeGroup   singleflight.Group
-	probeSlots   chan struct{}
-	now          func() time.Time
-	lockCache    LeaderLockCache
-	db           *sql.DB
-	instanceID   string
+	parentCtx       context.Context
+	parentCancel    context.CancelFunc
+	wg              sync.WaitGroup
+	mu              sync.Mutex
+	started         bool
+	stopped         bool
+	cycleMu         sync.Mutex
+	costGuardCursor int64
+	probeGroup      singleflight.Group
+	probeSlots      chan struct{}
+	now             func() time.Time
+	lockCache       LeaderLockCache
+	db              *sql.DB
+	instanceID      string
 }
 
 type upstreamBillingProbeSnapshotWriter interface {
@@ -387,7 +390,9 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 		return err
 	}
 	if !settings.Enabled {
-		return nil
+		if _, supportsGuard := s.accountRepo.(upstreamCostGuardRepository); !supportsGuard {
+			return nil
+		}
 	}
 	runRelease, acquired, lockErr := s.tryAcquireLeaderLock(ctx, upstreamBillingProbeLeaderLockKey)
 	if lockErr != nil {
@@ -408,6 +413,15 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	}
 	defer releaseUpstreamBillingProbeLeaderLock(cadenceRelease, lockNow.Truncate(upstreamBillingProbeCycleInterval).Add(upstreamBillingProbeCycleInterval))
 
+	// Share both leadership and cadence with the existing probe. A failed local
+	// guard sweep must never prevent billing/balance collection from progressing.
+	if err := s.runCostGuard(ctx); err != nil {
+		logger.LegacyPrintf("service.upstream_billing_probe", "cost_guard_sweep_failed: err=%v", err)
+	}
+	if !settings.Enabled {
+		return nil
+	}
+
 	now := s.currentTime()
 	accounts, err := s.listDueAccounts(ctx, now)
 	if err != nil {
@@ -416,7 +430,7 @@ func (s *UpstreamBillingProbeService) RunDue(ctx context.Context) error {
 	due := make([]Account, 0, len(accounts))
 	for i := range accounts {
 		account := accounts[i]
-		if !isUpstreamBillingProbeAccount(&account) || !account.IsActive() || !upstreamBillingProbeEnabled(&account) {
+		if !isUpstreamBillingProbeAccount(&account) || !upstreamBillingProbeCollectible(&account) || !upstreamBillingProbeEnabled(&account) {
 			continue
 		}
 		snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra)
@@ -522,7 +536,7 @@ func (s *UpstreamBillingProbeService) probeAccountWithMode(ctx context.Context, 
 			return nil, ErrUpstreamBillingProbeAccountInvalid
 		}
 		if requireEnabled {
-			if !account.IsActive() || !upstreamBillingProbeEnabled(account) {
+			if !upstreamBillingProbeCollectible(account) || !upstreamBillingProbeEnabled(account) {
 				return nil, nil
 			}
 			if snapshot := decodeUpstreamBillingProbeSnapshot(account.Extra); snapshot != nil &&
@@ -1036,7 +1050,7 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 	if response.SchemaVersion == 2 {
 		return parseMultiGroupUpstreamBillingResponse(body)
 	}
-	if response.Object != "sub2api.key_billing" || response.SchemaVersion != 1 || response.BillingScope != "token" {
+	if response.BillingMode != "" || len(response.Groups) > 0 || response.Object != "sub2api.key_billing" || response.SchemaVersion != 1 || response.BillingScope != "token" {
 		return nil, fmt.Errorf("unexpected billing response schema")
 	}
 	if response.GroupRateMultiplier == nil || response.ResolvedRateMultiplier == nil ||
@@ -1070,6 +1084,7 @@ func parseUpstreamBillingProbeResponse(body []byte) (map[string]any, error) {
 		"object":                    response.Object,
 		"schema_version":            response.SchemaVersion,
 		"billing_scope":             response.BillingScope,
+		"cost_guard_scope_verified": true,
 		"group_rate_multiplier":     *response.GroupRateMultiplier,
 		"resolved_rate_multiplier":  *response.ResolvedRateMultiplier,
 		"peak_rate_enabled":         *response.PeakRateEnabled,

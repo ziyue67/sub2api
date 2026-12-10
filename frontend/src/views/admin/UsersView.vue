@@ -275,10 +275,17 @@
 
       <!-- Users Table -->
       <template #table>
+        <div v-if="listError" role="alert" class="mb-3 flex items-center justify-between gap-3 rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
+          <span>{{ t('admin.users.failedToLoad') }} · {{ listError }}</span>
+          <button class="btn btn-secondary shrink-0" :disabled="loading" @click="loadUsers">{{ t('common.retry') }}</button>
+        </div>
+        <p v-if="loading && users.length > 0" role="status" class="mb-3 text-sm text-gray-500 dark:text-gray-400">
+          {{ t('admin.users.refreshingList') }}
+        </p>
         <DataTable
           :columns="columns"
           :data="users"
-          :loading="loading"
+          :loading="loading && users.length === 0"
           row-key="id"
           selectable
           :selected-keys="selectedIds"
@@ -586,7 +593,7 @@
           </template>
           <template #cell-live_usage="{ row }">
             <div class="flex items-start gap-1">
-              <UserLiveUsageCell :user="row" />
+              <UserLiveUsageCell :user="row" :now="liveUsageNow" />
               <span class="md:hidden">
                 <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.userLiveLoad" :user-id="creditAuth.user?.id" compact />
               </span>
@@ -595,9 +602,11 @@
 
           <template #cell-concurrency="{ row }">
             <UserConcurrencyCell
-              :current="row.current_concurrency ?? 0"
+              v-if="displayConcurrency(row) != null"
+              :current="displayConcurrency(row)!"
               :max="row.concurrency"
             />
+            <span v-else :title="t('admin.users.liveUsageUnavailable')">—</span>
           </template>
 
           <template #cell-status="{ value }">
@@ -674,7 +683,11 @@
           </template>
 
           <template #empty>
+            <p v-if="listError" class="py-12 text-center text-sm text-gray-500 dark:text-gray-400">
+              {{ t('admin.users.failedToLoad') }}
+            </p>
             <EmptyState
+              v-else
               :title="t('admin.users.noUsersYet')"
               :description="t('admin.users.createFirstUser')"
               :action-text="t('admin.users.createUser')"
@@ -818,7 +831,7 @@
     <UserApiKeysModal :show="showApiKeysModal" :user="viewingUser" @close="closeApiKeysModal" />
     <UserAllowedGroupsModal :show="showAllowedGroupsModal" :user="allowedGroupsUser" @close="closeAllowedGroupsModal" @success="loadUsers" />
     <UserAutoCreditModal :show="!!autoCreditUser" :user="autoCreditUser" @close="autoCreditUser = null" @success="loadUsers" />
-    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="loadUsers" />
+    <UserBalanceModal :show="showBalanceModal" :user="balanceUser" :operation="balanceOperation" @close="closeBalanceModal" @success="handleBalanceSuccess" />
     <UserBalanceHistoryModal :show="showBalanceHistoryModal" :user="balanceHistoryUser" @close="closeBalanceHistoryModal" @deposit="handleDepositFromHistory" @withdraw="handleWithdrawFromHistory" />
     <GroupReplaceModal :show="showGroupReplaceModal" :user="groupReplaceUser" :old-group="groupReplaceOldGroup" :all-groups="allGroups" @close="closeGroupReplaceModal" @success="loadUsers" />
     <UserAttributesConfigModal :show="showAttributesModal" @close="handleAttributesModalClose" />
@@ -1078,7 +1091,8 @@ const columns = computed<Column[]>(() =>
 )
 
 const users = ref<AdminUser[]>([])
-const loading = ref(false)
+const loading = ref(true)
+const listError = ref('')
 const searchQuery = ref('')
 const USER_SORT_STORAGE_KEY = 'admin-users-table-sort'
 const loadInitialSortState = (): { sort_by: string; sort_order: 'asc' | 'desc' } => {
@@ -1376,6 +1390,18 @@ const closePlatformQuotaModal = () => {
 let abortController: AbortController | null = null
 let secondaryDataSeq = 0
 
+const loadUserAttributeValues = async (userIds: number[], signal?: AbortSignal, expectedSeq = secondaryDataSeq) => {
+  if (!userIds.length || !hasVisibleAttributeColumns.value) return
+  try {
+    const attrResponse = await adminAPI.userAttributes.getBatchUserAttributes(userIds)
+    if (!usersViewActive || signal?.aborted || expectedSeq !== secondaryDataSeq) return
+    userAttributeValues.value = attrResponse.attributes
+  } catch (e) {
+    if (!usersViewActive || signal?.aborted || expectedSeq !== secondaryDataSeq) return
+    console.error('Failed to load user attribute values:', e)
+  }
+}
+
 const loadUsersSecondaryData = async (
   userIds: number[],
   signal?: AbortSignal,
@@ -1402,19 +1428,7 @@ const loadUsersSecondaryData = async (
   }
 
   if (attributeDefinitions.value.length > 0 && hasVisibleAttributeColumns.value) {
-    tasks.push(
-      (async () => {
-        try {
-          const attrResponse = await adminAPI.userAttributes.getBatchUserAttributes(userIds)
-          if (signal?.aborted) return
-          if (typeof expectedSeq === 'number' && expectedSeq !== secondaryDataSeq) return
-          userAttributeValues.value = attrResponse.attributes
-        } catch (e) {
-          if (signal?.aborted) return
-          console.error('Failed to load user attribute values:', e)
-        }
-      })()
-    )
+    tasks.push(loadUserAttributeValues(userIds, signal, expectedSeq))
   }
 
   if (hasVisiblePlatformQuotaColumn.value) {
@@ -1454,10 +1468,11 @@ const loadUsersSecondaryData = async (
 }
 
 const refreshCurrentPageSecondaryData = () => {
+  if (!usersViewActive || loading.value) return
   const userIds = users.value.map((u) => u.id)
   if (userIds.length === 0) return
   const seq = ++secondaryDataSeq
-  void loadUsersSecondaryData(userIds, undefined, seq)
+  void loadUsersSecondaryData(userIds, abortController?.signal, seq)
 }
 
 // Action Menu State
@@ -1578,32 +1593,79 @@ const getDaysRemaining = (expiresAt: string): number => {
   return Math.ceil(diffMs / (1000 * 60 * 60 * 24))
 }
 
+let attributeDefinitionsSeq = 0
 const loadAttributeDefinitions = async () => {
+  const seq = ++attributeDefinitionsSeq
   try {
-    attributeDefinitions.value = await adminAPI.userAttributes.listEnabledDefinitions()
+    const definitions = await adminAPI.userAttributes.listEnabledDefinitions()
+    if (!usersViewActive || seq !== attributeDefinitionsSeq) return
+    attributeDefinitions.value = definitions
+    if (!loading.value) {
+      void loadUserAttributeValues(users.value.map(user => user.id), abortController?.signal)
+    }
   } catch (e) {
     console.error('Failed to load attribute definitions:', e)
   }
 }
 
 // Handle attributes modal close - reload definitions and users
-const handleAttributesModalClose = async () => {
+const handleAttributesModalClose = () => {
   showAttributesModal.value = false
-  await loadAttributeDefinitions()
-  loadUsers()
+  void loadAttributeDefinitions()
+  void loadUsers()
 }
 
 let usersViewActive = true
-let lastUsersLoadAt = 0
+const liveUsageNow = ref(Date.now())
+let liveUsageController: AbortController | null = null
+let usersLoadSeq = 0
+
+const displayConcurrency = (user: AdminUser): number | null => {
+  if (!user.live_usage) return user.concurrency_available === false ? null : user.current_concurrency ?? null
+  const sample = user.live_usage.concurrency
+  return sample.sampled_at && liveUsageNow.value - Date.parse(sample.sampled_at) < 60_000 ? sample.value : null
+}
+
+const refreshLiveUsage = async () => {
+  liveUsageNow.value = Date.now()
+  if (!usersViewActive || document.hidden || (hiddenColumns.has('live_usage') && hiddenColumns.has('concurrency')) || loading.value || liveUsageController) return
+  const ids = users.value.map(user => user.id)
+  if (!ids.length) return
+  const seq = usersLoadSeq
+  const controller = new AbortController()
+  liveUsageController = controller
+  try {
+    const { snapshots } = await adminAPI.users.getLiveUsage(ids, controller.signal)
+    if (controller.signal.aborted || seq !== usersLoadSeq || !usersViewActive) return
+    users.value = users.value.map(user => {
+      const sample = snapshots[user.id]
+      return sample ? {
+        ...user, live_usage: sample,
+        current_concurrency: sample.concurrency.value ?? 0,
+        concurrency_available: sample.concurrency.value != null,
+        current_rpm: sample.rpm.value
+      } : user
+    })
+  } catch {
+    // Retain dated samples; the cell expires them even if this endpoint fails.
+  } finally {
+    if (liveUsageController === controller) liveUsageController = null
+  }
+}
 let liveUsageTimer: ReturnType<typeof setInterval> | undefined
 
 const loadUsers = async () => {
-  lastUsersLoadAt = Date.now()
+  if (!usersViewActive) return
+  usersLoadSeq++
+  secondaryDataSeq++
+  liveUsageController?.abort()
+  liveUsageController = null
   abortController?.abort()
   const currentAbortController = new AbortController()
   abortController = currentAbortController
   const { signal } = currentAbortController
   loading.value = true
+  listError.value = ''
   try {
     // Build attribute filters from active filters
     const attrFilters: Record<number, string> = {}
@@ -1644,24 +1706,33 @@ const loadUsers = async () => {
     if (response.items.length > 0) {
       const userIds = response.items.map((u) => u.id)
       const seq = ++secondaryDataSeq
-      window.setTimeout(() => {
-        if (signal.aborted || seq !== secondaryDataSeq) return
-        void loadUsersSecondaryData(userIds, signal, seq)
-      }, 50)
+      void loadUsersSecondaryData(userIds, signal, seq)
     }
   } catch (error: any) {
+    if (signal.aborted) return
     const errorInfo = error as { name?: string; code?: string }
     if (errorInfo?.name === 'AbortError' || errorInfo?.name === 'CanceledError' || errorInfo?.code === 'ERR_CANCELED') {
       return
     }
     const message = error.response?.data?.detail || error.message || t('admin.users.failedToLoad')
+    listError.value = message
     appStore.showError(message)
     console.error('Error loading users:', error)
   } finally {
     if (abortController === currentAbortController) {
       loading.value = false
+      void refreshLiveUsage()
     }
   }
+}
+
+const handleBalanceSuccess = (updatedUser: AdminUser) => {
+  // Use the server's committed balance, never a local arithmetic estimate.
+  // The reload aborts any older list response that could undo this update.
+  users.value = users.value.map(user => user.id === updatedUser.id
+    ? { ...user, balance: updatedUser.balance, updated_at: updatedUser.updated_at }
+    : user)
+  void loadUsers()
 }
 
 const handleBulkLimitsSuccess = async () => {
@@ -1914,17 +1985,14 @@ const handleScroll = () => {
   closeActionMenu()
 }
 
-onMounted(async () => {
-  await loadAttributeDefinitions()
-  if (!usersViewActive) return
+onMounted(() => {
   loadSavedFilters()
   loadSavedColumns()
-  loadUsers()
+  void loadUsers()
+  void loadAttributeDefinitions()
   liveUsageTimer = setInterval(() => {
-    if (document.hidden || hiddenColumns.has('live_usage') || loading.value) return
-    if (Date.now() - lastUsersLoadAt < 60_000) return
-    void loadUsers()
-  }, 60_000)
+    void refreshLiveUsage()
+  }, 5_000)
   if (hasVisibleGroupsColumn.value || visibleFilters.has('group')) {
     loadAllGroups()
   }
@@ -1937,7 +2005,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   usersViewActive = false
+  secondaryDataSeq++
   clearInterval(liveUsageTimer)
+  liveUsageController?.abort()
   document.removeEventListener('click', handleClickOutside)
   window.removeEventListener('scroll', handleScroll, true)
   clearTimeout(searchTimeout)

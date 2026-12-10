@@ -241,7 +241,7 @@ func deleteOpenAIResponsesNoneReasoningEffortFromObject(account *Account, body m
 // 判定用 Type != gjson.Null 而非 Exists()：gjson 对 JSON null 也返回
 // Exists()==true（Raw 非空），而 conversation: null 语义上与「省略该字段」等价
 // （很多客户端会把可选字段序列化成 null），必须按无会话依赖正常出站。
-func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) ([]byte, error) {
+func normalizeDeepSeekResponsesRequestBodyChecked(account *Account, body []byte) ([]byte, error) {
 	if account == nil {
 		return body, nil
 	}
@@ -2076,7 +2076,7 @@ func normalizeOpenAIResponsesCompatibilityBodyWithOptions(body []byte, account *
 		}
 	}
 	needsOrphanCleanup := account != nil && account.IsOpenAIOAuthLike() &&
-		gjson.Get(openAIWSPayloadStringView(normalized), "input").IsArray() && openAIResponsesMayNeedOrphanCleanup(normalized)
+		gjson.Get(openAIWSPayloadStringView(normalized), "input").IsArray() && openAIResponsesInputMayNeedOrphanCleanup(normalized)
 	if needsOrphanCleanup || openAIResponsesInputMayNeedTruncation(normalized) {
 		var reqBody map[string]any
 		if err := decodeOpenAIJSONUseNumber(normalized, &reqBody); err != nil {
@@ -2180,6 +2180,7 @@ func normalizeOpenAIPassthroughOAuthBody(body []byte, compact bool) ([]byte, boo
 		changed = true
 	}
 
+	// Inspect the input in place so an already-normalized history array is never copied here.
 	if inputResult := parseRawJSONView(normalized).Get("input"); inputResult.Exists() {
 		switch {
 		case inputResult.Type == gjson.String:
@@ -3410,4 +3411,16 @@ func validateGPT61RawEffort(body []byte, model string) error {
 		}
 	}
 	return nil
+}
+
+// normalizeDeepSeekResponsesRequestBody preserves the byte-only historical
+// contract. Active forwarding must use Checked to reject unsupported state.
+//
+//nolint:unused // Retained for build-tagged regression and historical source compatibility.
+func normalizeDeepSeekResponsesRequestBody(account *Account, body []byte) []byte {
+	normalized, err := normalizeDeepSeekResponsesRequestBodyChecked(account, body)
+	if err != nil {
+		return body
+	}
+	return normalized
 }

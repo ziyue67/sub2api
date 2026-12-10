@@ -318,6 +318,60 @@
       }
     },
     {
+      "id": "mimo",
+      "display_name": "MiMo",
+      "gateway": "openai",
+      "cn_provider": false,
+      "multi_protocol": {
+        "default_mode": "payg",
+        "routing": "by_inbound",
+        "modes": [
+          {
+            "mode": "payg",
+            "base_urls": {
+              "chat_completions": "https://api.xiaomimimo.com/v1"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "doubao",
+      "display_name": "Doubao",
+      "gateway": "openai",
+      "cn_provider": false,
+      "multi_protocol": {
+        "default_mode": "payg",
+        "routing": "by_inbound",
+        "modes": [
+          {
+            "mode": "payg",
+            "base_urls": {
+              "chat_completions": "https://ark.cn-beijing.volces.com/api/v3"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "hunyuan",
+      "display_name": "Hunyuan",
+      "gateway": "openai",
+      "cn_provider": false,
+      "multi_protocol": {
+        "default_mode": "payg",
+        "routing": "by_inbound",
+        "modes": [
+          {
+            "mode": "payg",
+            "base_urls": {
+              "chat_completions": "https://api.hunyuan.cloud.tencent.com/v1"
+            }
+          }
+        ]
+      }
+    },
+    {
       "id": "ollama_cloud",
       "display_name": "Ollama Cloud",
       "gateway": "openai",
@@ -363,6 +417,9 @@
     "cline",
     "mistral",
     "qwen",
+    "mimo",
+    "doubao",
+    "hunyuan",
     "ollama_cloud"
   ]
 }

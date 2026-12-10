@@ -444,7 +444,7 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 	// CN/多协议账号按协议 base 拼 /v1/messages/count_tokens（无 ?beta=true）；
 	// classic anthropic 保持 GetBaseURL()+"/v1/messages/count_tokens?beta=true"。
 	targetURL := claudeAPICountTokensURL
-	baseURL := getAnthropicGatewayBaseURL(account)
+	anthropicBase := getAnthropicGatewayBaseURL(account)
 	if account.Type == AccountTypeAPIKey {
 		protocolTargetURL, err := s.anthropicUpstreamTargetURL(account, "/v1/messages/count_tokens")
 		if err != nil {
@@ -499,8 +499,8 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 	req.Header.Del("x-goog-api-key")
 	req.Header.Del("cookie")
 	// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer（同上方
-	// targetURL 的 base 取值），其余保持 extra/default 行为。
-	setAnthropicAPIKeyAuthHeader(req.Header, account, token, baseURL)
+	// targetURL 的协议化 base 取值），其余保持 extra/default 行为。
+	setAnthropicAPIKeyAuthHeader(req.Header, account, token, anthropicBase)
 
 	if getHeaderRaw(req.Header, "content-type") == "" {
 		setHeaderRaw(req.Header, "content-type", "application/json")
@@ -533,9 +533,8 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 	// 不带 ?beta=true；classic anthropic 保持 GetBaseURL()+...?beta=true。认证与
 	// 本次实际选用的 base 同源（getAnthropicGatewayBaseURL）。
 	targetURL := claudeAPICountTokensURL
-	baseURL := ""
+	anthropicBase := getAnthropicGatewayBaseURL(account)
 	if account.Type == AccountTypeAPIKey {
-		baseURL = getAnthropicGatewayBaseURL(account)
 		protocolTargetURL, err := s.anthropicUpstreamTargetURL(account, "/v1/messages/count_tokens")
 		if err != nil {
 			return nil, nil, err
@@ -633,8 +632,8 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 		setHeaderRaw(req.Header, "authorization", "Bearer "+token)
 	} else {
 		// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer（同上方
-		// targetURL 的 base 取值），其余保持 extra/default 行为。
-		setAnthropicAPIKeyAuthHeader(req.Header, account, token, baseURL)
+		// targetURL 的协议化 base 取值），其余保持 extra/default 行为。
+		setAnthropicAPIKeyAuthHeader(req.Header, account, token, anthropicBase)
 	}
 
 	// 白名单透传 headers（恢复真实 wire casing）

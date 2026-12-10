@@ -158,12 +158,6 @@ func normalizeGrokAccountTestMode(mode string) string {
 
 // AccountTestService handles account testing operations
 type AccountTestService struct {
-	astraGatewayActionMu      sync.Mutex
-	astraSetupMu              sync.Mutex
-	astraSetupCancel          context.CancelFunc
-	astraSetupStatus          AstraSetupStatus
-	astraGatewayTestMu        sync.Mutex
-	astraGatewayLastTest      *AstraGatewayTestResult
 	accountRepo               AccountRepository
 	geminiTokenProvider       *GeminiTokenProvider
 	claudeTokenProvider       *ClaudeTokenProvider
@@ -212,6 +206,9 @@ func (s *AccountTestService) SetOpenAIGatewayService(gateway *OpenAIGatewayServi
 // It only fills picker-only gaps (local display-name fallbacks, OAuth image choices)
 // on its own copy; the shared catalog and its cache stay untouched.
 func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, account *Account) ([]openai.Model, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	if s == nil || s.openaiGatewayService == nil {
 		return nil, errors.New("OpenAI model discovery service is unavailable")
 	}
@@ -423,10 +420,45 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Account not found")
 	}
+	if err := account.ValidateInitialProxy(); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
+	if boundURL, required, err := requiredOAuthMaintenanceProxy(ctx, account, s.accountRepo); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	} else if required {
+		if !IsInitialStaticProxy(account.Proxy, time.Now()) || account.Proxy.URL() != boundURL {
+			return s.sendErrorAndEnd(c, ErrOAuthInitialProxyUnavailable.Error())
+		}
+	}
 	if expected, ok := ctx.Value(oauth429ExecutionKey{}).(*oauth429Execution); ok {
 		if account.ID != expected.AccountID || !OAuth429RequestModelSupported(account, modelID, expected.Endpoint, expected.CompactModel) || ResolveOAuth429TargetModel(account, modelID, expected.Endpoint, expected.CompactModel) != expected.Model || account.IsCredentialShadow() || account.IsSIWCEnabled() || account.IsExcelBPSEnabled() || account.IsPrismBrowserEnabledForModel(modelID) || isOpenAIImageModel(expected.Model) {
 			return s.sendErrorAndEnd(c, "Independent test target route is unavailable")
 		}
+	}
+	// The admin URL is not an inference capability. Select the same durable
+	// registration as Responses before inspecting protocol flags or credentials.
+	// Unsupported managed modes must fail closed instead of probing the parent.
+	if account.Platform == PlatformOpenAI {
+		gateway := s.openaiGatewayService
+		if gateway == nil {
+			gateway = &OpenAIGatewayService{}
+		}
+		probeRequest := c.Request.Clone(ctx)
+		if probeRequest.URL == nil {
+			// Background quality jobs carry headers/context without an HTTP URL.
+			probeRequest.URL = &url.URL{}
+		}
+		probeCtx := &gin.Context{Request: probeRequest}
+		probeCtx.Request.URL.Path = "/v1/responses"
+		model := firstNonEmptyString(modelID, openai.DefaultTestModel)
+		if isOpenAIImageModel(account.GetMappedModel(model)) || account.AllowsExtraImageModel(model) {
+			probeCtx.Request.URL.Path = "/v1/images/generations"
+		}
+		selected, err := gateway.prepareAuthConnection(ctx, probeCtx, account, account, model)
+		if err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+		account = selected
 	}
 	bindAccountTestPlatform(c, account)
 	if account.gatewayProtocolsPending() {
@@ -474,6 +506,9 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 	}
 
 	// 按入站协议分流的多协议供应商（国产厂商等）：按账号协议选测试路径。
+	if account.IsOllamaCloud() {
+		return s.testOllamaCloudAccountConnection(c, account, modelID, prompt)
+	}
 	if account.RoutesProtocolByInbound() {
 		switch account.GetAPIProtocol() {
 		case APIProtocolAdaptive:
@@ -1268,6 +1303,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		}
 		body, _ := io.ReadAll(resp.Body)
 		body = redactAgentIdentitySensitiveBodyForAccount(ctx, s.accountRepo, credentialAccount, body)
+		if isOpenAIWrappedConcurrency401(credentialAccount, resp.StatusCode, body) {
+			return s.sendOpenAIProbeConcurrencyError(c)
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && credentialAccount.IsOpenAIAgentIdentity() && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, body) {
 			expectedTaskID := credentialAccount.GetCredential("task_id")
 			if err := ensureAgentIdentityTaskForAccount(ctx, s.accountRepo, s.agentIdentityWS, &s.agentIdentityTaskMu, credentialAccount, expectedTaskID); err != nil {
@@ -1282,7 +1320,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		}
 		// Only an actual own-credential OAuth response can count toward rule
 		// cleanup. BPS, SIWC, borrowed credentials and acquisition failures do not.
-		if resp.StatusCode == http.StatusUnauthorized && isOAuth && credentialAccount.ID == account.ID && authToken != "" && req.Header.Get("Authorization") == "Bearer "+authToken && !IsAstraSourceAcquisition(ctx) && !aiRecoveryProbe {
+		if resp.StatusCode == http.StatusUnauthorized && account.AuthConnectionID == "" && isOAuth && credentialAccount.ID == account.ID && authToken != "" && req.Header.Get("Authorization") == "Bearer "+authToken && !IsAstraSourceAcquisition(ctx) && !aiRecoveryProbe {
 			if options, ok := pelicanTestOptionsFromContext(ctx); ok && options.directOAuth401 != nil && options.nativeOAuthTransport != nil && *options.nativeOAuthTransport {
 				*options.directOAuth401 = true
 				if options.directOAuthRevoked401 != nil {
@@ -1291,7 +1329,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			}
 		}
 		// 401 Unauthorized: 标记账号为永久错误
-		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil && !IsAstraSourceAcquisition(ctx) && !aiRecoveryProbe && !IsGatewayAccountTest(ctx) {
+		if resp.StatusCode == http.StatusUnauthorized && account.AuthConnectionID == "" && s.accountRepo != nil && !IsAstraSourceAcquisition(ctx) && !aiRecoveryProbe && !IsGatewayAccountTest(ctx) {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			if !isOAuth429Execution(ctx) {
 				_ = s.accountRepo.SetError(ctx, account.ID, errMsg)
@@ -1325,6 +1363,10 @@ func (s *AccountTestService) testResponsesGatewayAccountConnection(c *gin.Contex
 	probe := httptest.NewRecorder()
 	probeCtx, _ := gin.CreateTestContext(probe)
 	probeCtx.Request = c.Request.Clone(s.withBPSTestEvidence(c.Request.Context(), c))
+	if probeCtx.Request.URL == nil {
+		probeCtx.Request.URL = &url.URL{}
+	}
+	probeCtx.Request.URL.Path = "/v1/responses"
 	if probeCtx.Request.Header == nil {
 		probeCtx.Request.Header = make(http.Header)
 	}
@@ -1656,7 +1698,9 @@ func (s *AccountTestService) observeGrokTestResponse(ctx context.Context, accoun
 	case http.StatusForbidden:
 		cooldown, reason = 30*time.Minute, "grok entitlement or subscription tier denied"
 	default:
-		if resp.StatusCode >= 500 {
+		// The opt-out mirrors the gateway path: only a bare 5xx (server class)
+		// skips the default pause; other classified 5xx bodies keep it.
+		if resp.StatusCode >= 500 && (decision.Class != GrokFailureServer || !account.SkipGrokServerErrorPause()) {
 			cooldown, reason = 2*time.Minute, "grok upstream temporary error"
 		}
 	}
@@ -2799,6 +2843,9 @@ func (s *AccountTestService) testOpenAICompactConnection(c *gin.Context, account
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		if isOpenAIWrappedConcurrency401(credentialAccount, resp.StatusCode, body) {
+			return s.sendOpenAIProbeConcurrencyError(c)
+		}
 		if resp.StatusCode == http.StatusUnauthorized && s.accountRepo != nil {
 			errMsg := fmt.Sprintf("Authentication failed (401): %s", string(body))
 			if !isOAuth429Execution(ctx) {
@@ -3959,6 +4006,13 @@ func (s *AccountTestService) sendEvent(c *gin.Context, event TestEvent) {
 		return
 	}
 	c.Writer.Flush()
+}
+
+// Preserve the relay's HTTP status for diagnosis without treating a wrapped
+// capacity rejection as evidence of invalid credentials or a successful probe.
+func (s *AccountTestService) sendOpenAIProbeConcurrencyError(c *gin.Context) error {
+	return s.sendHTTPErrorAndEnd(c, http.StatusServiceUnavailable,
+		"API returned 503: Too many concurrent requests; retry later (upstream HTTP 401)")
 }
 
 // sendErrorAndEnd sends an error event and ends the stream

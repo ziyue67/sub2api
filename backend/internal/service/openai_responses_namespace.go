@@ -302,9 +302,7 @@ func stripOpenAIResponsesInputNamespacesForEndpoint(body []byte, keepToolCallNam
 			return body, err
 		}
 	}
-	return stripOpenAIResponsesInputNamespacesWithOptions(body, openAIResponsesInputNamespaceStripOptions{
-		keepToolCallNamespaces: keepToolCallNamespaces, compactPath: compactPath,
-	})
+	return stripOpenAIResponsesInputNamespacesWithOptions(body, openAIResponsesInputNamespaceStripOptions{keepToolCallNamespaces: keepToolCallNamespaces, compactPath: compactPath, keepExternalMessageNamespaces: !compactPath})
 }
 
 func stripOpenAIResponsesInputNamespacesWithOptions(body []byte, opts openAIResponsesInputNamespaceStripOptions) ([]byte, error) {

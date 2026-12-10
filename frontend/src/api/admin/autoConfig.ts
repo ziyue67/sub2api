@@ -10,6 +10,8 @@ import type { OpenAIWSMode } from '@/utils/openaiWsMode'
 import type { OpenAIAPIKeyFallbackConfig, OpenAIAPIKeyFallbackStatus } from '@/utils/openaiAPIKeyFallback'
 export type OAuthInitialQualityRule = Pick<ScheduledTestPlan, 'model_id' | 'cron_expression' | 'enabled' | 'max_results' | 'pelican_config'>
 export interface AutoConfig {
+ auto_proxy_enabled?: boolean
+ static_proxy_ids?: number[]
  json_import_auto_schedule?: Record<string, boolean>
  two_fa_login_auto_schedule?: Record<string, boolean>
  apikey_disposition?: import('@/utils/oauthAPIKeyDisposition').OAuthAPIKeyDispositionConfig
@@ -46,6 +48,12 @@ export interface AutoConfig {
 }
 export async function getAutoConfig(): Promise<AutoConfig> { return (await apiClient.get('/admin/account-ops/auto-config')).data }
 export async function saveAutoConfig(config: AutoConfig): Promise<AutoConfig> { return (await apiClient.put('/admin/account-ops/auto-config', config)).data }
+
+// The handler merges omitted fields; revision CAS protects changes from other tabs.
+export async function saveOAuthProxyPool(ids: number[], revision: string): Promise<AutoConfig> {
+ return (await apiClient.put('/admin/account-ops/auto-config', { static_proxy_ids: ids, revision })).data
+}
+
 
 export type AutoConfigEventKind = 'config_saved' | 'initial_applied' | 'concurrency_upgraded' | 'failure_cooldown' | 'degradation_applied' | 'oauth429_review_completed'
 export interface AutoConfigEvent {

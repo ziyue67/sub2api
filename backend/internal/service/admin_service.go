@@ -321,17 +321,19 @@ type CreateGroupInput struct {
 	// 支持的模型系列（仅 antigravity 平台使用）
 	SupportedModelScopes []string
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
-	AllowMessagesDispatch       bool
-	AllowLive                   bool
-	ForceOpenAIFast             bool
-	ForceOpenAIUltrafast        bool
-	FreeOpenAIFast              bool
-	FreeOpenAIUltrafast         bool
-	DefaultMappedModel          string
-	RequireOAuthOnly            bool
-	RequirePrivacySet           bool
-	MessagesDispatchModelConfig OpenAIMessagesDispatchModelConfig
-	ModelAllowlist              GroupModelAllowlist
+	AllowMessagesDispatch         bool
+	AllowLive                     bool
+	ForceOpenAIFast               bool
+	ForceOpenAIUltrafast          bool
+	ForceOpenAIUltrafastOAuthOnly bool
+	ForceOpenAIFastOAuthOnly      bool
+	FreeOpenAIFast                bool
+	FreeOpenAIUltrafast           bool
+	DefaultMappedModel            string
+	RequireOAuthOnly              bool
+	RequirePrivacySet             bool
+	MessagesDispatchModelConfig   OpenAIMessagesDispatchModelConfig
+	ModelAllowlist                GroupModelAllowlist
 	// CodexModelsManifestConfig 固定账号 manifest 配置；创建路径禁止开启，仅编辑可配置。
 	CodexModelsManifestConfig GroupCodexModelsManifestConfig
 	// RPMLimit 分组 RPM 上限（0 = 不限制）
@@ -411,17 +413,19 @@ type UpdateGroupInput struct {
 	// 支持的模型系列（仅 antigravity 平台使用）
 	SupportedModelScopes *[]string
 	// OpenAI Messages 调度配置（仅 openai 平台使用）
-	AllowMessagesDispatch       *bool
-	AllowLive                   *bool
-	ForceOpenAIFast             *bool
-	ForceOpenAIUltrafast        *bool
-	FreeOpenAIFast              *bool
-	FreeOpenAIUltrafast         *bool
-	DefaultMappedModel          *string
-	RequireOAuthOnly            *bool
-	RequirePrivacySet           *bool
-	MessagesDispatchModelConfig *OpenAIMessagesDispatchModelConfig
-	ModelAllowlist              *GroupModelAllowlist
+	AllowMessagesDispatch         *bool
+	AllowLive                     *bool
+	ForceOpenAIFast               *bool
+	ForceOpenAIUltrafast          *bool
+	ForceOpenAIUltrafastOAuthOnly *bool
+	ForceOpenAIFastOAuthOnly      *bool
+	FreeOpenAIFast                *bool
+	FreeOpenAIUltrafast           *bool
+	DefaultMappedModel            *string
+	RequireOAuthOnly              *bool
+	RequirePrivacySet             *bool
+	MessagesDispatchModelConfig   *OpenAIMessagesDispatchModelConfig
+	ModelAllowlist                *GroupModelAllowlist
 	// CodexModelsManifestConfig nil 表示不修改；非 openai 平台会被归一化为关闭。
 	CodexModelsManifestConfig *GroupCodexModelsManifestConfig
 	// RPMLimit 分组 RPM 上限（0 = 不限制），nil 表示未提供不改动。
@@ -448,6 +452,7 @@ const (
 )
 
 type CreateAccountInput struct {
+	InitialProxyIDs          []int64                       `json:"-"` // Server-owned, create-only pool selection.
 	InitialAPIKeyDisposition *OAuthAPIKeyDispositionConfig `json:"-"`
 	ProxyMode                string                        // 受限写入在验权后选择代理。
 	OAuthImportSource        OAuthImportSource             `json:"-"`

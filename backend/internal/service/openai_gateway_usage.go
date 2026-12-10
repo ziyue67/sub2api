@@ -128,6 +128,9 @@ func (s *OpenAIGatewayService) RecordCyberPolicyUsageLog(ctx context.Context, in
 
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by OpenAI usage billing.
 func (s *OpenAIGatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	if terms := AgentBillingTermsFromContext(ctx); terms != nil && terms.GroupID == groupID {
+		return terms.CustomerRateMultiplier
+	}
 	if s == nil {
 		return groupDefaultMultiplier
 	}
@@ -257,6 +260,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	apiKey := input.APIKey
+	if apiKey != nil && apiKey.AgentPricing != nil {
+		ctx = WithAgentBillingTerms(ctx, apiKey.AgentPricing)
+	}
 	user := input.User
 	account := input.Account
 	subscription := input.Subscription
@@ -268,6 +274,9 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		if quotaPlatform == PlatformComposite && account != nil {
 			quotaPlatform = account.Platform
 		}
+	}
+	if account.IsGateway() {
+		quotaPlatform = usagePlatformForRequest(ctx, account, apiKey, input.QuotaPlatform)
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
 	if s.rateLimitService != nil && account != nil && account.Platform == PlatformOpenAI {
@@ -332,9 +341,10 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			concreteModel = explicitModel
 		}
 		upstreamModel := strings.TrimSpace(result.UpstreamModel)
-		if upstreamModel != "" && strings.EqualFold(concreteModel, strings.TrimSpace(result.Model)) &&
-			!strings.EqualFold(concreteModel, upstreamModel) &&
-			(s.billingService == nil || !s.billingService.HasIdentifiedPositiveTokenPricing(concreteModel)) {
+		if upstreamModel != "" && (accountServesHostedModels(account) ||
+			(strings.EqualFold(concreteModel, strings.TrimSpace(result.Model)) &&
+				!strings.EqualFold(concreteModel, upstreamModel) &&
+				(s.billingService == nil || !s.billingService.HasIdentifiedPositiveTokenPricing(concreteModel)))) {
 			concreteModel = upstreamModel
 		}
 		if concreteModel != "" && concreteModel != billingModel &&
@@ -571,7 +581,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	isVideoUsage := isGrokVideoUsageResult(result, billingModels)
 	if isVideoUsage {
 		usageLog.VideoCount = result.VideoCount
-		usageLog.VideoResolution = optionalTrimmedStringPtr(NormalizeVideoBillingResolutionOrDefault(result.VideoResolution))
+		usageLog.VideoResolution = optionalTrimmedStringPtr(result.VideoBillingResolution())
 		if result.MiniMaxH3BaseCost != nil {
 			usageLog.VideoResolution = optionalTrimmedStringPtr(result.VideoResolution)
 		}
@@ -1098,7 +1108,7 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 	if videoCount <= 0 {
 		videoCount = 1
 	}
-	resolution := NormalizeVideoBillingResolutionOrDefault(result.VideoResolution)
+	resolution := result.VideoBillingResolution()
 	durationSeconds := result.VideoBillingDuration()
 	resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
 	if resolved != nil && resolved.Source == PricingSourceGroup && resolved.Mode == BillingModeVideo {
@@ -1113,14 +1123,45 @@ func (s *OpenAIGatewayService) calculateOpenAIVideoCost(
 			return cost
 		}
 	}
+	// Legacy flat and per-model video prices only support 480p/720p/1080p.
+	// Let an exact compatible 4k channel tier reach unified billing instead of
+	// being normalized to a legacy group tier. Keep the fallback unchanged when
+	// no exact channel tier is configured.
+	preferChannelTier := false
+	if resolution == "4k" && resolved != nil && resolved.Source == PricingSourceChannel &&
+		(resolved.Mode == BillingModePerRequest || resolved.Mode == BillingModeImage || resolved.Mode == BillingModeVideo) {
+		for _, tier := range resolved.RequestTiers {
+			if tier.TierLabel == resolution && tier.PerRequestPrice != nil {
+				preferChannelTier = true
+				break
+			}
+		}
+	}
 	groupConfig := videoPriceConfigFromAPIKey(apiKey)
-	if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
+	if !preferChannelTier && apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
 		return s.billingService.calculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
 	}
 	if refreshed := s.apiKeyWithFreshGroupMediaPricing(ctx, apiKey); refreshed != apiKey {
 		apiKey = refreshed
 		groupConfig = videoPriceConfigFromAPIKey(apiKey)
-		if apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
+		if preferChannelTier {
+			// A refreshed unified group video card still precedes the channel tier.
+			// Reusing the earlier channel resolution would hide this override.
+			freshPricing := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+			if freshPricing != nil && freshPricing.Source == PricingSourceGroup && freshPricing.Mode == BillingModeVideo {
+				gid := apiKey.Group.ID
+				cost, err := s.billingService.CalculateCostUnified(CostInput{
+					Ctx: ctx, Model: billingModel, GroupID: &gid, Group: apiKey.Group,
+					UsageUnits: float64(videoCount * durationSeconds), SizeTier: resolution,
+					RateMultiplier: multiplier, Resolver: s.resolver, Resolved: freshPricing,
+					ReasoningEffort: optionalStringValue(result.ReasoningEffort),
+				})
+				if err == nil {
+					return cost
+				}
+			}
+		}
+		if !preferChannelTier && apiKeyHasConfiguredVideoPrice(apiKey, billingModel, resolution) {
 			return s.billingService.calculateVideoCost(billingModel, resolution, videoCount, durationSeconds, groupConfig, multiplier)
 		}
 	}
@@ -1231,29 +1272,6 @@ func (s *OpenAIGatewayService) filterCNProviderBillingModelCandidates(ctx contex
 	return dropUnpricedClaudeBillingCandidates(candidates, func(model string) bool {
 		return hasExplicitChannelOrGroupRate(s.resolveOpenAIChannelPricing(ctx, model, apiKey))
 	})
-}
-
-// accountServesHostedModels 报告账号上游是否只服务自家托管模型（CN 供应商 /
-// OpenCode Go / Ollama Cloud）：请求里的 claude-* 等名字只是入站别名，计费须按
-// 实际转发的模型，不能按请求名。
-func accountServesHostedModels(account *Account) bool {
-	return account != nil && (account.IsCNProvider() || account.IsOpenCodeGo() || account.IsOllamaCloud())
-}
-
-// dropUnpricedClaudeBillingCandidates 剔除未显式配置分组/渠道定价的 claude-* 候选。
-func dropUnpricedClaudeBillingCandidates(candidates []string, channelPriced func(model string) bool) []string {
-	out := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		trimmed := strings.TrimSpace(candidate)
-		if trimmed == "" {
-			continue
-		}
-		if strings.Contains(strings.ToLower(trimmed), "claude") && !channelPriced(trimmed) {
-			continue
-		}
-		out = append(out, candidate)
-	}
-	return out
 }
 
 func (s *OpenAIGatewayService) resolveOpenAIChannelPricing(ctx context.Context, billingModel string, apiKey *APIKey) *ResolvedPricing {

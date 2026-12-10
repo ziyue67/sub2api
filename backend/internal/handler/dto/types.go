@@ -182,8 +182,10 @@ type Group struct {
 type AdminGroup struct {
 	Group
 	// ForceOpenAIFast 是管理端请求策略，用户侧分组 DTO 无需暴露。
-	ForceOpenAIFast      bool `json:"force_openai_fast"`
-	ForceOpenAIUltrafast bool `json:"force_openai_ultrafast"`
+	ForceOpenAIUltrafast          bool `json:"force_openai_ultrafast"`
+	ForceOpenAIUltrafastOAuthOnly bool `json:"force_openai_ultrafast_oauth_only"`
+	ForceOpenAIFastOAuthOnly      bool `json:"force_openai_fast_oauth_only"`
+	ForceOpenAIFast               bool `json:"force_openai_fast"`
 	// FreeOpenAIFast/FreeOpenAIUltrafast 是独立的管理端计费策略，用户侧分组 DTO 无需暴露。
 	FreeOpenAIFast      bool `json:"free_openai_fast"`
 	FreeOpenAIUltrafast bool `json:"free_openai_ultrafast"`
@@ -472,17 +474,18 @@ type AccountGroup struct {
 }
 
 type Proxy struct {
-	ID           int64     `json:"id"`
-	Name         string    `json:"name"`
-	Protocol     string    `json:"protocol"`
-	Host         string    `json:"host"`
-	Port         int       `json:"port"`
-	MihomoNodeID string    `json:"mihomo_node_id,omitempty"`
-	Username     string    `json:"username"`
-	Password     string    `json:"-"`
-	Status       string    `json:"status"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	InitialStaticEligible bool      `json:"initial_static_eligible"`
+	ID                    int64     `json:"id"`
+	Name                  string    `json:"name"`
+	Protocol              string    `json:"protocol"`
+	Host                  string    `json:"host"`
+	Port                  int       `json:"port"`
+	MihomoNodeID          string    `json:"mihomo_node_id,omitempty"`
+	Username              string    `json:"username"`
+	Password              string    `json:"-"`
+	Status                string    `json:"status"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
 
 	ExpiresAt      *time.Time `json:"expires_at"`
 	FallbackMode   string     `json:"fallback_mode"`
@@ -518,6 +521,7 @@ type AdminProxy struct {
 
 // AdminProxyWithAccountCount 是管理员接口使用的带账号统计的 proxy DTO。
 type AdminProxyWithAccountCount struct {
+	OAuthUsageToday int64 `json:"oauth_usage_today"`
 	AdminProxy
 	AccountCount   int64      `json:"account_count"`
 	LatencyMs      *int64     `json:"latency_ms,omitempty"`
@@ -630,6 +634,7 @@ type BatchUpdateRedeemCodesRequest struct {
 
 // UsageLog 是普通用户接口使用的 usage log DTO（不包含管理员字段）。
 type UsageLog struct {
+	ImageFailureReason  string                       `json:"image_failure_reason,omitempty"`
 	CustomerCostDetails *service.CustomerCostDetails `json:"customer_cost_details,omitempty"`
 	ID                  int64                        `json:"id"`
 	UserID              int64                        `json:"user_id"`

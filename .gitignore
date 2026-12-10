@@ -139,6 +139,7 @@ user-traffic-pending/
 docs/*
 !docs/pelican-personal-question-bank.md
 !docs/image-request-archive.md
+!docs/ops-alert-error-report.md
 !docs/claude-text-tool-guard.md
 !docs/account-platform-edit.md
 !docs/openai-totp-factor-recovery.md
@@ -273,3 +274,10 @@ frontend/src/**/*.js.map
 
 !docs/smart-ops-retirement.md
 !docs/upstream-rejection-matcher.md
+
+# TLA+ formal verification models and documentation
+!docs/formal-verification/
+!docs/formal-verification/**
+/docs/formal-verification/states/
+
+!docs/BINANCE_UID_PAYMENT.md

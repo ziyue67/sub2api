@@ -30,6 +30,9 @@ func (s *GeminiMessagesCompatService) ForwardAsChatCompletions(
 	account *Account,
 	body []byte,
 ) (*ForwardResult, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
@@ -938,6 +941,7 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 				if finishReason != "" && c.Request.Context().Err() != nil {
 					// Finish reason and usage have arrived. Complete the cached
 					// response so cancellation cannot discard billable output.
+					clientDisconnect = true
 					break
 				}
 				code := "stream_read_error"
@@ -956,6 +960,10 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	}
 
 	if opts.protocol == geminiOpenAIProtocolResponses {
+		if c.Request.Context().Err() != nil && finishReason == "" {
+			clientDisconnect = true
+			return streamResult(), c.Request.Context().Err()
+		}
 		if finishReason == "" {
 			err := errors.New("gemini stream ended before finishReason")
 			return failResponses(err, "incomplete_stream", err.Error())

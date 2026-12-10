@@ -399,6 +399,8 @@ type ResponsesText struct {
 // ResponsesInputItem is one item in the Responses API input array.
 // The Type field determines which other fields are populated.
 type ResponsesInputItem struct {
+	// Only the Chat-to-Anthropic bridge populates this extension.
+	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
 	FileID string `json:"file_id,omitempty"`
 	// Common
 	Type string `json:"type,omitempty"` // "message" for role-based messages
@@ -466,6 +468,8 @@ type ResponsesAnnotation struct {
 
 // ResponsesContentPart is a typed content part in a Responses message.
 type ResponsesContentPart struct {
+	// Only the Chat-to-Anthropic bridge populates this extension.
+	CacheControl          *AnthropicCacheControl `json:"cache_control,omitempty"`
 	PromptCacheBreakpoint json.RawMessage       `json:"prompt_cache_breakpoint,omitempty"`
 	Type                  string                `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
 	Text                  string                `json:"text,omitempty"`
@@ -481,6 +485,7 @@ type ResponsesContentPart struct {
 
 // ResponsesTool describes a tool in the Responses API.
 type ResponsesTool struct {
+	CacheControl        *AnthropicCacheControl `json:"cache_control,omitempty"`
 	deepSeekDeclaration json.RawMessage
 	Type                string          `json:"type"` // "function" | "custom" | "web_search" | "x_search" | "local_shell" etc.
 	Name                string          `json:"name,omitempty"`
@@ -925,6 +930,7 @@ type ChatURLCitation struct {
 
 // ChatMessage is a single message in the Chat Completions conversation.
 type ChatMessage struct {
+	CacheControl     *AnthropicCacheControl `json:"cache_control,omitempty"`
 	Role             string           `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
 	Content          json.RawMessage  `json:"content,omitempty"`
 	Refusal          string           `json:"refusal,omitempty"`
@@ -941,6 +947,7 @@ type ChatMessage struct {
 
 // ChatContentPart is a typed content part in a multi-modal message.
 type ChatContentPart struct {
+	CacheControl          *AnthropicCacheControl `json:"cache_control,omitempty"`
 	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
 	Type                  string          `json:"type"` // "text" | "image_url" | "file"
 	Text                  string          `json:"text,omitempty"`
@@ -964,6 +971,7 @@ type ChatFile struct {
 
 // ChatTool describes a tool available to the model.
 type ChatTool struct {
+	CacheControl        *AnthropicCacheControl `json:"cache_control,omitempty"`
 	deepSeekDeclaration json.RawMessage
 	Type                string        `json:"type"` // "function" | "web_search" | "code_execution" | "x_search" | "deepseek_web_search" | "deepseek_read_url"
 	Function            *ChatFunction `json:"function,omitempty"`
@@ -982,6 +990,7 @@ type ChatTool struct {
 
 // ChatFunction describes a function tool definition.
 type ChatFunction struct {
+	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
 	Name        string          `json:"name"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
@@ -991,6 +1000,7 @@ type ChatFunction struct {
 // ChatToolCall represents a tool call made by the assistant.
 // Index is only populated in streaming chunks (omitted in non-streaming responses).
 type ChatToolCall struct {
+	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
 	Index    *int             `json:"index,omitempty"`
 	ID       string           `json:"id,omitempty"`
 	Type     string           `json:"type,omitempty"` // "function"

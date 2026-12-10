@@ -91,6 +91,41 @@ func (p *ProviderProfile) SupportsProtocol(mode, protocol string) bool {
 // 上游协议分流方式、Responses 路径约定与 IsMultiProtocolAPIKeyProvider 归属。
 // 默认端点需与前端 credentialsBuilder.ts 的预设保持一致。
 var providerProfiles = map[string]*ProviderProfile{
+	PlatformOllamaCloud: {
+		Platform:    PlatformOllamaCloud,
+		DefaultMode: AccountModeOllamaLegacy,
+		Routing:     ProviderRoutingByInbound,
+		// 三种协议都有原生端点，未显式配置时按入站协议直通。
+		DefaultAPIProtocol: APIProtocolAdaptive,
+		// legacy（5h / 7d 滚动窗口）与 credits（月度美元信用池）共用同一 API Key 与端点，
+		// 区别只在额度语义（见 GetOllamaCloudAccountMode）。
+		Modes: map[string]ProviderEndpoints{
+			AccountModeOllamaLegacy:  ollamaCloudEndpoints,
+			AccountModeOllamaCredits: ollamaCloudEndpoints,
+		},
+	},
+	PlatformMiMo: {
+		Platform: PlatformMiMo, DefaultMode: AccountModePayG,
+		// Chat Completions only; other inbound formats use the existing adapter.
+		Modes: map[string]ProviderEndpoints{
+			AccountModePayG: {BaseURLs: map[string]string{APIProtocolChatCompletions: "https://api.xiaomimimo.com/v1"}},
+		},
+	},
+	PlatformDoubao: {
+		Platform: PlatformDoubao, DefaultMode: AccountModePayG,
+		// Chat Completions only; other inbound formats use the existing adapter.
+		Modes: map[string]ProviderEndpoints{
+			AccountModePayG: {BaseURLs: map[string]string{APIProtocolChatCompletions: "https://ark.cn-beijing.volces.com/api/v3"}},
+		},
+	},
+	PlatformHunyuan: {
+		Platform: PlatformHunyuan, DefaultMode: AccountModePayG,
+		// Chat Completions only; other inbound formats use the existing adapter.
+		Modes: map[string]ProviderEndpoints{
+			AccountModePayG: {BaseURLs: map[string]string{APIProtocolChatCompletions: "https://api.hunyuan.cloud.tencent.com/v1"}},
+		},
+	},
+
 	PlatformQwen: {
 		Platform:         PlatformQwen,
 		DefaultMode:      AccountModePayG,
@@ -230,19 +265,6 @@ var providerProfiles = map[string]*ProviderProfile{
 			AccountModePayG: {
 				BaseURLs: map[string]string{APIProtocolChatCompletions: DefaultMistralBaseURL},
 			},
-		},
-	},
-	PlatformOllamaCloud: {
-		Platform:    PlatformOllamaCloud,
-		DefaultMode: AccountModeOllamaLegacy,
-		Routing:     ProviderRoutingByInbound,
-		// 三种协议都有原生端点，未显式配置时按入站协议直通。
-		DefaultAPIProtocol: APIProtocolAdaptive,
-		// legacy（5h / 7d 滚动窗口）与 credits（月度美元信用池）共用同一 API Key 与端点，
-		// 区别只在额度语义（见 GetOllamaCloudAccountMode）。
-		Modes: map[string]ProviderEndpoints{
-			AccountModeOllamaLegacy:  ollamaCloudEndpoints,
-			AccountModeOllamaCredits: ollamaCloudEndpoints,
 		},
 	},
 	PlatformCline: {

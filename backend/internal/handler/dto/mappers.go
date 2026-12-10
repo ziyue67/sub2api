@@ -160,6 +160,8 @@ func GroupFromServiceAdmin(g *service.Group) *AdminGroup {
 		Group:                       groupFromServiceBase(g),
 		ForceOpenAIFast:             g.ForceOpenAIFast,
 		ForceOpenAIUltrafast:        g.ForceOpenAIUltrafast,
+		ForceOpenAIUltrafastOAuthOnly: g.ForceOpenAIUltrafastOAuthOnly,
+		ForceOpenAIFastOAuthOnly:      g.ForceOpenAIFastOAuthOnly,
 		FreeOpenAIFast:              g.FreeOpenAIFast,
 		DynamicRateEnabled:          g.DynamicRateEnabled,
 		DynamicRateMarkup:           g.DynamicRateMarkup,
@@ -559,6 +561,7 @@ func ProxyFromService(p *service.Proxy) *Proxy {
 		return nil
 	}
 	return &Proxy{
+		InitialStaticEligible: service.IsInitialStaticProxy(p, time.Now()),
 		ID:             p.ID,
 		Name:           p.Name,
 		Protocol:       p.Protocol,
@@ -628,6 +631,7 @@ func ProxyWithAccountCountFromServiceAdmin(p *service.ProxyWithAccountCount) *Ad
 	}
 	return &AdminProxyWithAccountCount{
 		AdminProxy:     *admin,
+		OAuthUsageToday: p.OAuthUsageToday,
 		AccountCount:   p.AccountCount,
 		LatencyMs:      p.LatencyMs,
 		LatencyStatus:  p.LatencyStatus,
@@ -730,6 +734,7 @@ func usageLogFromServiceUser(l *service.UsageLog) UsageLog {
 		requestedModel = l.Model
 	}
 	return UsageLog{
+		ImageFailureReason:        l.ImageFailureReason,
 		ID:                        l.ID,
 		UserID:                    l.UserID,
 		APIKeyID:                  l.APIKeyID,

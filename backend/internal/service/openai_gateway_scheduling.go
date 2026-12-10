@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand/v2"
 	"sort"
 	"strconv"
 	"strings"
@@ -377,10 +378,7 @@ func openAISchedulingPlatformMatchesAccount(ctx context.Context, account *Accoun
 // 的等价保留）。该例外仅在池成员资格已另行验证的「选号期」生效；构池/ownership
 // 谓词 CompositeAccountClaimsModel 保持严格——passthrough 不得据此在构建候选池
 // 时 claim 所有模型。
-//
-// requireCompact 透传给上游 supportsOpenAIRequestModel：GPT-5.5 退役判定按
-// compact 语义解析公开别名投影后的上游模型名。
-func openAISchedulingModelSupported(ctx context.Context, account *Account, requestedModel string, requireCompact bool) bool {
+func openAISchedulingModelSupported(ctx context.Context, account *Account, requestedModel string, compact ...bool) bool {
 	if account == nil || requestedModel == "" {
 		return true
 	}
@@ -394,10 +392,11 @@ func openAISchedulingModelSupported(ctx context.Context, account *Account, reque
 			return false
 		}
 	}
+	requireCompact := len(compact) > 0 && compact[0]
 	if claimModel != requestedModel && supportsOpenAIRequestModel(account, claimModel, requireCompact) {
 		return true
 	}
-	return supportsOpenAIRequestModel(account, requestedModel, requireCompact)
+	return supportsOpenAIRequestModel(account, requestedModel, requireCompact, oauth429CompactModel(ctx))
 }
 
 // noAvailableOpenAISelectionError builds the standard "no account available" error
@@ -552,7 +551,7 @@ func openAICompatibleAccountEligibilityFailureReasonBeforeProfit(ctx context.Con
 	if route, ok := ctx.Value(oauth429RequestRouteKey{}).(oauth429RequestRoute); ok {
 		modelCompact = route.Compact
 	}
-	if requestedModel != "" && (!supportsOpenAIRequestModel(account, requestedModel, modelCompact, oauth429CompactModel(ctx)) || !openAISchedulingModelSupported(ctx, account, requestedModel, modelCompact)) {
+	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, modelCompact) {
 		return "model_not_supported"
 	}
 	if requestedModel != "" && !pelicanGroupTestModelAllowed(ctx, account, requestedModel) {
@@ -1701,8 +1700,9 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			})
 		}
 
-		selectionOrder := make([]accountWithLoad, 0, len(available))
+		selectionOrder := available
 		if requireCompact {
+			selectionOrder = make([]accountWithLoad, 0, len(available))
 			appendTier := func(out []accountWithLoad, tier int) []accountWithLoad {
 				for _, item := range available {
 					if openAICompactSupportTier(item.account) == tier {
@@ -1716,8 +1716,15 @@ func (s *OpenAIGatewayService) selectAccountWithLoadAwareness(ctx context.Contex
 			// tier 0 候选作为兜底追加：DB recheck 时若发现 cache tier 0 实际
 			// 已升级为 1/2（探测刚跑完，cache 尚未刷新），仍可正常命中。
 			selectionOrder = appendTier(selectionOrder, 0)
-		} else {
-			selectionOrder = append(selectionOrder, available...)
+		} else if platform == PlatformOpenAI && useUpstreamTokenCost && !rateOrder.enabled && !openAICompositePoolActive(ctx) {
+			// Apply weighted selection when no rate-based or composite scheduling is active.
+			// This promotes one account based on configured pool weights while preserving
+			// the existing priority/health/load order for subsequent fallback attempts.
+			draw := rand.IntN
+			if override, ok := ctx.Value(openAIPoolWeightDrawKey{}).(func(int) int); ok && override != nil {
+				draw = override
+			}
+			preferWeightedOpenAIAccount(ctx, selectionOrder, feedback, draw)
 		}
 
 		for _, item := range selectionOrder {
@@ -1886,6 +1893,12 @@ func (s *OpenAIGatewayService) listSchedulableAccountsForCompositePool(ctx conte
 }
 
 func (s *OpenAIGatewayService) listSchedulableAccountsSinglePlatform(ctx context.Context, groupID *int64, platform string) ([]Account, error) {
+	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted {
+		if groupID != nil && *groupID != primary {
+			return nil, ErrAPIKeyPrimaryGroupRequired
+		}
+		groupID = &primary
+	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	// 单平台请求的 attempt ctx 若携带 denied 平台：临时排除，空桶返回。
 	if compositePoolPlatformDenied(ctx, platform) {
@@ -2166,7 +2179,10 @@ func (s *OpenAIGatewayService) isOpenAIAccountBlockedBySchedulingThreshold(ctx c
 	return s.rateLimitService.ApplyAccountSchedulingThreshold(ctx, account)
 }
 
-func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (result *Account, resultErr error) {
+func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, account *Account, groups ...*int64) (result *Account, resultErr error) {
+	if len(groups) > 0 {
+		ctx = withSchedulingHydrationGroup(ctx, groups[0])
+	}
 	defer func() {
 		if resultErr == nil && !selectedSchedulingGroupAllowed(ctx, s.cfg, result) {
 			result, resultErr = nil, ErrNoAvailableAccounts
@@ -2176,7 +2192,8 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 		return nil, ErrNoAvailableAccounts
 	}
 	if account != nil && account.gatewayProtocolSource != nil {
-		return s.openAIGatewaySelectionView(ctx, account)
+		selected, err := s.openAIGatewaySelectionView(ctx, account)
+		return selected, err
 	}
 	if account == nil || s.schedulerSnapshot == nil {
 		return account, nil
@@ -2188,7 +2205,7 @@ func (s *OpenAIGatewayService) hydrateSelectedAccount(ctx context.Context, accou
 	if hydrated == nil {
 		return nil, fmt.Errorf("selected openai account %d not found during hydration", account.ID)
 	}
-	if !accountAllowedByAPIKeyGroup(ctx, hydrated) {
+	if !selectedSchedulingGroupAllowed(ctx, s.cfg, hydrated) {
 		return nil, ErrNoAvailableAccounts
 	}
 	return hydrated, nil

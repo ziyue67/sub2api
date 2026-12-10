@@ -590,7 +590,10 @@ export default {
         rpmLimitPlaceholder: '0 = unlimited',
         rpmLimitHint: 'Max requests per minute for this user; 0 = unlimited. Acts as a fallback only when the group has no rpm_limit set.'
       },
-      liveUsageHint: 'Refreshes this page once per minute. Concurrency shows used / limit. RPM shows the existing user limiter count / limit, resets each calendar minute and may include rejected attempts. Zero limits mean unlimited (∞); usage is still counted. Requests rejected by the earlier group check are excluded.',
+      liveUsagePending: 'Updating',
+      liveUsageCached: 'Cached',
+      liveUsageStale: 'Previous sample · awaiting update',
+      liveUsageHint: 'Cached observations refresh on demand, stay fresh for 15 seconds and expire after 60 seconds. Hover the status for sample times. Concurrency shows used / limit. RPM is the user limiter count / limit, resets each calendar minute and may include rejected attempts, excluding earlier group-check rejections. Zero limits mean unlimited (∞).',
       liveConcurrency: 'Concurrency',
       liveUsageUnavailable: 'Unavailable',
       columns: {
@@ -649,6 +652,7 @@ export default {
       userEnabled: 'User enabled successfully',
       userDisabled: 'User disabled successfully',
       failedToLoad: 'Failed to load users',
+      refreshingList: 'Refreshing. Previously loaded users remain visible; balances and results will update when the refresh completes.',
       failedToCreate: 'Failed to create user',
       failedToUpdate: 'Failed to update user',
       failedToDelete: 'Failed to delete user',
@@ -1368,6 +1372,10 @@ export default {
         forceUltrafast: 'Force Ultra Fast (ultrafast)',
         ultrafastHint: 'Forces Ultra Fast (service_tier=ultrafast) on supported models. Pro 200 includes GPT-6.2 Sol Ultrafast. Pro 500 includes both Sol and Astra Ultrafast. Other subscriptions use the tiers advertised by their account. If unavailable, Force Fast takes precedence over the client tier. GPT-6.2 Sol and Astra cost 3× Standard before March 1, 2027 00:00 Pacific, then 6×. GPT-6 Astra and GPT-6.1 Sol cost 6×. Channels can override the Ultra Fast multiplier. Free Fast excludes Ultra Fast; Free UltraFast is a separate setting.',
         free: 'Free Fast',
+        fastOAuthOnly: 'Only force Fast for OAuth accounts',
+        fastOAuthOnlyHint: 'Only applies when Force Fast is enabled. API Key, Setup Token, and other account types are excluded from this override. Force Ultra Fast and global policies still apply independently; clients can still request Fast.',
+        ultrafastOAuthOnly: 'Only force Ultra Fast for OAuth accounts',
+        ultrafastOAuthOnlyHint: 'Only applies when Force Ultra Fast is enabled. API Key, Setup Token, and other account types are excluded from this override. Force Fast and global policies still apply independently; clients can still request Ultra Fast.',
         freeUltrafast: 'Free UltraFast',
         freeUltrafastHint: 'Bill requests settled at the ultrafast tier to customers at Standard prices, including cache reads and writes. Independent of Free Fast; does not force UltraFast upstream, and preserves actual-tier account cost statistics.',
         freeHint: 'Fast requests in this group still use the priority tier, but customers are charged the equivalent Standard price.'
