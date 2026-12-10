@@ -131,6 +131,7 @@ func TestDeepSeekRequestAtSelectedUpstream(t *testing.T) {
 				}
 				if route.platform == PlatformAnthropic {
 					account.Extra["anthropic_passthrough"] = true
+					account.Extra["anthropic_payload_passthrough"] = true
 				}
 				function := `{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"q":{"type":"string","title":"keep"}}}}}`
 				base := `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`

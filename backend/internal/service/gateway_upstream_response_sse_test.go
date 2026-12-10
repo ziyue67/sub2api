@@ -34,7 +34,7 @@ func TestAnthropicModelNotFoundFailover(t *testing.T) {
 				upstream := &anthropicHTTPUpstreamRecorder{resp: &http.Response{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.body))}}
 				account := newAnthropicOAuthAccountForPartialUsageTest()
 				if passthrough {
-					account = newAnthropicAPIKeyAccountForTest()
+					account = newStrictAnthropicAPIKeyAccountForTest()
 				}
 				parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(`{"model":"claude-3-5-sonnet-latest","messages":[{"role":"user","content":"test"}]}`)), PlatformAnthropic)
 				require.NoError(t, err)
@@ -242,7 +242,7 @@ func TestGatewayForwardErrorAfterKeepalive(t *testing.T) {
 				svc := newForwardPartialUsageServiceForTest(upstream)
 				account := newAnthropicOAuthAccountForPartialUsageTest()
 				if passthrough {
-					account = newAnthropicAPIKeyAccountForTest()
+					account = newStrictAnthropicAPIKeyAccountForTest()
 				}
 				parsed, err := ParseGatewayRequest(NewRequestBodyRef([]byte(`{"model":"claude-3-5-sonnet-latest","stream":true,"messages":[{"role":"user","content":"hello"}]}`)), PlatformAnthropic)
 				require.NoError(t, err)

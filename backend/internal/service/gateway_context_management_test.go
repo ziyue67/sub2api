@@ -558,7 +558,7 @@ func newAnthropicAPIKeyPassthroughAccountForBetaTest() *Account {
 		Credentials: map[string]any{
 			"api_key": "upstream-key",
 		},
-		Extra:       map[string]any{"anthropic_passthrough": true},
+		Extra:       map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true},
 		Status:      StatusActive,
 		Schedulable: true,
 	}

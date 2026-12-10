@@ -195,6 +195,7 @@ func TestForward_PerTurnControlMessageOutputConfig(t *testing.T) {
 				}
 				account := newAnthropicAPIKeyAccountForTest()
 				account.Extra["anthropic_passthrough"] = mode == "apikey_passthrough"
+				account.Extra["anthropic_payload_passthrough"] = mode == "apikey_passthrough"
 				if strings.HasPrefix(mode, "oauth") {
 					account = newAnthropicOAuthAccountForPartialUsageTest()
 				}

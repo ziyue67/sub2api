@@ -47,6 +47,12 @@ func newAnthropicAPIKeyAccountForTest() *Account {
 	}
 }
 
+func newStrictAnthropicAPIKeyAccountForTest() *Account {
+	account := newAnthropicAPIKeyAccountForTest()
+	account.Extra["anthropic_payload_passthrough"] = true
+	return account
+}
+
 func (u *anthropicHTTPUpstreamRecorder) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (*http.Response, error) {
 	u.lastReq = req
 	if req != nil && req.Body != nil {
@@ -163,7 +169,8 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardStreamPreservesBodyAnd
 			"model_mapping": map[string]any{"claude-3-7-sonnet-20250219": "claude-3-haiku-20240307"},
 		},
 		Extra: map[string]any{
-			"anthropic_passthrough": true,
+			"anthropic_passthrough":         true,
+			"anthropic_payload_passthrough": true,
 		},
 		Status:      StatusActive,
 		Schedulable: true,
@@ -414,7 +421,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ModelMappingEdgeCases(t *test
 				Type:        AccountTypeAPIKey,
 				Concurrency: 1,
 				Credentials: credentials,
-				Extra:       map[string]any{"anthropic_passthrough": true},
+				Extra:       map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true},
 				Status:      StatusActive,
 				Schedulable: true,
 			}
@@ -785,7 +792,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_StripsDeferredToolCacheContro
 	require.True(t, gjson.GetBytes(wireBody, "tools.2.cache_control").Exists())
 	require.True(t, gjson.GetBytes(wireBody, "tools.3.cache_control").Exists())
 
-	account.Extra = map[string]any{"anthropic_passthrough": true}
+	account.Extra = map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true}
 	_, preserved, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, account, body, "k")
 	require.NoError(t, err)
 	require.Equal(t, body, preserved, "explicit opt-in keeps deferred-tool cache controls")
@@ -1185,7 +1192,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardDirect_NonStreamingSuc
 		rateLimitService: &RateLimitService{},
 	}
 
-	result, err := svc.forwardAnthropicAPIKeyPassthrough(context.Background(), c, newAnthropicAPIKeyAccountForTest(), body, "claude-3-5-sonnet-latest", "claude-3-5-sonnet-latest", false, time.Now())
+	result, err := svc.forwardAnthropicAPIKeyPassthrough(context.Background(), c, newStrictAnthropicAPIKeyAccountForTest(), body, "claude-3-5-sonnet-latest", "claude-3-5-sonnet-latest", false, time.Now())
 	require.NoError(t, err)
 	require.NotNil(t, result)
 	require.Equal(t, 12, result.Usage.InputTokens)
@@ -1240,7 +1247,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardDirect_UpstreamRequest
 		},
 		httpUpstream: upstream,
 	}
-	account := newAnthropicAPIKeyAccountForTest()
+	account := newStrictAnthropicAPIKeyAccountForTest()
 
 	result, err := svc.forwardAnthropicAPIKeyPassthrough(context.Background(), c, account, []byte(`{"model":"x"}`), "x", "x", false, time.Now())
 	require.Nil(t, result)

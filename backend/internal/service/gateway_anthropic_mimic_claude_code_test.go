@@ -240,7 +240,7 @@ func TestBuildUpstreamRequest_AnthropicMimicClaudeCode(t *testing.T) {
 	})
 
 	t.Run("passthrough does not synthesize Claude Code identity", func(t *testing.T) {
-		account := newMimicClaudeCodeAccountForTest(3002, map[string]any{"anthropic_passthrough": true})
+		account := newMimicClaudeCodeAccountForTest(3002, map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true})
 		c := newPlainClientContext(clientBody)
 		req, wireBody, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, account, clientBody, "relay-key")
 		require.NoError(t, err)
@@ -277,7 +277,7 @@ func TestBuildUpstreamRequest_AnthropicMimicClaudeCode(t *testing.T) {
 		c.Request.Header.Set("x-app", "cli")
 		c.Request.Header.Set("anthropic-beta", "claude-code-20250219,interleaved-thinking-2025-05-14")
 
-		account := newMimicClaudeCodeAccountForTest(3005, map[string]any{"anthropic_passthrough": true})
+		account := newMimicClaudeCodeAccountForTest(3005, map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true})
 		req, wireBody, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, account, ccBody, "relay-key")
 		require.NoError(t, err)
 		require.Equal(t, "claude-cli/2.1.302 (external, cli)", getHeaderRaw(req.Header, "User-Agent"))
@@ -341,7 +341,7 @@ func TestForward_AnthropicMimicClaudeCode_PassthroughDoesNotInjectOrDeduct(t *te
 		rateLimitService:     &RateLimitService{},
 		deferredService:      &DeferredService{},
 	}
-	account := newMimicClaudeCodeAccountForTest(4001, map[string]any{"anthropic_passthrough": true})
+	account := newMimicClaudeCodeAccountForTest(4001, map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true})
 
 	result, err := svc.Forward(context.Background(), c, account, parsed)
 	require.NoError(t, err)

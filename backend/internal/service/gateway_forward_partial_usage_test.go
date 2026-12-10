@@ -433,7 +433,7 @@ func TestGatewayService_AnthropicAPIKeyPassthrough_ForwardStreamMissingTerminalP
 		Body: io.NopCloser(strings.NewReader(upstreamSSE)),
 	}}
 	svc := newForwardPartialUsageServiceForTest(upstream)
-	account := newAnthropicAPIKeyAccountForTest()
+	account := newStrictAnthropicAPIKeyAccountForTest()
 
 	result, err := svc.Forward(context.Background(), c, account, parsed)
 	require.NoError(t, err)

@@ -61,7 +61,7 @@ func TestCompositeRouteRestoresPublicModelOnAnthropicForward(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	accounts := map[string]func() *Account{
 		"oauth":              newAnthropicOAuthAccountForPartialUsageTest,
-		"apikey-passthrough": newAnthropicAPIKeyAccountForTest,
+		"apikey-passthrough": newStrictAnthropicAPIKeyAccountForTest,
 	}
 	for accountName, newAccount := range accounts {
 		for _, stream := range []bool{false, true} {
@@ -265,7 +265,7 @@ func anthropicStreamEventData(t *testing.T, sse, eventType string) string {
 func TestCompositeRouteStreamRewritesOnlyMessageStartModel(t *testing.T) {
 	accounts := map[string]func() *Account{
 		"oauth":              newAnthropicOAuthAccountForPartialUsageTest,
-		"apikey-passthrough": newAnthropicAPIKeyAccountForTest,
+		"apikey-passthrough": newStrictAnthropicAPIKeyAccountForTest,
 	}
 	for accountName, newAccount := range accounts {
 		t.Run(accountName, func(t *testing.T) {
@@ -296,7 +296,7 @@ func TestCompositeRouteStreamRewritesOnlyMessageStartModel(t *testing.T) {
 }
 
 func TestCompositeRoutePassthroughStreamKeepsMessageStartWithoutModel(t *testing.T) {
-	sse := forwardCompositeAnthropicStream(t, newAnthropicAPIKeyAccountForTest, strings.Join([]string{
+	sse := forwardCompositeAnthropicStream(t, newStrictAnthropicAPIKeyAccountForTest, strings.Join([]string{
 		`event: message_start`,
 		`data:{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
 		"",

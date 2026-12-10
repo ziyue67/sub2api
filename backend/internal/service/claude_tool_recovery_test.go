@@ -164,6 +164,7 @@ func TestClaudeToolRecoveryForward(t *testing.T) {
 				c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 				a := claudeTextRecoveryTestAccount()
 				a.Extra["anthropic_passthrough"] = passthrough
+				a.Extra["anthropic_payload_passthrough"] = passthrough
 				bad := recoveryTestSSE(t, "text", "msg_bad", toolMarkupFixture, "end_turn", 2935)
 				good := recoveryTestSSE(t, "text", "msg_good", recoveryTestGood, "end_turn", 17)
 				native := recoveryTestSSE(t, "native", "msg_native", "", "tool_use", 23)

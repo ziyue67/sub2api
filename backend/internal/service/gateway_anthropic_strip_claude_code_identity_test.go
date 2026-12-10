@@ -129,6 +129,7 @@ func TestBuildUpstreamRequest_AnthropicStripClaudeCodeIdentity(t *testing.T) {
 			},
 			Extra: map[string]any{
 				"anthropic_passthrough":                true,
+				"anthropic_payload_passthrough":        true,
 				"anthropic_strip_claude_code_identity": true,
 			},
 		}
