@@ -292,9 +292,10 @@ func TestDetectModelPlatform(t *testing.T) {
 			ok:       true,
 		},
 		{
-			name:  "ollama-cloud qwen stays unmatched (intentional: fail closed)",
-			model: "qwen3.5:397b",
-			ok:    false,
+			name:     "qwen model resolves to registered Qwen platform",
+			model:    "qwen3.5:397b",
+			platform: PlatformQwen,
+			ok:       true,
 		},
 	}
 

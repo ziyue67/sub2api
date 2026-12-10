@@ -102,12 +102,10 @@ func (s *OpenAIGatewayService) DiagnoseModelAvailabilityForPlatform(
 			if isRetiredOpenAISubscriptionModel(&accounts[i], resolveOpenAIAccountUpstreamModelForRequest(&accounts[i], requestedModel, false)) {
 				diag.HasRetiredSubscriptionModel = true
 			}
-			supported := false
+			supported := accounts[i].IsModelSupportedInGroup(groupID, requestedModel)
 			if poolActive {
 				supported = accounts[i].IsModelAllowedInGroup(groupID, requestedModel) &&
 					openAISchedulingModelSupported(ctx, &accounts[i], requestedModel, false)
-			} else {
-				supported = accounts[i].IsModelSupportedInGroup(groupID, requestedModel)
 			}
 			diag.recordAccount(&accounts[i], supported, now)
 			if supported {

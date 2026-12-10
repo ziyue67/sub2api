@@ -486,6 +486,11 @@ func (s *OpenAIGatewayService) newOpenAIHTTPAccountFailoverError(
 }
 
 func (e *UpstreamFailoverError) preserveOpenAIOAuthBinding() {
+	// Keep the capacity-shed failover decision when the upstream wait exceeds
+	// the replay budget and the caller did not opt into a bounded pool retry.
+	if !e.RetryableOnSameAccount && !openAICapacityShedAllowsSameAccountRetry(e.UpstreamRetryAfter) {
+		return
+	}
 	e.Scope = GatewayFailureScopeRequest
 	e.RequestScopedTransient = true
 	e.RetryableOnSameAccount = true

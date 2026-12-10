@@ -4216,11 +4216,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 
 		account := selection.Account
-		wsAttemptCtx := ctx
-		if compositePoolAttemptPolicyApplies(c, apiKey) {
+		isPoolAttempt := compositePoolAttemptPolicyApplies(c, apiKey)
+		if isPoolAttempt {
 			attemptPolicyWS := evaluateCompositePoolAttemptPolicy(
 				ctx, h.billingCacheService, h.gatewayService, apiKey, subscription, account, wsRouteModel, false)
-			wsAttemptCtx = attemptPolicyWS.AttemptCtx
 			if attemptPolicyWS.Failure.denied() {
 				releaseCompositePoolSelection(selection)
 				if attemptPolicyWS.Failure.deniesPlatform() {
@@ -4363,9 +4362,10 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			return
 		}
 		ctx = rpmAdmission.forwardContext(ctx, account)
-		wsAttemptCtx = ctx
-		if compositePoolAttemptPolicyApplies(c, apiKey) {
-			wsAttemptCtx = compositePoolAttemptContext(ctx, account)
+		// Forwarding must inherit the latest admission and share its RPM reservation.
+		wsAttemptCtx := ctx
+		if isPoolAttempt {
+			wsAttemptCtx = compositePoolAttemptContext(wsAttemptCtx, account)
 		}
 		// Account selection starts a fresh upstream attempt. Clear any model
 		// captured by the previous failover account before credential lookup.
@@ -4854,8 +4854,13 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 
 		// WebSocket 首包可能很大，hash 必须在 hooks 外算成字符串，避免 AfterTurn 闭包保活请求体。
 		requestPayloadHash = service.HashUsageRequestPayload(wsFirstMessage)
-		if preemptCtx, cleanupPreempt, armed := h.gatewayService.BeginOpenAIWSIngressSessionPreemptionWithClient(wsAttemptCtx, c, account, wsFirstMessage, wsConn); armed {
-			wsAttemptCtx = preemptCtx
+		if preemptCtx, cleanupPreempt, armed := h.gatewayService.BeginOpenAIWSIngressSessionPreemptionWithClient(ctx, c, account, wsFirstMessage, wsConn); armed {
+			// Preemption belongs to the inbound connection across account retries.
+			ctx = preemptCtx
+			wsAttemptCtx = ctx
+			if isPoolAttempt {
+				wsAttemptCtx = compositePoolAttemptContext(wsAttemptCtx, account)
+			}
 			defer cleanupPreempt()
 		}
 

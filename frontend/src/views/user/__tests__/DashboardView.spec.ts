@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 
 import DashboardView from '../DashboardView.vue'
 
@@ -14,7 +15,7 @@ const { refreshUser, getDashboardStats, getDashboardTrend, getDashboardModels, g
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
-    user: { balance: 0 },
+    user: { id: 1, balance: 0 },
     isSimpleMode: false,
     refreshUser
   })
@@ -51,6 +52,7 @@ const dashboardStats = {
 
 const mountDashboard = () => mount(DashboardView, {
   global: {
+    plugins: [createPinia()],
     stubs: {
       AppLayout: { template: '<div><slot /></div>' },
       LoadingSpinner: true,

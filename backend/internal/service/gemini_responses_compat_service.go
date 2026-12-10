@@ -97,7 +97,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 		}
 		ctx = context.WithValue(ctx, geminiResponsesStrictAPIKeyContextKey{}, stored.StrictAPIKey)
 	}
-	adaptedBody, clientToolMapping, err := adaptResponsesClientToolsForAnthropic(resolvedBody)
+	adaptedBody, clientToolMapping, err := adaptResponsesClientToolsForAnthropic(filterDeepSeekRequest(resolvedBody, account))
 	if err != nil {
 		return nil, s.writeGeminiResponsesError(c, http.StatusBadRequest, "invalid_request_error", "", "", err.Error())
 	}
