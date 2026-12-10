@@ -143,6 +143,22 @@ type platformScopedSchedulerCache struct {
 	fakeSchedulerCache
 }
 
+// compositePoolAdmissionRepo gives the gateway an authoritative account reader
+// in addition to the scheduler snapshot used for selection.
+type compositePoolAdmissionRepo struct {
+	service.AccountRepository
+	accounts *fakeSchedulerCache
+}
+
+func (r compositePoolAdmissionRepo) GetByID(ctx context.Context, id int64) (*service.Account, error) {
+	return r.accounts.GetAccount(ctx, id)
+}
+
+func (r compositePoolAdmissionRepo) GetOpenAITurnAdmission(ctx context.Context, id int64) (*service.Account, *service.Account, error) {
+	account, err := r.GetByID(ctx, id)
+	return account, nil, err
+}
+
 func (f *platformScopedSchedulerCache) GetSnapshot(_ context.Context, bucket service.SchedulerBucket) ([]*service.Account, bool, error) {
 	out := make([]*service.Account, 0, len(f.accounts))
 	for _, account := range f.accounts {
@@ -187,7 +203,7 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 	)
 
 	openAIGatewayService := service.NewOpenAIGatewayService(
-		nil,
+		compositePoolAdmissionRepo{accounts: &schedulerCache.fakeSchedulerCache},
 		nil,       // proxyRepo
 		usageRepo, // usageLogRepo：委派链结果按 OpenAI 计费链入账
 		nil, nil, nil, nil, nil,
@@ -234,12 +250,13 @@ func (h *compositePoolMessagesHarness) newRequest(t *testing.T, path, body strin
 	c.Request = req
 
 	apiKey := &service.APIKey{
-		ID:      41012,
-		UserID:  41013,
-		GroupID: &h.group.ID,
-		Status:  service.StatusActive,
-		User:    &service.User{ID: 41013, Concurrency: 10, Balance: 100},
-		Group:   h.group,
+		ID:               41012,
+		AllowLongContext: true,
+		UserID:           41013,
+		GroupID:          &h.group.ID,
+		Status:           service.StatusActive,
+		User:             &service.User{ID: 41013, Concurrency: 10, Balance: 100},
+		Group:            h.group,
 	}
 	c.Set(string(middleware2.ContextKeyAPIKey), apiKey)
 	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: apiKey.UserID, Concurrency: 10})

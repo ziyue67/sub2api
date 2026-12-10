@@ -182,7 +182,6 @@ func AnalyzeToolContinuationSignals(reqBody map[string]any) ToolContinuationSign
 				signals.HasToolCallContext = true
 			}
 		case isCodexToolCallOutputItemType(itemType) && !isStandaloneResponseInputMap(itemMap):
-			signals.HasFunctionCallOutput = true
 			callID, _ := itemMap["call_id"].(string)
 			callID = strings.TrimSpace(callID)
 			name, _ := itemMap["name"].(string)
@@ -324,7 +323,6 @@ func AnalyzeToolCallOutputContextCoverageBytes(body []byte) ToolCallOutputContex
 		itemType := item.Get("type").String()
 		switch {
 		case isCodexToolCallOutputItemType(itemType) && !isStandaloneResponseInput(item):
-			coverage.HasFunctionCallOutput = true
 			callID := strings.TrimSpace(item.Get("call_id").String())
 			if isStandaloneNamedFunctionCallOutput(itemType, callID, item.Get("name").String()) {
 				return

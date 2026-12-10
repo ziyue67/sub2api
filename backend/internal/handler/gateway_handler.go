@@ -2064,25 +2064,6 @@ func defaultModelIDsForPlatform(platform string) []string {
 	}
 }
 
-func mergeModelIDs(primary, secondary []string) []string {
-	seen := make(map[string]struct{}, len(primary)+len(secondary))
-	merged := make([]string, 0, len(primary)+len(secondary))
-	for _, models := range [][]string{primary, secondary} {
-		for _, model := range models {
-			model = strings.TrimSpace(model)
-			if model == "" {
-				continue
-			}
-			if _, ok := seen[model]; ok {
-				continue
-			}
-			seen[model] = struct{}{}
-			merged = append(merged, model)
-		}
-	}
-	return merged
-}
-
 // AntigravityModels 返回 Antigravity 支持的全部模型
 // GET /antigravity/models
 // 分组级模型白名单开启时按白名单过滤。

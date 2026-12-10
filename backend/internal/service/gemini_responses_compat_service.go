@@ -81,7 +81,7 @@ func (s *GeminiMessagesCompatService) ForwardAsResponses(
 		return nil, s.writeGeminiResponsesError(c, http.StatusBadRequest, "invalid_request_error", "", "", err.Error())
 	}
 
-	adaptedBody, clientToolMapping, err := adaptResponsesClientToolsForAnthropic(resolvedBody)
+	adaptedBody, clientToolMapping, err := adaptResponsesClientToolsForAnthropic(filterDeepSeekRequest(resolvedBody, account))
 	if err != nil {
 		return nil, s.writeGeminiResponsesError(c, http.StatusBadRequest, "invalid_request_error", "", "", err.Error())
 	}
@@ -175,6 +175,9 @@ func geminiResponseToResponses(
 	rawData []byte,
 	usageOverride *ClaudeUsage,
 ) (*apicompat.ResponsesResponse, *ClaudeUsage, error) {
+	if geminiResp["error"] != nil || extractGeminiFinishReason(geminiResp) == "" {
+		return nil, nil, fmt.Errorf("gemini response has no valid completion result")
+	}
 	claudeRespMap, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, rawData, true)
 	if usageOverride != nil && (usageOverride.InputTokens > 0 || usageOverride.OutputTokens > 0 || usageOverride.CacheReadInputTokens > 0) {
 		usage = usageOverride

@@ -128,9 +128,9 @@ func TestProviderProfilesUseOpenAIGateway(t *testing.T) {
 func TestProviderProfileAccountPredicatesMatchLegacy(t *testing.T) {
 	for _, platform := range platformProbeValues {
 		account := &Account{Platform: platform, Type: AccountTypeAPIKey}
-		// Cline 只有 Chat Completions 一个端点，按入站协议分流（其余入站转换）。
-		require.Equal(t, legacyIsCNProvider(platform) || platform == PlatformCline || platform == PlatformMistral || platform == PlatformQwen, account.RoutesProtocolByInbound(), platform)
-		require.Equal(t, legacyIsCNProvider(platform) || platform == PlatformOpenCodeGo || platform == PlatformCommandCode || platform == PlatformCline || platform == PlatformMistral || platform == PlatformQwen, account.IsMultiProtocolAPIKey(), platform)
+		// Cline and Ollama Cloud both choose the upstream protocol using the inbound protocol.
+		require.Equal(t, legacyIsCNProvider(platform) || platform == PlatformCline || platform == PlatformMistral || platform == PlatformQwen || platform == PlatformOllamaCloud, account.RoutesProtocolByInbound(), platform)
+		require.Equal(t, legacyIsCNProvider(platform) || platform == PlatformOpenCodeGo || platform == PlatformCommandCode || platform == PlatformCline || platform == PlatformMistral || platform == PlatformQwen || platform == PlatformOllamaCloud, account.IsMultiProtocolAPIKey(), platform)
 	}
 	var nilAccount *Account
 	require.False(t, nilAccount.RoutesProtocolByInbound())

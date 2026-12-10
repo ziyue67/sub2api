@@ -78,7 +78,6 @@ func sanitizeOpenAIResponsesOrphanToolOutputs(reqBody map[string]any, input []an
 			callID,
 			firstNonEmptyString(item["name"]),
 		) {
-			normalized = append(normalized, rawItem)
 			continue
 		}
 		if _, matched := contextIDs[callID]; matched {

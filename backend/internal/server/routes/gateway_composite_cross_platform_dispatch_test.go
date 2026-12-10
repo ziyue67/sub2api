@@ -164,6 +164,11 @@ func (r *compositeDispatchAccountRepo) schedulable() []service.Account {
 	return out
 }
 
+func (r *compositeDispatchAccountRepo) GetOpenAITurnAdmission(ctx context.Context, id int64) (*service.Account, *service.Account, error) {
+	account, err := r.GetByID(ctx, id)
+	return account, nil, err
+}
+
 func (r *compositeDispatchAccountRepo) GetByID(_ context.Context, id int64) (*service.Account, error) {
 	for _, account := range r.accounts {
 		if account.ID == id {

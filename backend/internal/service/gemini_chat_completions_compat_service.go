@@ -935,6 +935,11 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 		}
 		if err != nil {
 			if opts.protocol == geminiOpenAIProtocolResponses {
+				if finishReason != "" && c.Request.Context().Err() != nil {
+					// Finish reason and usage have arrived. Complete the cached
+					// response so cancellation cannot discard billable output.
+					break
+				}
 				code := "stream_read_error"
 				if errors.Is(err, errAnthropicNativeStreamIdle) {
 					code = "stream_timeout"
@@ -951,10 +956,6 @@ func (s *GeminiMessagesCompatService) handleOpenAIStreamingResponseFromGemini(
 	}
 
 	if opts.protocol == geminiOpenAIProtocolResponses {
-		if c.Request.Context().Err() != nil {
-			clientDisconnect = true
-			return streamResult(), c.Request.Context().Err()
-		}
 		if finishReason == "" {
 			err := errors.New("gemini stream ended before finishReason")
 			return failResponses(err, "incomplete_stream", err.Error())

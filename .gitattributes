@@ -20,3 +20,6 @@ backend/migrations/*.sql text eol=lf
 
 # Dockerfile
 Dockerfile text eol=lf
+
+# Preserve the bytes checked by the ModelTrace manifest.
+backend/internal/pkg/modeltrace/data/unified_bank.json text eol=lf

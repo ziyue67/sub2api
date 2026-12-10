@@ -188,7 +188,7 @@ func (s *GatewayService) DiagnoseModelAvailabilityForPlatform(
 			diag.HasAccountsInPool = true
 			supported := false
 			if poolActive {
-				supported = s.gatewaySchedulingModelSupported(ctx, &accounts[i], requestedModel)
+				supported = s.gatewaySchedulingModelSupportedInGroup(ctx, groupID, &accounts[i], requestedModel)
 			} else {
 				supported = s.isModelSupportedByAccountWithContext(ctx, &accounts[i], requestedModel)
 			}

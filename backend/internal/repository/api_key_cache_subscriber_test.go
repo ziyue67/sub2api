@@ -17,10 +17,18 @@ func TestAPIKeyCacheSubscriber_BlocksUntilContextCancellation(t *testing.T) {
 	defer func() { _ = client.Close() }()
 	cache := NewAPIKeyCache(client)
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	received := make(chan string, 1)
 	returned := make(chan error, 1)
 	go func() {
-		returned <- cache.SubscribeAuthCacheInvalidation(ctx, func(value string) { received <- value })
+		returned <- cache.SubscribeAuthCacheInvalidation(ctx, func(value string) {
+			// The publisher retries until the subscriber is ready. A duplicate
+			// must not block the callback after the test stops consuming.
+			select {
+			case received <- value:
+			default:
+			}
+		})
 	}()
 
 	var value string

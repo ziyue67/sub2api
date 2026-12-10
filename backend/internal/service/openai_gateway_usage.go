@@ -252,10 +252,6 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	if result.UsageUnavailable && !(result.ImageCount > 0 && input.APIKey != nil && imageMinimumCharge(input.APIKey.Group, input.OriginalModel, result.Model) > 0) {
 		return errors.New("upstream usage unavailable; token usage was not recorded and request was not billed")
 	}
-	if s.rateLimitService != nil && input.Account != nil && input.Account.Platform == PlatformOpenAI {
-		s.rateLimitService.ResetOpenAI403Counter(ctx, input.Account.ID)
-	}
-
 	apiKey := input.APIKey
 	user := input.User
 	account := input.Account
@@ -326,6 +322,23 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	// Use the rewrite captured during forwarding, never current key settings:
 	// skipped endpoints and policy changes after admission retain their price.
 	requestedBillingModel, billingModel, billingModels := openAIUsageBillingModels(result, input.ChannelUsageFields)
+	if apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite {
+		concreteModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
+		if explicitModel := strings.TrimSpace(result.BillingModel); explicitModel != "" {
+			concreteModel = explicitModel
+		}
+		upstreamModel := strings.TrimSpace(result.UpstreamModel)
+		if upstreamModel != "" && strings.EqualFold(concreteModel, strings.TrimSpace(result.Model)) &&
+			!strings.EqualFold(concreteModel, upstreamModel) &&
+			(s.billingService == nil || !s.billingService.HasIdentifiedPositiveTokenPricing(concreteModel)) {
+			concreteModel = upstreamModel
+		}
+		if concreteModel != "" && concreteModel != billingModel &&
+			!compositeAliasHasExplicitChannelPrice(s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey), billingModel) {
+			billingModel = concreteModel
+			billingModels = usageBillingModelCandidates(billingModel, billingModels...)
+		}
+	}
 	billingModels = s.filterCNProviderBillingModelCandidates(ctx, account, apiKey, billingModels)
 	requestedServiceTier := optionalStringValue(result.ServiceTier)
 	var tierPricing *ModelPricing

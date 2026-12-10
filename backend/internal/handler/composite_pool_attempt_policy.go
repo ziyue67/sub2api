@@ -458,10 +458,10 @@ func (h *GatewayHandler) recordDelegatedCyberPolicyIfMarked(c *gin.Context, apiK
 // 错误是否已告知客户端：委派 OpenAI 网关链时用该链的判定（上游 response.failed /
 // cyber 原始错误体已透传），避免 generic 判定把流式响应当作未告知再追加错误帧。
 func compositePoolDelegatedForwardErrorAlreadyCommunicated(c *gin.Context, delegated bool, writerSizeBeforeForward int, err error) bool {
-	if delegated {
-		return openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
+	if gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err) {
+		return true
 	}
-	return gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
+	return delegated && openAIForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
 }
 
 // submitDelegatedOpenAIUsage 用 OpenAI 网关计费链记录池委派结果：委派链产出的是
