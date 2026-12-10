@@ -1949,7 +1949,9 @@ func (a *Account) GetAPIProtocol() string {
 	case APIProtocolChatCompletions:
 		return APIProtocolChatCompletions
 	case APIProtocolAnthropic:
-		if a.IsCNProvider() || a.providerSupportsProtocol(APIProtocolAnthropic) {
+		// Inbound-routed providers can opt into a native Anthropic endpoint.
+		// Keep model-routed providers on their existing protocol rules.
+		if a.IsCNProvider() || (a.RoutesProtocolByInbound() && a.providerSupportsProtocol(APIProtocolAnthropic)) {
 			return APIProtocolAnthropic
 		}
 	case APIProtocolResponses:
