@@ -7,7 +7,7 @@ export const OPENAI_CC_SWITCH_CODEX_MODEL = 'gpt-6.1-sol'
 
 export const GROK_CC_SWITCH_MODEL = 'grok-4.5'
 
-export type CcSwitchClientType = 'claude' | 'gemini'
+export type CcSwitchClientType = 'claude' | 'gemini' | 'codex-http' | 'codex-websocket'
 
 export interface CcSwitchImportConfig {
   app: string
@@ -119,6 +119,9 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     // Authenticate with the provider's bearer token rather than the OpenAI login store.
     // A ChatGPT login would send its own token; missing stored credentials can skip
     // model_catalog_url discovery. CC Switch refills the provider token with apiKey.
+    const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
+      ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
+      : ''
     const model = escapeTomlBasicString(config.model ?? OPENAI_CC_SWITCH_CODEX_MODEL)
     const toml = `model_provider = "sub2api"
 model = "${model}"
@@ -132,7 +135,7 @@ name = "${escapeTomlBasicString(input.providerName)}"
 base_url = "${escapeTomlBasicString(config.endpoint)}"
 model_catalog_url = "${escapeTomlBasicString(buildCodexModelCatalogUrl(config.endpoint))}"
 wire_api = "responses"
-${buildCodexApiKeyAuthConfig(input.apiKey)}
+${transport}${buildCodexApiKeyAuthConfig(input.apiKey)}
 `
     entries.push(['config', encodeUtf8Base64(JSON.stringify({
       auth: { OPENAI_API_KEY: input.apiKey },

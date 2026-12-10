@@ -10,14 +10,17 @@ import (
 // ProbeAPIKeyGroup checks scheduler eligibility without reserving slots,
 // registering sessions, setting account errors, or binding sticky accounts.
 func (s *GatewayService) ProbeAPIKeyGroup(ctx context.Context, group *Group, model, kind string) (APIKeyGroupAvailability, error) {
-	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted && (group == nil || group.ID != primary) {
+	if group == nil {
+		return APIKeyGroupAvailability{}, nil
+	}
+	if primary, restricted := primaryOnlyGroupFromContext(ctx); restricted && group.ID != primary {
 		return APIKeyGroupAvailability{}, nil
 	}
 	ctx = s.withGroupContext(ctx, group)
 	platform, forced := PlatformDeepseek, true
 	var fileOwner int64
 	if kind == DeepseekToolsGroupKind {
-		if group == nil || group.Platform != PlatformDeepseek && group.Platform != PlatformComposite {
+		if group.Platform != PlatformDeepseek && group.Platform != PlatformComposite {
 			return APIKeyGroupAvailability{}, nil
 		}
 		if fileID, ok := ctx.Value(deepseekGroupFileKey{}).(string); ok {
@@ -30,20 +33,14 @@ func (s *GatewayService) ProbeAPIKeyGroup(ctx context.Context, group *Group, mod
 		}
 	} else {
 		var err error
-		platform, forced, err = s.resolvePlatform(ctx, &group.ID, group, model)
+		ctx, platform, forced, err = s.resolvePlatform(ctx, &group.ID, group, model)
 		if err != nil {
 			return APIKeyGroupAvailability{}, nil
 		}
 		if group.Platform == PlatformComposite {
-			decision, ok, err := s.resolveCompositeRouteDecision(ctx, group, model, CompositeRouteEndpointAny)
-			if err != nil {
-				return APIKeyGroupAvailability{}, err
+			if upstreamModel, ok := ResolvedUpstreamModelFromContext(ctx); ok {
+				model = upstreamModel
 			}
-			if !ok {
-				return APIKeyGroupAvailability{}, nil
-			}
-			model = decision.UpstreamModel
-			ctx = WithCompositeRouteDecision(ctx, decision)
 		}
 	}
 	if kind == "token" {
