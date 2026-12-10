@@ -261,7 +261,7 @@ func TestAdminRoutePolicyAuthenticationContract(t *testing.T) {
 				{"PUT", "/api/v1/admin/accounts/1/cost-guard", false, false, true},
 				{"GET", "/api/v1/admin/settings", false, false, true},
 				{"GET", "/api/v1/admin/settings/admin-api-keys", false, false, false},
-				{"GET", "/api/v1/admin/accounts/data", true, false, true},
+				{"GET", "/api/v1/admin/accounts/data", false, false, true},
 				{"POST", "/api/v1/admin/system/restart", false, false, true},
 				{"GET", "/api/v1/admin/payment/orders", false, false, true},
 			} {
@@ -287,7 +287,7 @@ func TestAdminRoutePolicyAuthenticationContract(t *testing.T) {
 func TestAdminRoutePolicySensitiveContracts(t *testing.T) {
 	policies := readRoutePolicies(t)
 	for _, key := range []string{
-		"GET /api/v1/admin/accounts/data", "POST /api/v1/admin/accounts/:id/export-session",
+		"GET /api/v1/admin/accounts/data", "POST /api/v1/admin/accounts/data", "POST /api/v1/admin/accounts/:id/export-session",
 		"GET /api/v1/admin/accounts/:id/export-session/:task_id/download", "GET /api/v1/admin/proxies/data",
 		"GET /api/v1/admin/backups/:id/download-url", "POST /api/v1/admin/settings/admin-api-keys",
 		"POST /api/v1/admin/settings/admin-api-keys/:id/rotate",

@@ -24,7 +24,7 @@
 
 账号/代理导出、会话导出与下载、备份下载、管理 Key 变更已有路由级 step-up，敏感合同测试单独锁定。`step_up_enabled` 默认关闭；开启时机器凭据不能通过 step-up。全权 Key 仍无法管理管理 Key 本身。普通只读管理页不会因本项新增 2FA 提示。
 
-账号 TOTP 轮换/恢复/导出是独立业务能力，清单标为 `secret`，不会冒充已经挂 step-up：现状是管理认证、observer 拒绝及 `rotationPrivate` 防缓存，worker 使用独立 token。进程 restart/update/rollback 标为 `dangerous`，按已有管理认证执行；本项没有重定这些历史策略。条件 step-up 的行为回归位于 `user_handler_role_stepup_test.go` 和 `setting_handler_stepup_switch_test.go`，真实 factor/grant、开关关闭及机器凭据拒绝回归位于 `middleware/step_up_test.go`。
+账号 TOTP 轮换、重试、恢复导入与导出均要求路由级 step-up。状态查询仍由管理认证与 observer 限制保护，`rotationPrivate` 禁止缓存，worker 使用独立 token。进程 restart/update/rollback 标为 `dangerous`，按已有管理认证执行；本项没有重定这些历史策略。条件 step-up 的行为回归位于 `user_handler_role_stepup_test.go` 和 `setting_handler_stepup_switch_test.go`，真实 factor/grant、开关关闭及机器凭据拒绝回归位于 `middleware/step_up_test.go`。
 
 MCP 私有路由树使用 `managementmcp.DispatchAuth(true)`，不复用 admin API Key 准入。`TestAdminRoutePolicyMCPTools` 核对每个 admin tool 的目标都已分类；已有 `TestMCPToolCatalogTargetsRegisteredManagementRoutes` 核对真实注册与传输未认证拒绝，`TestMCPDispatchAuthCannotBeForgedOrUsedForAnotherRoute` 等覆盖 dispatch 身份、scope、只读限制、精确 method/path 绑定。工具目录不等于公开所有管理路由，step-up 对 MCP 仍按机器凭据拒绝。
 
