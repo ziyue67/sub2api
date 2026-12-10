@@ -114,7 +114,13 @@ func testDatabaseOutboxHTTPRevocation(t *testing.T, scenario outboxHTTPScenario)
 	t.Helper()
 	require.False(t, scenario.rejectDelete && scenario.rejectPublish, "inject exactly one Redis command failure per scenario")
 	require.False(t, scenario.crashClaim && (scenario.rejectDelete || scenario.rejectPublish), "keep claim crash and Redis command failure checkpoints separate")
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	budget := 2 * time.Minute
+	if scenario.crashClaim {
+		// Container setup, the original claim lease, and the delayed safety pass
+		// share this context. Leave time to verify the final database state.
+		budget = 3 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	defer cancel()
 	// A failed one-shot Docker query cannot identify a transient daemon issue.
 	// Retry only this read-only query within fixed deadlines, recording safe
