@@ -208,10 +208,10 @@ func (f *attemptPolicyRPMCache) IncrementUserRPM(context.Context, int64) (int, e
 	return f.user, nil
 }
 
-func (f *attemptPolicyRPMCache) total() int {
+func (f *attemptPolicyRPMCache) counts() (group, user int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.group + f.user
+	return f.group, f.user
 }
 
 type attemptPolicyUserRepo struct {
@@ -592,8 +592,9 @@ func TestCompositePoolAttemptPolicyDenyDoesNotDoubleCountRPM(t *testing.T) {
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	require.Len(t, upstream.hosts(), 1, "failover via policy mask must end in exactly one paid attempt")
-	require.Equal(t, 1, rpmCache.total(),
-		"RPM must be counted once at admission; policy deny re-selection must not re-run CheckBillingEligibility")
+	groupRPM, userRPM := rpmCache.counts()
+	require.Equal(t, 1, groupRPM, "re-selection must not repeat the group RPM increment")
+	require.Equal(t, 1, userRPM, "re-selection must not repeat the user RPM increment")
 }
 
 // ── 4) 公开模型 → 选中平台渠道映射 → 账号 mapping，按 attempt 独立 ───────────
