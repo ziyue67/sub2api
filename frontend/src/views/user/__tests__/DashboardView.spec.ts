@@ -17,6 +17,8 @@ vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
     user: { id: 1, balance: 0 },
     isSimpleMode: false,
+    isAuthenticated: true,
+    $onAction: () => () => undefined,
     refreshUser
   })
 }))
@@ -88,11 +90,11 @@ describe('user DashboardView', () => {
     const wrapper = mountDashboard()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('dashboard.loadFailed')
+    expect(wrapper.get('[data-testid="summary-error"]').text()).toContain('dashboard.summaryLoadError')
     expect(wrapper.find('[data-testid="dashboard-stats"]').exists()).toBe(false)
 
     getDashboardStats.mockResolvedValueOnce(dashboardStats)
-    await wrapper.get('button').trigger('click')
+    await wrapper.get('[data-testid="summary-error"] button').trigger('click')
     await flushPromises()
 
     expect(wrapper.find('[data-testid="dashboard-stats"]').exists()).toBe(true)
