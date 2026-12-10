@@ -437,7 +437,7 @@ func TestOpenAICompositePool_ClaimsPredicateGatesPoolMembership(t *testing.T) {
 	require.True(t, openAISchedulingModelSupported(context.Background(), &kimiAccount, "deepseek-chat", false))
 
 	// 资格检查命名否决点。
-	reason := openAICompatibleAccountEligibilityFailureReason(poolCtx, &kimiAccount, PlatformOpenAI, "deepseek-chat", false, "")
+	reason := openAICompatibleAccountEligibilityFailureReason(poolCtx, &kimiAccount, nil, PlatformOpenAI, "deepseek-chat", false, "")
 	require.Equal(t, "model_not_supported", reason)
 
 	// 选号层：kimi 被过滤，deepseek 入选。
