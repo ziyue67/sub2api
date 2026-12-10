@@ -177,6 +177,11 @@ func (s *OpenAIGatewayService) doOpenAIProxyAttempt(req *http.Request, account *
 			return markOpenAIResponseEgress(resp, req, target.proxyID), err
 		}
 	}
+	// Apply Codex compression to the final native request body after plugins.
+	// Each proxy attempt owns a copy of the request, keeping its replay body intact.
+	if err = applyCodexRequestCompression(req, account); err != nil {
+		return nil, err
+	}
 	resp, err = s.httpUpstream.Do(req, target.url, account.ID, account.Concurrency)
 	if options, ok := pelicanTestOptionsFromContext(req.Context()); ok && options.nativeOAuthTransport != nil && !IsAstraSourceAcquisition(req.Context()) {
 		// Fail-open ticket admission may still send natively. Check the final
