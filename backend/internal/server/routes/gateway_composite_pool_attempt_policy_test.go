@@ -268,8 +268,11 @@ func (c *attemptPolicyStickyCache) RefreshSessionTTL(context.Context, int64, str
 func (c *attemptPolicyStickyCache) DeleteSessionAccountID(_ context.Context, groupID int64, sessionHash string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.deleteCnt++
-	delete(c.bindings, fmt.Sprintf("%d:%s", groupID, sessionHash))
+	key := fmt.Sprintf("%d:%s", groupID, sessionHash)
+	if _, exists := c.bindings[key]; exists {
+		c.deleteCnt++
+	}
+	delete(c.bindings, key)
 	return nil
 }
 
@@ -408,8 +411,12 @@ func newCompositePoolAttemptPolicyRouter(t *testing.T, in attemptPolicyRouterInp
 
 	billingService := service.NewBillingService(cfg, nil)
 	pricingResolver := service.NewModelPricingResolver(nil, billingService)
+	var rpmCache service.UserRPMCache
+	if in.rpmCache != nil {
+		rpmCache = in.rpmCache
+	}
 	billingCache := service.NewBillingCacheService(
-		in.quotaCache, nil, nil, nil, in.rpmCache, nil, cfg, &attemptPolicyQuotaRepo{})
+		in.quotaCache, nil, nil, nil, rpmCache, nil, cfg, &attemptPolicyQuotaRepo{})
 	concurrencyService := service.NewConcurrencyService(&compositeDispatchConcurrencyCache{})
 	deferred := &service.DeferredService{}
 
@@ -429,7 +436,7 @@ func newCompositePoolAttemptPolicyRouter(t *testing.T, in attemptPolicyRouterInp
 
 	handlers := &handler.Handlers{
 		Gateway: handler.NewGatewayHandler(
-			genericGateway, nil, nil, nil, nil,
+			genericGateway, openAIGateway, nil, nil, nil,
 			concurrencyService, billingCache, nil, nil, nil, nil, nil, nil,
 			cfg, nil,
 		),
