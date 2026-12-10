@@ -383,6 +383,8 @@ func newCompositePoolAttemptPolicyRouter(t *testing.T, in attemptPolicyRouterInp
 	}
 
 	cfg := &config.Config{RunMode: config.RunModeStandard}
+	// Isolate composite routing policy from encrypted-agent recovery policy.
+	cfg.Gateway.OpenAILegacyCompatibilityMode = true
 	cfg.Default.RateMultiplier = 1
 	cfg.Gateway.MaxBodySize = 1024 * 1024
 	cfg.Gateway.TextMaxBodySize = 1024 * 1024

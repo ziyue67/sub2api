@@ -268,6 +268,8 @@ func newCompositePoolPolicyTestRouter(t *testing.T, in poolPolicyRouterInput) (*
 	compositeResolver := service.NewCompositeRouteResolver(nil)
 
 	cfg := &config.Config{RunMode: config.RunModeSimple}
+	// Isolate composite routing policy from encrypted-agent recovery policy.
+	cfg.Gateway.OpenAILegacyCompatibilityMode = true
 	cfg.Gateway.MaxBodySize = 1024 * 1024
 	cfg.Gateway.TextMaxBodySize = 1024 * 1024
 	cfg.Gateway.MaxAccountSwitches = 3
