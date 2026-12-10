@@ -95,7 +95,7 @@ func TestGatewayMessagesClaudeInitialSafetyRejection(t *testing.T) {
 						ID: id, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
 						Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: i,
 						Credentials:   map[string]any{"api_key": "synthetic-key"},
-						Extra:         map[string]any{"anthropic_passthrough": passthrough, "claude_tool_text_recovery": !tc.disabled},
+						Extra:         map[string]any{"anthropic_passthrough": passthrough, "anthropic_payload_passthrough": passthrough, "claude_tool_text_recovery": !tc.disabled},
 						AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: groupID}},
 					})
 				}

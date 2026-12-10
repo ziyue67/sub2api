@@ -130,7 +130,7 @@ func TestAnthropic413MessagesHTTP(t *testing.T) {
 							ID: id, Name: "synthetic-413", Platform: service.PlatformAnthropic, Type: variant.accountType,
 							Status: service.StatusActive, Schedulable: true, Concurrency: 1,
 							Credentials:   map[string]any{"api_key": "fixture-key", "access_token": "fixture-token"},
-							Extra:         map[string]any{"anthropic_passthrough": variant.passthrough},
+							Extra:         map[string]any{"anthropic_passthrough": variant.passthrough, "anthropic_payload_passthrough": variant.passthrough},
 							AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: groupID}},
 						}
 						if variant.omit413 {

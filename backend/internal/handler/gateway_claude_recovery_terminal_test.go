@@ -170,7 +170,7 @@ func runTerminalRecoveryHandler(t *testing.T, passthrough, enabled bool, steps .
 			ID: id, Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey,
 			Status: service.StatusActive, Schedulable: true, Concurrency: 1, Priority: i,
 			Credentials:   map[string]any{"api_key": "synthetic-key"},
-			Extra:         map[string]any{"anthropic_passthrough": passthrough, "claude_tool_text_recovery": enabled},
+			Extra:         map[string]any{"anthropic_passthrough": passthrough, "anthropic_payload_passthrough": passthrough, "claude_tool_text_recovery": enabled},
 			AccountGroups: []service.AccountGroup{{AccountID: id, GroupID: groupID}},
 		})
 	}

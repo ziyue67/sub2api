@@ -243,7 +243,7 @@ func runGatewayMessagesStickyWritebackAfterForward(t *testing.T, passthrough boo
 						Status: service.StatusActive, Schedulable: schedulable, Concurrency: 1, Priority: priority,
 						RateMultiplier: &rate,
 						Credentials:    map[string]any{"api_key": "test-key"},
-						Extra:          map[string]any{"anthropic_passthrough": passthrough},
+						Extra:          map[string]any{"anthropic_passthrough": passthrough, "anthropic_payload_passthrough": passthrough},
 						AccountGroups:  []service.AccountGroup{{AccountID: id, GroupID: groupID}},
 					}
 				}
