@@ -131,6 +131,39 @@ func TestCheckMigrationsFSBusyLock(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestCheckMigrationsFSRetiredForkHistory(t *testing.T) {
+	const reservation = "235_gateway_balance_reservations.sql"
+	const reasoning = "238_add_group_hide_reasoning_content.sql"
+	for _, tc := range []struct {
+		name            string
+		reservationHash string
+		reasoningHash   string
+		wantError       string
+	}{
+		{"original checksums", "88212207d6c6a72d85873c8b76490fbebe603e6dace0790b38238f6e377df037", "41bf890fa7c86c6b550d2c44464b028fc47537a09931853d9332389d1cd384c6", ""},
+		{"reservation mismatch", "unexpected", "41bf890fa7c86c6b550d2c44464b028fc47537a09931853d9332389d1cd384c6", reservation},
+		{"reasoning mismatch", "88212207d6c6a72d85873c8b76490fbebe603e6dace0790b38238f6e377df037", "unexpected", reasoning},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer func() { _ = db.Close() }()
+			expectReadOnlyMigrationCheck(mock)
+			mock.ExpectQuery("SELECT filename, checksum FROM schema_migrations").
+				WillReturnRows(sqlmock.NewRows([]string{"filename", "checksum"}).
+					AddRow(reservation, tc.reservationHash).AddRow(reasoning, tc.reasoningHash))
+			mock.ExpectRollback()
+			err = checkMigrationsFS(context.Background(), db, fstest.MapFS{})
+			if tc.wantError == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, "retired migration "+tc.wantError+" checksum mismatch")
+			}
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 // Every historical exception must stay bound to actual embedded bytes. Changed
 // SQL needs the current row as well; a verified old name alone is insufficient.
 func TestCheckMigrationsFSAllForkRenames(t *testing.T) {
