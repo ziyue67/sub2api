@@ -192,9 +192,15 @@ func ApplyMigrations(ctx context.Context, db *sql.DB) error {
 	return applyMigrationsFS(ctx, db, migrations.FS)
 }
 
+// These migrations shipped in older fork builds and are no longer embedded.
+// Recognize their original SQL checksums without recreating retired schema.
+var retiredMigrationChecksums = map[string]string{
+	"235_gateway_balance_reservations.sql":     "88212207d6c6a72d85873c8b76490fbebe603e6dace0790b38238f6e377df037",
+	"238_add_group_hide_reasoning_content.sql": "41bf890fa7c86c6b550d2c44464b028fc47537a09931853d9332389d1cd384c6",
+}
+
 // CheckMigrations performs a read-only comparison between the embedded
-// migration set and schema_migrations. Unknown history fails closed; only
-// checksum-verified renames and the existing checksum allowlist are accepted.
+// migration set and schema_migrations. Unknown history fails closed.
 func CheckMigrations(ctx context.Context, db *sql.DB) error {
 	if db == nil {
 		return errors.New("nil sql db")
@@ -278,10 +284,17 @@ func checkMigrationsFS(ctx context.Context, db *sql.DB, fsys fs.FS) error {
 		}
 	}
 	var unknown []string
-	for name := range applied {
-		if !recognized[name] {
-			unknown = append(unknown, name)
+	for name, checksum := range applied {
+		if recognized[name] {
+			continue
 		}
+		if expected, retired := retiredMigrationChecksums[name]; retired {
+			if checksum != expected {
+				return fmt.Errorf("retired migration %s checksum mismatch (db=%s expected=%s)", name, checksum, expected)
+			}
+			continue
+		}
+		unknown = append(unknown, name)
 	}
 	sort.Strings(unknown)
 	if len(unknown) > 0 {
