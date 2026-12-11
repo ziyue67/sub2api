@@ -330,6 +330,8 @@ type APIKeyService struct {
 	regionalAuthRuntime       *regionalSchedulerRuntime
 	apiKeyRepo                APIKeyRepository
 	userRepo                  UserRepository
+	groupRouteQuality         *GroupRouteQualityCache
+	groupQualityActive        atomic.Int32
 	groupRouter               APIKeyGroupRouter
 	securityPenalties         *SecurityPenaltyService
 	groupRepo                 GroupRepository
@@ -1693,6 +1695,27 @@ func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (ma
 	rates, err := s.userGroupRateRepo.GetByUserID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user group rates: %w", err)
+	}
+	agentRates, err := s.GetAgentSellingMultipliers(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	if len(agentRates) > 0 && rates == nil {
+		rates = map[int64]float64{}
+	}
+	for id, factor := range agentRates {
+		base, ok := rates[id]
+		if !ok {
+			if s.groupRepo == nil {
+				return nil, fmt.Errorf("group pricing unavailable for %d", id)
+			}
+			g, e := s.groupRepo.GetByID(ctx, id)
+			if e != nil {
+				return nil, e
+			}
+			base = g.RateMultiplier
+		}
+		rates[id] = base * factor
 	}
 	return rates, nil
 }

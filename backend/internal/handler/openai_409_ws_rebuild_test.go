@@ -157,7 +157,7 @@ func logReadableWSDispatchFailure(t *testing.T, h *openAIWSPassthroughHandlerHar
 	}, 3*time.Second, 5*time.Millisecond, "expected one actual failed B dispatch")
 	entries := h.requestLogs.FilterMessage("openai.websocket_proxy_failed").All()
 	require.Equal(t, int64(2), entries[0].ContextMap()["account_id"])
-	// The logger records a redacted message. The close frame carries the protocol status.
+	// Production logs intentionally keep only the redacted string, never the raw error object.
 	reported, ok := entries[0].ContextMap()["error"].(string)
 	require.True(t, ok)
 	require.NotEmpty(t, reported)

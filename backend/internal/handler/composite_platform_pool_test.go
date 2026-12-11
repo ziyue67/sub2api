@@ -173,8 +173,8 @@ func TestBindOpenAIReasoningEffortPolicyForMessagesRequestPool(t *testing.T) {
 	// 池 + 显式 effort：绑定组策略。
 	c, apiKey := newCompositePoolTestContext(t, "/v1/messages", service.PlatformDeepseek, service.PlatformOpenCodeGo)
 	apiKey.Group.MaxReasoningEffort = "medium"
-	_, err := prepareOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, explicit)
-	require.NoError(t, err)
+	_, prepareErr := prepareOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, explicit)
+	require.NoError(t, prepareErr)
 	capped, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(c.Request.Context(), explicit)
 	require.NoError(t, err)
 	require.True(t, changed, "pool messages bind must carry the group policy for the bridge to apply")
@@ -182,8 +182,8 @@ func TestBindOpenAIReasoningEffortPolicyForMessagesRequestPool(t *testing.T) {
 
 	// 池 + 无显式 effort：不绑定（桥默认 effort 不受上限改写）。
 	c, apiKey = newCompositePoolTestContext(t, "/v1/messages", service.PlatformDeepseek, service.PlatformOpenCodeGo)
-	_, err = prepareOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, defaulted)
-	require.NoError(t, err)
+	_, prepareErr = prepareOpenAIReasoningEffortPolicyForMessagesRequest(c, apiKey, defaulted)
+	require.NoError(t, prepareErr)
 	_, changed, err = service.ApplyOpenAIReasoningEffortPolicyFromContext(c.Request.Context(), defaulted)
 	require.NoError(t, err)
 	require.False(t, changed)

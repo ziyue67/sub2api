@@ -39,6 +39,7 @@ func RegisterAdminRoutes(
 	admin.Use(middleware.AdminComplianceGuard(settingService))
 	// 受限密钥的账户操作走独立资源校验，普通管理员保持原处理器。
 	admin.Use(h.Admin.Account.ScopedAdminKeyAccounts)
+	admin.Use(h.Admin.Account.InitialOAuthProxyGuard)
 	registerQQBotAdminRoutes(admin, h)
 	if h.Lottery != nil {
 		lottery := admin.Group("/lottery")
@@ -397,6 +398,7 @@ func registerUserManagementRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	users := admin.Group("/users")
 	{
 		users.GET("", h.Admin.User.List)
+		users.GET("/live-usage", h.Admin.User.GetLiveUsage)
 		users.GET("/:id", h.Admin.User.GetByID)
 		users.POST("/:id/auth-identities", h.Admin.User.BindAuthIdentity)
 		users.POST("", h.Admin.User.Create)
@@ -475,9 +477,6 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.POST("/upstream-billing-probe/group-preview", h.Admin.Account.PreviewUpstreamGroup)
 		accounts.GET("/ollama-cloud-usage/settings", h.Admin.Account.GetOllamaCloudUsageSettings)
 		accounts.PUT("/ollama-cloud-usage/settings", h.Admin.Account.UpdateOllamaCloudUsageSettings)
-		accounts.GET("/astra-gateway/status", h.Admin.Account.AstraGatewayStatus)
-		accounts.GET("/astra-gateway/history", h.Admin.Account.AstraGatewayHistory)
-		accounts.POST("/astra-gateway/test", h.Admin.Account.AstraGatewayTest)
 		accounts.GET("/opencode-go-usage/settings", h.Admin.Account.GetOpenCodeGoUsageSettings)
 		accounts.PUT("/opencode-go-usage/settings", h.Admin.Account.UpdateOpenCodeGoUsageSettings)
 		accounts.GET("/:id", h.Admin.Account.GetByID)
@@ -523,6 +522,8 @@ func registerAccountRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpAu
 		accounts.PUT("/:id/proxy-lanes/:lane_id", h.Admin.Account.UpdateProxyLane)
 		accounts.GET("/:id/grok-media-eligibility", h.Admin.Account.GetGrokMediaEligibility)
 		accounts.PUT("/:id/grok-media-eligibility", h.Admin.Account.UpdateGrokMediaEligibility)
+		accounts.GET("/:id/cost-guard", h.Admin.Account.GetUpstreamCostGuard)
+		accounts.PUT("/:id/cost-guard", h.Admin.Account.SaveUpstreamCostGuard)
 		accounts.GET("/:id/upstream-billing-probe/config", h.Admin.Account.GetNewAPIConfig)
 		accounts.POST("/:id/upstream-billing-probe/config/preview", h.Admin.Account.PreviewNewAPIConfig)
 		accounts.PUT("/:id/upstream-billing-probe/config", h.Admin.Account.SaveNewAPIConfig)
@@ -825,6 +826,10 @@ func registerSettingsRoutes(admin *gin.RouterGroup, h *handler.Handlers, stepUpA
 		// 面板 API 限流配置
 		adminSettings.GET("/panel-rate-limit", h.Admin.Setting.GetPanelRateLimitSettings)
 		adminSettings.PUT("/panel-rate-limit", h.Admin.Setting.UpdatePanelRateLimitSettings)
+
+		// 站点主题（主色/中性色/圆角/字体/默认明暗）
+		adminSettings.GET("/theme", h.Admin.Setting.GetSiteTheme)
+		adminSettings.PUT("/theme", h.Admin.Setting.UpdateSiteTheme)
 		// 流超时处理配置
 		adminSettings.GET("/stream-timeout", h.Admin.Setting.GetStreamTimeoutSettings)
 		adminSettings.PUT("/stream-timeout", h.Admin.Setting.UpdateStreamTimeoutSettings)
@@ -1204,6 +1209,15 @@ func registerAffiliateRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 		affiliates.GET("/invites", h.Admin.Affiliate.ListInviteRecords)
 		affiliates.GET("/rebates", h.Admin.Affiliate.ListRebateRecords)
 		affiliates.GET("/transfers", h.Admin.Affiliate.ListTransferRecords)
+		affiliates.PUT("/agents/:user_id", h.Admin.Affiliate.SetAgentEnabled)
+		affiliates.GET("/agents", h.Admin.Affiliate.ListAgents)
+		affiliates.GET("/agents/:user_id/groups", h.Admin.Affiliate.ListAgentGroupRates)
+		affiliates.PUT("/agents/:user_id/groups/:group_id", h.Admin.Affiliate.SetAgentPurchaseMultiplier)
+		affiliates.PUT("/agents/:user_id/groups/:group_id/enabled", h.Admin.Affiliate.SetAgentGroupEnabled)
+		affiliates.GET("/agents/:user_id/ledger", h.Admin.Affiliate.AgentLedger)
+		affiliates.GET("/agents/:user_id/totals", h.Admin.Affiliate.AgentTotals)
+		affiliates.POST("/agents/:user_id/settlements", h.Admin.Affiliate.SettleAgent)
+		affiliates.POST("/agents/:user_id/ledger/:entry_id/reversals", h.Admin.Affiliate.ReverseAgentUsage)
 
 		users := affiliates.Group("/users")
 		{

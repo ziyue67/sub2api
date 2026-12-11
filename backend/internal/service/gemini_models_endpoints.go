@@ -241,6 +241,9 @@ func (s *GeminiMessagesCompatService) ForwardListModels(ctx context.Context, acc
 // ForwardListModelsWithQuery 读取账号上游的模型列表，并将白名单分页查询参数（pageSize、pageToken）
 // 透传给 AI Studio 兼容上游；Vertex 账号仍返回聚合后的完整列表或内置列表。
 func (s *GeminiMessagesCompatService) ForwardListModelsWithQuery(ctx context.Context, account *Account, query GeminiListModelsQuery) (*UpstreamHTTPResult, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
@@ -276,6 +279,9 @@ func (s *GeminiMessagesCompatService) ForwardListModelsWithQuery(ctx context.Con
 // Vertex 服务账号在该模型生成请求所用区域的模型列表中查找，找不到时返回 404；该区域为多区域（us/eu）时
 // 查 global 列表，多区域可用性以 vertexModelLocations 为准。Vertex API Key 账号返回内置信息。
 func (s *GeminiMessagesCompatService) ForwardGetModel(ctx context.Context, account *Account, model string) (*UpstreamHTTPResult, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrAPIKeyPrimaryGroupRequired
 	}
@@ -421,6 +427,9 @@ func (s *GeminiMessagesCompatService) listVertexGeminiModels(ctx context.Context
 
 // doGeminiModelsGET 发送模型接口请求并读取响应。响应体上限取 gateway.models_list_read_max_bytes，超出时报错；响应头按配置过滤。
 func (s *GeminiMessagesCompatService) doGeminiModelsGET(req *http.Request, account *Account) (*UpstreamHTTPResult, error) {
+	if err := account.ValidateInitialProxy(); err != nil {
+		return nil, err
+	}
 	var proxyURL string
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = account.Proxy.URL()

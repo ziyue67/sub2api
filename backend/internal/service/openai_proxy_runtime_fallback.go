@@ -45,7 +45,7 @@ func newRuntimeProxyFallbackChain(primary *Proxy) *runtimeProxyFallbackChain {
 	return chain
 }
 
-func (chain *runtimeProxyFallbackChain) next(ctx context.Context, s *OpenAIGatewayService, accountID int64) (runtimeProxyEgress, bool) {
+func (chain *runtimeProxyFallbackChain) next(ctx context.Context, s *OpenAIGatewayService, account *Account) (runtimeProxyEgress, bool) {
 	for chain.current != nil && ctx.Err() == nil {
 		current := chain.current
 		chain.current = nil
@@ -70,7 +70,7 @@ func (chain *runtimeProxyFallbackChain) next(ctx context.Context, s *OpenAIGatew
 			chain.urls[url] = true
 			now := time.Now()
 			if !duplicate && p.IsActive() && !p.IsExpired(now) &&
-				!s.getOpenAIProxyStreamCircuit().isBlocked(openAIProxyStreamCircuitKey{accountID: accountID, proxyID: p.ID}, now) {
+				!s.getOpenAIProxyStreamCircuit().isBlocked(openAIProxyStreamCircuitKey{accountID: account.ID, proxyID: p.ID}, now) {
 				return runtimeProxyEgress{url: url,
 					proxyID: p.ID, proxyName: p.Name}, true
 			}
@@ -97,10 +97,10 @@ func (chain *runtimeProxyFallbackChain) next(ctx context.Context, s *OpenAIGatew
 // cycle, or proxyRepo unavailable). The target carries the actual proxy identity
 // for health/error attribution; zero explicitly identifies direct networking.
 func (s *OpenAIGatewayService) resolveRuntimeProxyFallback(ctx context.Context, account *Account) (runtimeProxyEgress, bool) {
-	if account == nil || account.Proxy == nil {
+	if account == nil || account.RequireInitialProxy() || account.Proxy == nil {
 		return runtimeProxyEgress{}, false
 	}
-	return newRuntimeProxyFallbackChain(account.Proxy).next(ctx, s, account.ID)
+	return newRuntimeProxyFallbackChain(account.Proxy).next(ctx, s, account)
 }
 
 // Preserve errors.Is/As and the original message, while attributing failures
@@ -197,6 +197,15 @@ func (s *OpenAIGatewayService) doOpenAIProxyAttempt(req *http.Request, account *
 // that HTTP never received a connection before another egress may be tried.
 // A response (including its later stream failures) always ends this loop.
 func (s *OpenAIGatewayService) doUpstreamWithProxyFallback(ctx context.Context, req *http.Request, account *Account, primaryProxyURL string) (*http.Response, error) {
+	if account.RequireInitialProxy() {
+		if err := account.ValidateInitialProxy(); err != nil {
+			return nil, err
+		}
+		if primaryProxyURL != account.Proxy.URL() {
+			return nil, ErrOAuthInitialProxyUnavailable
+		}
+		return s.doOpenAIProxyAttempt(req, account, runtimeProxyEgress{url: primaryProxyURL, proxyID: account.Proxy.ID, proxyName: account.Proxy.Name})
+	}
 	primary := runtimeProxyEgress{url: primaryProxyURL, proxyID: -1}
 	if primaryProxyURL == "" {
 		primary.proxyID = 0
@@ -215,7 +224,7 @@ func (s *OpenAIGatewayService) doUpstreamWithProxyFallback(ctx context.Context, 
 	// bytes. This is not a replay and also works for non-rewindable bodies.
 	if account.Platform == PlatformOpenAI && primary.proxyID > 0 &&
 		s.getOpenAIProxyStreamCircuit().isBlocked(openAIProxyStreamCircuitKey{accountID: account.ID, proxyID: primary.proxyID}, time.Now()) {
-		if fallback, ok := chain.next(ctx, s, account.ID); ok {
+		if fallback, ok := chain.next(ctx, s, account); ok {
 			target = fallback
 			logger.L().With(zap.String("component", "service.openai_gateway")).Warn(
 				"openai.proxy_quarantine_fallback",
@@ -240,7 +249,7 @@ func (s *OpenAIGatewayService) doUpstreamWithProxyFallback(ctx context.Context, 
 		if errors.As(err, &pluginErr) && pluginErr.RequestSent {
 			return resp, err
 		}
-		next, ok := chain.next(ctx, s, account.ID)
+		next, ok := chain.next(ctx, s, account)
 		if !ok {
 			return resp, err
 		}

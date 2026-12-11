@@ -699,6 +699,7 @@ func (s *OpenAIOAuthReauthService) createTaskForProfile(ctx context.Context, acc
 // OpenAIOAuthReauthClaim is returned only to an authenticated worker. Secret
 // fields are plaintext in this in-memory response and must never be logged.
 type OpenAIOAuthReauthClaim struct {
+	ProxyRequired     bool              `json:"proxy_required"` // Derived only from server policy or permanent account protection.
 	OAuthProfile      string            `json:"oauth_profile"`
 	ExpectedWorkspace string            `json:"expected_workspace,omitempty"`
 	TaskID            int64             `json:"task_id"`
@@ -818,13 +819,34 @@ func (s *OpenAIOAuthReauthService) ClaimTaskWithEngines(ctx context.Context, wor
 		_ = s.repo.MarkFailed(ctx, record.ID, workerID, "selected re-login engine is unsupported by this worker")
 		return nil, nil
 	}
+	initialProxyConfig := DefaultOAuthAutoConfig()
+	if engine == OpenAIOAuthReauthEngineLocal {
+		initialProxyConfig, err = s.twoFAInitialProxyConfig(ctx)
+		if err != nil {
+			_ = s.repo.MarkFailed(ctx, record.ID, workerID, "OAuth proxy policy unavailable")
+			return nil, infraerrors.ServiceUnavailable("OPENAI_REAUTH_PROXY_POLICY_UNAVAILABLE", "Unable to read OAuth proxy policy")
+		}
+	}
+	templateProxyRequired := initialProxyConfig.Enabled && initialProxyConfig.Platform == PlatformOpenAI && initialProxyConfig.AutoProxyEnabled
+	proxyRequired := engine == OpenAIOAuthReauthEngineLocal && ((templateProxyRequired && mode == OpenAIOAuthReauthModePasswordTOTP) || account.RequireInitialProxy())
 	proxySource, proxyErr := normalizeReauthProxySource(stored.ProxySource, stored.ProxyID)
 	if proxyErr != nil {
 		_ = s.repo.MarkFailed(ctx, record.ID, workerID, "configured re-login proxy source is invalid")
 		return nil, nil
 	}
+	if proxyRequired && proxySource != OpenAIOAuthReauthProxySourceAccount {
+		_ = s.repo.MarkFailed(ctx, record.ID, workerID, "password_totp_proxy_required")
+		return nil, nil
+	}
+	if proxyRequired && account.ProxyID == nil {
+		account, err = s.ensureReauthAccountProxy(ctx, account, initialProxyConfig)
+		if err != nil {
+			_ = s.repo.MarkFailed(ctx, record.ID, workerID, "password_totp_proxy_required")
+			return nil, err
+		}
+	}
 	requestProxyEnabled := account.OpenAIRequestProxyEnabled()
-	if requestProxyEnabled && (engine != OpenAIOAuthReauthEngineLocal || proxySource != OpenAIOAuthReauthProxySourceAccount) {
+	if engine == OpenAIOAuthReauthEngineLocal && requestProxyEnabled && proxySource != OpenAIOAuthReauthProxySourceAccount {
 		_ = s.repo.MarkFailed(ctx, record.ID, workerID, "request proxy routing requires local re-login with the account proxy source")
 		return nil, nil
 	}
@@ -853,6 +875,17 @@ func (s *OpenAIOAuthReauthService) ClaimTaskWithEngines(ctx context.Context, wor
 			}
 		}
 	}
+	if engine == OpenAIOAuthReauthEngineLocal && account.RequireInitialProxy() && proxyErr == nil {
+		if account.ProxyID == nil {
+			proxyErr = ErrOAuthInitialProxyUnavailable
+		} else {
+			p, e := s.accounts.GetProxy(ctx, *account.ProxyID)
+			if e != nil || p == nil || !IsInitialStaticProxy(p, time.Now()) || p.URL() != proxyURL {
+				proxyErr = ErrOAuthInitialProxyUnavailable
+			}
+		}
+		proxyError = "password_totp_proxy_required"
+	}
 	leaseStored := false
 	if release != nil {
 		defer func() {
@@ -861,12 +894,17 @@ func (s *OpenAIOAuthReauthService) ClaimTaskWithEngines(ctx context.Context, wor
 			}
 		}()
 	}
+	if proxyRequired && engine == OpenAIOAuthReauthEngineLocal && !validPasswordTOTPAuthorizationProxy(proxyURL) && proxyErr == nil {
+		proxyErr = errors.New("password/TOTP authorization requires a valid proxy")
+		proxyError = "password_totp_proxy_required"
+	}
 	if proxyErr != nil {
 		_ = s.repo.MarkFailed(ctx, record.ID, workerID, proxyError)
 		return nil, nil
 	}
 	claim := &OpenAIOAuthReauthClaim{
-		TaskID: record.ID, AccountID: record.AccountID, LoginEmail: stored.LoginEmail,
+		ProxyRequired: proxyRequired,
+		TaskID:        record.ID, AccountID: record.AccountID, LoginEmail: stored.LoginEmail,
 		CredentialMode: mode, Engine: engine, ProxyURL: proxyURL, OAuthProfile: reauthTaskProfile(record), ExpectedWorkspace: account.GetCredential("chatgpt_account_id"),
 	}
 	if claim.Engine == OpenAIOAuthReauthEngineSessionStudio {
@@ -1242,6 +1280,15 @@ func (s *OpenAIOAuthReauthService) FailTask(ctx context.Context, taskID int64, w
 }
 
 func (s *OpenAIOAuthReauthService) applyCredentials(ctx context.Context, taskID int64, workerID string, account *Account, expectedCredentials, credentials, extra map[string]any) (bool, error) {
+	cfg, err := s.twoFAInitialProxyConfig(ctx)
+	if err != nil {
+		return false, err
+	}
+	if account.RequireInitialProxy() || (cfg.Enabled && cfg.Platform == PlatformOpenAI && cfg.AutoProxyEnabled) {
+		if _, err = s.ensureReauthAccountProxy(ctx, account, cfg); err != nil {
+			return false, err
+		}
+	}
 	changed, err := s.credentialUpdater.ApplyOpenAIOAuthReauth(ctx, taskID, workerID, account.ID, expectedCredentials, credentials, extra)
 	if err != nil {
 		return false, err
@@ -1348,8 +1395,64 @@ func sanitizeReauthError(raw string) string {
 		return code
 	}
 	switch msg {
-	case "password/TOTP protocol failed (exit 1)", "proxy_unavailable", "password_rejected", "totp_rejected", "upstream_rejected", "worker_timeout", "factor_binding_runtime_required":
+	case "password/TOTP protocol failed (exit 1)", "proxy_unavailable", "password_rejected", "totp_rejected", "upstream_rejected", "worker_timeout", "factor_binding_runtime_required", "remote_2fa_proxy_unsupported", "password_totp_proxy_required":
 		return msg
 	}
 	return "re-login failed; provider details omitted"
+}
+
+// Keep the private worker claim restricted to the proxy transports understood
+// by the password protocol. Invalid leases must fail before secrets are read.
+func validPasswordTOTPAuthorizationProxy(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Hostname() == "" || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	switch u.Scheme {
+	case "http", "https", "socks5", "socks5h":
+	default:
+		return false
+	}
+	port, err := strconv.Atoi(u.Port())
+	return err == nil && port > 0 && port <= 65535
+}
+
+// Adapt the existing read-only settings surface to the shared config decoder.
+// Missing settings mean the documented disabled default; read/decode failures
+// remain failures rather than being mistaken for either enabled or disabled.
+type twoFAProxySettingsReader struct {
+	SettingRepository
+	reader AccountTokenGuardV2Settings
+}
+
+func (r twoFAProxySettingsReader) GetValue(ctx context.Context, key string) (string, error) {
+	return r.reader.GetValue(ctx, key)
+}
+func (s *OpenAIOAuthReauthService) twoFAInitialProxyConfig(ctx context.Context) (OAuthAutoConfig, error) {
+	if s.settings == nil {
+		return DefaultOAuthAutoConfig(), nil
+	}
+	return GetOAuthAutoConfig(ctx, twoFAProxySettingsReader{reader: s.settings})
+}
+
+// Existing account login uses its durable binding. Missing bindings are selected
+// and committed before local credentials are released, or after remote identity
+// validation and before the successful token swap. No password enters the binder.
+func (s *OpenAIOAuthReauthService) ensureReauthAccountProxy(ctx context.Context, account *Account, cfg OAuthAutoConfig) (*Account, error) {
+	if account.ProxyID != nil {
+		p, err := s.accounts.GetProxy(ctx, *account.ProxyID)
+		if err != nil || !IsInitialStaticProxy(p, time.Now()) {
+			return nil, ErrOAuthInitialProxyUnavailable
+		}
+		result := *account
+		result.Proxy = p
+		return &result, nil
+	}
+	binder, ok := s.credentialUpdater.(interface {
+		BindInitialOAuthProxy(context.Context, int64, []int64) (*Account, error)
+	})
+	if !ok {
+		return nil, ErrOAuthInitialProxyUnavailable
+	}
+	return binder.BindInitialOAuthProxy(ctx, account.ID, cfg.StaticProxyIDs)
 }

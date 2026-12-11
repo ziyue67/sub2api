@@ -67,7 +67,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	}
 
 	// 2. Convert CC → Responses → Anthropic (chained conversion)
-	responsesReq, err := chatCompletionsToResponses(s.cfg, &ccReq)
+	responsesReq, err := chatCompletionsToAnthropicResponses(s.cfg, &ccReq)
 	if err != nil {
 		return nil, fmt.Errorf("convert chat completions to responses: %w", err)
 	}
@@ -419,7 +419,8 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 				}
 				return result, fmt.Errorf("upstream safety rejection: %s", failure.message)
 			}
-			writeGatewayCCError(c, http.StatusBadGateway, failure.errType, failure.message)
+			errType, message := clientFacingUpstreamErrorPayload(failure.errType, failure.message, extractCompatFailurePayload(failure.err))
+			writeGatewayCCError(c, http.StatusBadGateway, errType, message)
 		}
 		if !streamStatus.usageSeen {
 			result = nil

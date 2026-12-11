@@ -256,7 +256,7 @@
             data-testid="platform-button-opencode_go"
             @click="selectOpenCodeGoPlatform()"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === 'opencode_go'
                 ? 'bg-white text-amber-700 shadow-sm dark:bg-dark-600 dark:text-amber-300'
                 : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200'
@@ -265,7 +265,7 @@
             <PlatformIcon platform="opencode_go" size="sm" />
             OpenCode
           </button>
-          <div class="flex items-center gap-1">
+          <div class="flex items-center gap-1 whitespace-nowrap">
             <button type="button" class="rounded-md px-3 py-2.5 text-sm font-medium" data-testid="platform-button-gateway"
               :aria-pressed="form.platform === 'gateway'" :class="{ 'bg-white text-primary-600 shadow-sm dark:bg-dark-600': form.platform === 'gateway' }"
               @click="form.platform = 'gateway'">Sub2API / New API</button>
@@ -279,7 +279,7 @@
             :data-testid="`platform-button-${spec.id}`"
             @click="selectGenericMultiProtocolPlatform(spec.id)"
             :class="[
-              'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
+              'flex min-w-[7rem] flex-1 items-center justify-center whitespace-nowrap gap-2 rounded-md px-3 py-2.5 text-sm font-medium transition-all',
               form.platform === spec.id
                 ? spec.id === 'mistral'
                   ? 'bg-white text-orange-600 shadow-sm dark:bg-dark-600 dark:text-orange-400'
@@ -311,6 +311,7 @@
       <GatewayModelSettings v-if="form.platform === 'gateway'" v-model:models="allowedModels" v-model:mappings="modelMappings"
         :sync-credentials="gatewaySyncCredentials" />
       <QwenPlatformNotice :user-id="authStore.user?.id" />
+      <NativeCNPlatformsNotice :user-id="authStore.user?.id" />
       <QwenCacheSettings v-if="form.platform === 'qwen'" v-model:session-cache="qwenSessionCache" v-model:strict-affinity="qwenStrictAffinity" :user-id="authStore.user?.id" @base-url="setQwenBaseUrl" />
 
       <!-- Account Type Selection (Anthropic) -->
@@ -798,6 +799,94 @@
             class="input"
           />
           <p class="input-hint">{{ t('admin.accounts.accountSchedulingThresholdOverrideDisabledHint') }}</p>
+        </div>
+      </div>
+
+      <!-- Ollama Cloud Account Mode (legacy window vs monthly credits) -->
+      <div v-if="form.platform === 'ollama_cloud'">
+        <label class="input-label">{{ t('admin.accounts.ollamaCloud.accountMode.title') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.ollamaCloudPlatform" :user-id="authStore.user?.id" /></label>
+        <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <button
+            type="button"
+            @click="ollamaAccountMode = 'ollama_legacy'"
+            :class="[
+              'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
+              ollamaAccountMode === 'ollama_legacy'
+                ? cnAccentActiveClass
+                : 'border-gray-200 hover:border-gray-400 dark:border-dark-600 dark:hover:border-gray-600'
+            ]"
+          >
+            <div
+              :class="[
+                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+                ollamaAccountMode === 'ollama_legacy'
+                  ? cnAccentIconClass
+                  : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
+              ]"
+            >
+              <Icon name="bolt" size="sm" />
+            </div>
+            <div>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.ollamaCloud.accountMode.legacy') }}</span>
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaCloud.accountMode.legacyDesc') }}</span>
+            </div>
+          </button>
+          <button
+            type="button"
+            @click="ollamaAccountMode = 'ollama_credits'"
+            :class="[
+              'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
+              ollamaAccountMode === 'ollama_credits'
+                ? cnAccentActiveClass
+                : 'border-gray-200 hover:border-gray-400 dark:border-dark-600 dark:hover:border-gray-600'
+            ]"
+          >
+            <div
+              :class="[
+                'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
+                ollamaAccountMode === 'ollama_credits'
+                  ? cnAccentIconClass
+                  : 'bg-gray-100 text-gray-500 dark:bg-dark-600 dark:text-gray-400'
+              ]"
+            >
+              <Icon name="creditCard" size="sm" />
+            </div>
+            <div>
+              <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ t('admin.accounts.ollamaCloud.accountMode.credits') }}</span>
+              <span class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.ollamaCloud.accountMode.creditsDesc') }}</span>
+            </div>
+          </button>
+        </div>
+        <!-- credits 模式的月度信用额度（USD）：额度分母，告警与面板按此派生百分比 -->
+        <div v-if="ollamaAccountMode === 'ollama_credits'" class="mt-3">
+          <label class="input-label">{{ t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsd') }}</label>
+          <input
+            v-model="ollamaMonthlyCreditUsdInput"
+            type="number"
+            min="0"
+            step="any"
+            class="input"
+            :placeholder="t('admin.accounts.ollamaCloud.accountMode.monthlyCreditUsdPlaceholder')"
+            data-testid="ollama-monthly-credit-usd"
+          />
+          <div class="mt-2 flex gap-2">
+            <button
+              type="button"
+              class="rounded-md border border-gray-200 px-3 py-1 text-xs font-medium text-gray-600 transition-all hover:border-stone-400 hover:text-stone-600 dark:border-dark-600 dark:text-gray-400 dark:hover:border-stone-500 dark:hover:text-stone-300"
+              data-testid="ollama-credit-preset-60"
+              @click="ollamaMonthlyCreditUsdInput = '60'"
+            >
+              60
+            </button>
+            <button
+              type="button"
+              class="rounded-md border border-gray-200 px-3 py-1 text-xs font-medium text-gray-600 transition-all hover:border-stone-400 hover:text-stone-600 dark:border-dark-600 dark:text-gray-400 dark:hover:border-stone-500 dark:hover:text-stone-300"
+              data-testid="ollama-credit-preset-300"
+              @click="ollamaMonthlyCreditUsdInput = '300'"
+            >
+              300
+            </button>
+          </div>
         </div>
       </div>
 
@@ -3734,6 +3823,15 @@
             />
           </button>
         </div>
+        <label v-if="anthropicPassthroughEnabled" class="mt-3 flex items-start gap-2 text-sm">
+          <input v-model="anthropicPayloadPassthroughEnabled" type="checkbox" class="mt-1" />
+          <span>
+            {{ t('admin.accounts.anthropic.strictPayloadPassthrough') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.strictPayloadPassthroughDesc') }}
+            </span>
+          </span>
+        </label>
       </div>
 
       <!-- Anthropic API Key 强制真实 1h 缓存 -->
@@ -4111,7 +4209,7 @@
       >
         <div class="flex items-center justify-between">
           <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexRequestCompression') }}</label>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexRequestCompression') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.codexRequestCompression" :user-id="authStore.user?.id" /></label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.codexRequestCompressionDesc') }}
             </p>
@@ -4726,6 +4824,7 @@
 </template>
 
 <script setup lang="ts">
+import NativeCNPlatformsNotice from '@/components/common/NativeCNPlatformsNotice.vue'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
 import QwenCacheSettings from './QwenCacheSettings.vue'
 import { applyQwenCacheSettings } from './qwenCacheSettings'
@@ -4737,7 +4836,7 @@ import { DEFAULT_ACCOUNT_COST_MULTIPLIER, isValidAccountCostMultiplier } from '@
 import OpenAITwoFAImport from './OpenAITwoFAImport.vue'
 import { createTokenGuardV2Account } from '@/api/admin/accountTokenGuardV2'
 import type { OpenAIReloginCredentials } from '@/api/admin/openaiRelogin'
-import { ref, reactive, computed, watch } from 'vue'
+import { ref, reactive, computed, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAppStore } from '@/stores/app'
 import { useAuthStore } from '@/stores/auth'
@@ -4974,6 +5073,7 @@ const apiKeyValuePlaceholder = computed(() => {
 
 interface Props {
   show: boolean
+  mediaKind?: 'image' | 'video'
   proxies: Proxy[]
   proxiesLoading?: boolean
   proxiesLoadError?: boolean
@@ -5595,6 +5695,7 @@ const codexFingerprintModeOptions = computed(() => [
 ])
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicPayloadPassthroughEnabled = ref(false)
 const forceAnthropicCacheTTL1hEnabled = ref(false)
 const cacheCreationBilling1hEnabled = ref(false)
 const anthropicToolResultImagesEnabled = ref(false)
@@ -6151,6 +6252,7 @@ watch(
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
+      anthropicPayloadPassthroughEnabled.value = false
       forceAnthropicCacheTTL1hEnabled.value = false
       cacheCreationBilling1hEnabled.value = false
       anthropicToolResultImagesEnabled.value = false
@@ -6190,6 +6292,7 @@ watch(
     }
     if (platform !== 'anthropic' || category !== 'apikey') {
       anthropicPassthroughEnabled.value = false
+      anthropicPayloadPassthroughEnabled.value = false
       forceAnthropicCacheTTL1hEnabled.value = false
       cacheCreationBilling1hEnabled.value = false
       anthropicToolResultImagesEnabled.value = false
@@ -6743,6 +6846,7 @@ const resetForm = () => {
   codexRequestCompressionEnabled.value = false
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
+  anthropicPayloadPassthroughEnabled.value = false
   forceAnthropicCacheTTL1hEnabled.value = false
   cacheCreationBilling1hEnabled.value = false
   anthropicToolResultImagesEnabled.value = false
@@ -6953,6 +7057,11 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
   } else {
     delete extra.anthropic_passthrough
   }
+  if (anthropicPassthroughEnabled.value && anthropicPayloadPassthroughEnabled.value) {
+    extra.anthropic_payload_passthrough = true
+  } else {
+    delete extra.anthropic_payload_passthrough
+  }
   if (cacheCreationBilling1hEnabled.value) {
     extra.cache_creation_billing_1h_enabled = true
   } else {
@@ -7004,6 +7113,9 @@ const buildAnthropicExtra = (base?: Record<string, unknown>): Record<string, unk
 
 // Helper function to create account with mixed channel warning handling
 const doCreateAccount = async (payload: CreateAccountRequest) => {
+  if (props.mediaKind) {
+    payload = { ...payload, extra: { ...payload.extra, media_generation_kind: props.mediaKind } }
+  }
   const canContinue = await ensureAntigravityMixedChannelConfirmed(async () => {
     await submitCreateAccount(payload)
   })
@@ -8844,4 +8956,19 @@ const handleCookieAuth = async (sessionKey: string) => {
   }
 }
 watch(() => [form.platform, form.type], () => { providerSelection.value = null; if (form.type !== 'apikey') providerImportMode.value = false })
+
+// Media is an administrative category; retain the chosen protocol platform.
+// Wait for the existing platform/type watchers before setting video capabilities.
+watch(() => [props.show, props.mediaKind] as const, async ([show, kind]) => {
+  if (!show || !kind) return
+  form.platform = 'openai'
+  await nextTick()
+  if (!props.show) return
+  accountCategory.value = 'apikey'
+  await nextTick()
+  if (!props.show) return
+  form.type = 'apikey'
+  form.concurrency = 1000
+  if (kind === 'video') openAIEndpointCapabilities.value = ['videos']
+}, { immediate: true })
 </script>

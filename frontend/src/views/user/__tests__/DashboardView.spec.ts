@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { createPinia } from 'pinia'
 
 import DashboardView from '../DashboardView.vue'
 
@@ -14,8 +15,10 @@ const { refreshUser, getDashboardStats, getDashboardTrend, getDashboardModels, g
 
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
-    user: { balance: 0 },
+    user: { id: 1, balance: 0 },
     isSimpleMode: false,
+    isAuthenticated: true,
+    $onAction: () => () => undefined,
     refreshUser
   })
 }))
@@ -51,6 +54,7 @@ const dashboardStats = {
 
 const mountDashboard = () => mount(DashboardView, {
   global: {
+    plugins: [createPinia()],
     stubs: {
       AppLayout: { template: '<div><slot /></div>' },
       LoadingSpinner: true,
@@ -86,11 +90,11 @@ describe('user DashboardView', () => {
     const wrapper = mountDashboard()
     await flushPromises()
 
-    expect(wrapper.text()).toContain('dashboard.loadFailed')
+    expect(wrapper.get('[data-testid="summary-error"]').text()).toContain('dashboard.summaryLoadError')
     expect(wrapper.find('[data-testid="dashboard-stats"]').exists()).toBe(false)
 
     getDashboardStats.mockResolvedValueOnce(dashboardStats)
-    await wrapper.get('button').trigger('click')
+    await wrapper.get('[data-testid="summary-error"] button').trigger('click')
     await flushPromises()
 
     expect(wrapper.find('[data-testid="dashboard-stats"]').exists()).toBe(true)

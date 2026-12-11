@@ -131,6 +131,7 @@ func TestDeepSeekRequestAtSelectedUpstream(t *testing.T) {
 				}
 				if route.platform == PlatformAnthropic {
 					account.Extra["anthropic_passthrough"] = true
+					account.Extra["anthropic_payload_passthrough"] = true
 				}
 				function := `{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"q":{"type":"string","title":"keep"}}}}}`
 				base := `{"model":"` + model + `","messages":[{"role":"user","content":"hi"}]}`
@@ -163,6 +164,10 @@ func TestDeepSeekRequestAtSelectedUpstream(t *testing.T) {
 					require.Len(t, tools, 3)
 					require.JSONEq(t, gjson.Get(dsTools, "0").Raw, tools[0].Raw)
 					require.JSONEq(t, gjson.Get(dsTools, "1").Raw, tools[1].Raw)
+					return
+				}
+				if route.platform == PlatformAnthropic && ingress == "messages" {
+					require.Equal(t, body, out, "opted-in native Messages preserves all extension bytes")
 					return
 				}
 				require.False(t, gjson.GetBytes(out, "title").Exists())

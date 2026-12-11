@@ -17,6 +17,9 @@ import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { formatDateLocalInput, getBrowserTimeZone } from '@/utils/format'
 
+const connectNavigation = vi.hoisted(() => ({ query: {} as Record<string, string>, push: vi.fn() }))
+vi.mock('vue-router', async (original) => ({ ...await original<typeof import('vue-router')>(), useRoute: () => connectNavigation, useRouter: () => ({ push: connectNavigation.push }) }))
+
 enableAutoUnmount(afterEach)
 
 const {
@@ -352,6 +355,8 @@ describe('user KeysView column settings', () => {
   })
 
   beforeEach(() => {
+    connectNavigation.query = {}
+    connectNavigation.push.mockReset()
     auth.isAdmin = false
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
@@ -387,6 +392,19 @@ describe('user KeysView column settings', () => {
     getAvailableGroups.mockResolvedValue([])
     getUserGroupRates.mockResolvedValue({})
     isCurrentStep.mockReturnValue(false)
+  })
+
+  it('returns from the existing create form to the hub with only the created ID', async () => {
+    connectNavigation.query = { create: '1', returnTo: 'connect' }
+    getAvailableGroups.mockResolvedValue([{ id: 1, name: 'Setup', platform: 'openai' }])
+    const wrapper = await mountView()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    const vm = wrapper.vm as unknown as { formData: { name: string }; handleSubmit: () => Promise<void> }
+    vm.formData.name = 'Fictional setup key'
+    await chooseRouting(wrapper, 1)
+    await vm.handleSubmit()
+    expect(createKey).toHaveBeenCalled()
+    expect(connectNavigation.push).toHaveBeenCalledWith({ path: '/connect', query: { key: '1' } })
   })
 
   it('hands off only the clicked key and uses the configured API base independently of CCS', async () => {
@@ -1832,4 +1850,23 @@ describe('Issue1081 multi-group site policy', () => {
     expect(legacyKey.group_routing).toBeUndefined()
     enabled.unmount()
   })
+  it('preserves an existing route when filtering the edit dialog and adding another group', async () => {
+    getPublicSettings.mockResolvedValue({ api_key_multi_group_enabled: true })
+    getAvailableGroups.mockResolvedValue([
+      { id: 42, name: 'Primary', platform: 'openai', rate_multiplier: 1 },
+      { id: 43, name: 'Existing Claude', platform: 'anthropic', rate_multiplier: 1.3 },
+      { id: 44, name: 'Extra GPT', platform: 'openai', rate_multiplier: 0.1 },
+    ])
+    const original = { ...createApiKey(), group_routing: routingPolicy(42, 43) }
+    listKeys.mockReset().mockResolvedValue({ items: [original], total: 1 })
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await wrapper.get('[data-testid="routing-platform"]').setValue('openai')
+    await wrapper.get('[data-testid="routing-add"]').trigger('click')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+    expect(updateKey.mock.calls[0]?.[1].group_routing).toEqual(routingPolicy(42, 43, 44))
+    expect(original.group_routing).toEqual(routingPolicy(42, 43))
+  })
+
 })

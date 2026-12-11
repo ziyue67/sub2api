@@ -558,7 +558,7 @@ func newAnthropicAPIKeyPassthroughAccountForBetaTest() *Account {
 		Credentials: map[string]any{
 			"api_key": "upstream-key",
 		},
-		Extra:       map[string]any{"anthropic_passthrough": true},
+		Extra:       map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true},
 		Status:      StatusActive,
 		Schedulable: true,
 	}
@@ -572,7 +572,7 @@ func readUpstreamBodyForTest(t *testing.T, req *http.Request) []byte {
 	return b
 }
 
-func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_StripsContextManagementWhenClientHeaderMissingBeta(t *testing.T) {
+func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_PreservesContextManagementWhenClientHeaderMissingBeta(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	rec := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(rec)
@@ -586,8 +586,7 @@ func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_StripsContextManagementW
 		context.Background(), c, newAnthropicAPIKeyPassthroughAccountForBetaTest(), body, "token",
 	)
 	require.NoError(t, err)
-	require.False(t, gjson.GetBytes(readUpstreamBodyForTest(t, req), "context_management").Exists(),
-		"API-key passthrough + 客户端未带 context-management beta → strip body 字段")
+	require.Equal(t, body, readUpstreamBodyForTest(t, req), "passthrough must not sanitize beta-dependent fields")
 }
 
 func TestBuildUpstreamRequestAnthropicAPIKeyPassthrough_PreservesContextManagementWhenClientHeaderHasBeta(t *testing.T) {

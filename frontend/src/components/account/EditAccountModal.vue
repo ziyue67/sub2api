@@ -36,6 +36,7 @@
       <GatewayModelSettings v-if="editingAccount.type === 'gateway'" v-model:models="allowedModels" v-model:mappings="modelMappings"
         :sync-credentials="gatewaySyncCredentials" />
       <QwenPlatformNotice v-if="editingAccount?.platform === 'qwen'" :user-id="authStore.user?.id" />
+      <NativeCNPlatformsNotice :user-id="authStore.user?.id" />
       <div v-if="supportsDomesticRouteProbe" class="rounded-lg border border-gray-200 p-3 dark:border-dark-600">
         <div class="flex items-center gap-2">
           <label class="flex items-center gap-2 text-sm">
@@ -719,6 +720,7 @@
               }}
             </p>
           </div>
+          <PoolErrorGuardFields v-if="poolModeEnabled" v-model="poolErrorGuard" :user-id="authStore.user?.id" />
           <div v-if="poolModeEnabled" class="mt-3">
             <label class="input-label">{{ t('admin.accounts.poolModeRetryStatusCodes') }}</label>
             <input
@@ -891,6 +893,29 @@
             data-testid="grok-skip-forbidden-pause-toggle"
             :aria-label="t('admin.accounts.grokSkipForbiddenPause.title')"
             aria-describedby="grok-skip-forbidden-pause-hint"
+          />
+        </div>
+      </div>
+
+      <div
+        v-if="editingAccount.platform === 'grok'"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+      >
+        <div class="flex items-center justify-between gap-4">
+          <div class="min-w-0">
+            <label class="input-label mb-0">
+              {{ t('admin.accounts.grokSkipServerErrorPause.title') }}
+              <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.grokSkipServerErrorPause" :user-id="authStore.user?.id" />
+            </label>
+            <p id="grok-skip-server-error-pause-hint" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.grokSkipServerErrorPause.hint') }}
+            </p>
+          </div>
+          <Toggle
+            v-model="grokSkipServerErrorPause"
+            data-testid="grok-skip-server-error-pause-toggle"
+            :aria-label="t('admin.accounts.grokSkipServerErrorPause.title')"
+            aria-describedby="grok-skip-server-error-pause-hint"
           />
         </div>
       </div>
@@ -1712,6 +1737,7 @@
               }}
             </p>
           </div>
+
           <div v-if="poolModeEnabled" class="mt-3">
             <label class="input-label">{{ t('admin.accounts.poolModeRetryStatusCodes') }}</label>
             <input
@@ -2180,6 +2206,8 @@
         :type="editingAccount.type"
       />
 
+      <UpstreamCostGuardCard v-if="show && (editingAccount.type === 'apikey' || editingAccount.type === 'gateway')" :account-id="editingAccount.id" :user-id="authStore.user?.id" />
+
       <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
@@ -2244,6 +2272,13 @@
               @update:model-value="handleUpstreamBillingRateSyncChange"
             />
           </div>
+        </div>
+        <div class="col-span-full rounded-lg border border-gray-200 p-3 dark:border-dark-600" data-testid="model-auto-sync-setting">
+          <div class="flex items-center justify-between gap-2">
+            <span>{{ t('admin.accounts.modelWhitelistAutoSync') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.modelWhitelistAutoSync" :user-id="authStore.user?.id" /></span>
+            <Toggle v-model="modelWhitelistAutoSync" data-testid="model-auto-sync-toggle" :aria-label="t('admin.accounts.modelWhitelistAutoSync')" />
+          </div>
+          <p class="input-hint">{{ t('admin.accounts.modelWhitelistAutoSyncHint') }}</p>
         </div>
         <div>
           <div class="mb-2 flex items-center justify-between gap-1">
@@ -2881,6 +2916,15 @@
             />
           </button>
         </div>
+        <label v-if="anthropicPassthroughEnabled" class="mt-3 flex items-start gap-2 text-sm">
+          <input v-model="anthropicPayloadPassthroughEnabled" type="checkbox" class="mt-1" />
+          <span>
+            {{ t('admin.accounts.anthropic.strictPayloadPassthrough') }}
+            <span class="mt-1 block text-xs text-gray-500 dark:text-gray-400">
+              {{ t('admin.accounts.anthropic.strictPayloadPassthroughDesc') }}
+            </span>
+          </span>
+        </label>
       </div>
 
       <!-- Anthropic API Key 按请求 TTL 计费开关 -->
@@ -3385,12 +3429,12 @@
       </div>
 
       <div
-        v-if="editingAccount?.platform === 'openai' && (account?.type === 'oauth' || editingAccount?.type === 'setup-token')"
+        v-if="editingAccount?.platform === 'openai' && (editingAccount?.type === 'oauth' || editingAccount?.type === 'setup-token')"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <div class="flex items-center justify-between">
           <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexRequestCompression') }}</label>
+            <label class="input-label mb-0">{{ t('admin.accounts.openai.codexRequestCompression') }} <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.codexRequestCompression" :user-id="authStore.user?.id" /></label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.codexRequestCompressionDesc') }}
             </p>
@@ -4096,8 +4140,10 @@
 </template>
 
 <script setup lang="ts">
+import UpstreamCostGuardCard from './UpstreamCostGuardCard.vue'
 import { listPlatforms, platformDisplayName } from '@/constants/platformCatalog'
 import { platformAccountDraft } from './accountPlatformChange'
+import NativeCNPlatformsNotice from '@/components/common/NativeCNPlatformsNotice.vue'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
 import QwenCacheSettings from './QwenCacheSettings.vue'
 import { applyQwenCacheSettings } from './qwenCacheSettings'
@@ -4161,6 +4207,8 @@ import {
 } from '@/components/account/openaiImageSizeTiers'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import Toggle from '@/components/common/Toggle.vue'
+import PoolErrorGuardFields from './PoolErrorGuardFields.vue'
+import { readPoolErrorGuard, validPoolErrorGuard, applyPoolErrorGuard } from '@/utils/poolErrorGuard'
 import AccountRpmSettings from '@/components/account/AccountRpmSettings.vue'
 import { applyAccountRPMSettings } from '@/components/account/accountRpm'
 import Icon from '@/components/icons/Icon.vue'
@@ -4732,8 +4780,10 @@ const DEFAULT_POOL_MODE_RETRY_COUNT = 3
 const MAX_POOL_MODE_RETRY_COUNT = 10
 const DEFAULT_POOL_MODE_RETRY_STATUS_CODES = [401, 403, 429]
 const GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY = 'grok_skip_forbidden_pause'
+const GROK_SKIP_SERVER_ERROR_PAUSE_EXTRA_KEY = 'grok_skip_server_error_pause'
 const GROK_CLIENT_TOOL_CACHE_EXTRA_KEY = 'grok_client_tool_cache_enabled'
 const poolModeEnabled = ref(false)
+const poolErrorGuard = ref(readPoolErrorGuard())
 const explicitCacheUpstreamEnabled = ref(false)
 const explicitCacheUpstreamMaxTTL = ref<string | number>('')
 const poolModeRetryCount = ref(DEFAULT_POOL_MODE_RETRY_COUNT)
@@ -4792,6 +4842,7 @@ const headerOverrideCapable = computed(
 const grokOAuthCustomBaseUrlEnabled = ref(false)
 const grokOAuthBaseUrl = ref('')
 const grokSkipForbiddenPause = ref(false)
+const grokSkipServerErrorPause = ref(false)
 const grokDiagnostics = ref<GrokModelDiagnostics | null>(null)
 const diagnosticsLoading = ref(false)
 const diagnosticsRefreshFailed = ref(false)
@@ -5136,6 +5187,7 @@ type CodexImageToolMode = 'inherit' | 'enabled' | 'disabled' | 'block'
 const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
+const anthropicPayloadPassthroughEnabled = ref(false)
 const forceAnthropicCacheTTL1hEnabled = ref(false)
 const cacheCreationBilling1hEnabled = ref(false)
 const anthropicToolResultImagesEnabled = ref(false)
@@ -5508,6 +5560,7 @@ function readImagePrices(extra: Record<string, unknown> | undefined | null) {
 const imagePurchasePrices = ref(readImagePrices(undefined))
 const costMultiplier = ref(DEFAULT_ACCOUNT_COST_MULTIPLIER)
 const costMultiplierAutoSync = ref(true)
+const modelWhitelistAutoSync = ref(true)
 
 const form = reactive({
   name: '',
@@ -5661,6 +5714,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   probePenaltyMinimum.value = penalty?.minimum_charge ?? 0.001
   imagePurchasePrices.value = readImagePrices(newAccount.extra)
   costMultiplier.value = readAccountCostMultiplier(newAccount.extra)
+  modelWhitelistAutoSync.value = newAccount.extra?.model_whitelist_auto_sync == null || newAccount.extra.model_whitelist_auto_sync.enabled === true
   costMultiplierAutoSync.value = newAccount.extra?.cost_multiplier_auto_sync !== false
   form.rate_multiplier = newAccount.rate_multiplier ?? 1
   form.group_rate_multiplier = newAccount.group_rate_multiplier ?? 1
@@ -5673,6 +5727,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
 
   // Load intercept warmup requests setting (applies to all account types)
   const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  poolErrorGuard.value = readPoolErrorGuard(credentials)
   interceptWarmupRequests.value = credentials?.intercept_warmup_requests === true
   autoPauseOnExpired.value = newAccount.auto_pause_on_expired === true
   editVertexProjectId.value = ''
@@ -5756,6 +5811,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexFingerprintMode.value = 'off'
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
+  anthropicPayloadPassthroughEnabled.value = false
   forceAnthropicCacheTTL1hEnabled.value = false
   cacheCreationBilling1hEnabled.value = false
   anthropicToolResultImagesEnabled.value = false
@@ -5863,6 +5919,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
         : 'off')
     }
     const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  poolErrorGuard.value = readPoolErrorGuard(credentials)
     const compactMappings = credentials?.compact_model_mapping as Record<string, string> | undefined
     if (compactMappings && typeof compactMappings === 'object') {
       openAICompactModelMappings.value = Object.entries(compactMappings).map(([from, to]) => ({ from, to }))
@@ -5870,6 +5927,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   }
   if (newAccount.platform === 'anthropic' && newAccount.type === 'apikey') {
     anthropicPassthroughEnabled.value = extra?.anthropic_passthrough === true
+    anthropicPayloadPassthroughEnabled.value = extra?.anthropic_payload_passthrough === true
     forceAnthropicCacheTTL1hEnabled.value = extra?.force_anthropic_cache_ttl_1h === true
     cacheCreationBilling1hEnabled.value = extra?.cache_creation_billing_1h_enabled === true
     anthropicToolResultImagesEnabled.value = extra?.anthropic_tool_result_images === true
@@ -5928,6 +5986,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   // Load antigravity model mapping (Antigravity 只支持映射模式)
   if (newAccount.platform === 'antigravity') {
     const credentials = newAccount.credentials as Record<string, unknown> | undefined
+  poolErrorGuard.value = readPoolErrorGuard(credentials)
 
     // Antigravity 始终使用映射模式
     antigravityModelRestrictionMode.value = 'mapping'
@@ -5981,6 +6040,8 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   grokOAuthBaseUrl.value = ''
   grokSkipForbiddenPause.value =
     newAccount.platform === 'grok' && newAccount.extra?.[GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY] === true
+  grokSkipServerErrorPause.value =
+    newAccount.platform === 'grok' && newAccount.extra?.[GROK_SKIP_SERVER_ERROR_PAUSE_EXTRA_KEY] === true
   const grokClientToolCacheSetting =
     newAccount.platform === 'grok' && newAccount.type === 'oauth'
       ? newAccount.extra?.[GROK_CLIENT_TOOL_CACHE_EXTRA_KEY]
@@ -6332,12 +6393,13 @@ const syncAntigravityUpstreamModels = async () => {
   const account = editingAccount.value
   if (!account?.id || isSyncingAntigravityUpstream.value) return
   const syncVersion = antigravityUpstreamSyncVersion
+  const draftSnapshot = JSON.stringify([account.platform, account.type, account.credentials, antigravityModelMappings.value])
   const isCurrentSync = () => syncVersion === antigravityUpstreamSyncVersion && props.show && editingAccount.value === account
 
   isSyncingAntigravityUpstream.value = true
   try {
     const result = await adminAPI.accounts.syncUpstreamModels(account.id)
-    if (!isCurrentSync()) return
+    if (!isCurrentSync() || draftSnapshot !== JSON.stringify([account.platform, account.type, account.credentials, antigravityModelMappings.value])) return
     if (result.discovery_source !== 'upstream') {
       appStore.showWarning(t('admin.accounts.syncUpstreamModelsUnverified'))
       return
@@ -6969,6 +7031,10 @@ const submitUpdateAccount = async (accountID: number, updatePayload: Record<stri
 }
 
 const handleSubmit = async () => {
+  if (poolModeEnabled.value && !validPoolErrorGuard(poolErrorGuard.value)) {
+    appStore.showError(t('admin.accounts.poolErrorGuard.invalid'))
+    return
+  }
   if (bpsDefaults.loading.value) return
   if (!editingAccount.value) return
   if (openaiProxySupported.value &&
@@ -7182,6 +7248,7 @@ const handleSubmit = async () => {
 
       // Add pool mode if enabled
       if (poolModeEnabled.value) {
+        applyPoolErrorGuard(newCredentials, true, poolErrorGuard.value)
         newCredentials.pool_mode = true
         newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
         const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
@@ -7191,6 +7258,7 @@ const handleSubmit = async () => {
           delete newCredentials.pool_mode_retry_status_codes
         }
       } else {
+        applyPoolErrorGuard(newCredentials, false, poolErrorGuard.value)
         delete newCredentials.pool_mode
         delete newCredentials.pool_mode_retry_count
         delete newCredentials.pool_mode_retry_status_codes
@@ -7364,6 +7432,7 @@ const handleSubmit = async () => {
 
       // Pool mode
       if (poolModeEnabled.value) {
+        applyPoolErrorGuard(newCredentials, true, poolErrorGuard.value)
         newCredentials.pool_mode = true
         newCredentials.pool_mode_retry_count = normalizePoolModeRetryCount(poolModeRetryCount.value)
         const parsedRetryStatusCodes = parsePoolModeRetryStatusCodes(poolModeRetryStatusCodesInput.value)
@@ -7373,6 +7442,7 @@ const handleSubmit = async () => {
           delete newCredentials.pool_mode_retry_status_codes
         }
       } else {
+        applyPoolErrorGuard(newCredentials, false, poolErrorGuard.value)
         delete newCredentials.pool_mode
         delete newCredentials.pool_mode_retry_count
         delete newCredentials.pool_mode_retry_status_codes
@@ -7477,7 +7547,8 @@ const handleSubmit = async () => {
       updatePayload.extra = {
         ...((editingAccount.value.extra as Record<string, unknown>) || {}),
         ...((updatePayload.extra as Record<string, unknown>) || {}),
-        [GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY]: grokSkipForbiddenPause.value
+        [GROK_SKIP_FORBIDDEN_PAUSE_EXTRA_KEY]: grokSkipForbiddenPause.value,
+        [GROK_SKIP_SERVER_ERROR_PAUSE_EXTRA_KEY]: grokSkipServerErrorPause.value
       }
     }
 
@@ -7622,6 +7693,11 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.anthropic_passthrough
       }
+      if (anthropicPassthroughEnabled.value && anthropicPayloadPassthroughEnabled.value) {
+        newExtra.anthropic_payload_passthrough = true
+      } else {
+        delete newExtra.anthropic_payload_passthrough
+      }
       if (cacheCreationBilling1hEnabled.value) {
         newExtra.cache_creation_billing_1h_enabled = true
       } else {
@@ -7688,6 +7764,7 @@ const handleSubmit = async () => {
         })
       }
       const hadCodexCLIOnlyEnabled = currentExtra.codex_cli_only === true
+      const hadCodexRequestCompression = currentExtra.codex_request_compression === true
       if (editingAccount.value.type === 'oauth' && !isSparkShadow.value && excelBPSEnabled.value) {
         newExtra.openai_excel_bps = true
         newExtra.openai_excel_bps_config_mode = excelBPSMode.value
@@ -7771,7 +7848,6 @@ const handleSubmit = async () => {
         delete newExtra.openai_excel_bps_auto_move_on_403
         delete newExtra.openai_excel_bps_403_target_group_id
       }
-      const hadCodexRequestCompression = currentExtra.codex_request_compression === true
       if (editingAccount.value.type === 'oauth' || editingAccount.value.type === 'setup-token') {
         newExtra.openai_oauth_responses_websockets_v2_mode = openaiOAuthResponsesWebSocketV2Mode.value
         newExtra.openai_oauth_responses_websockets_v2_enabled = isOpenAIWSModeEnabled(openaiOAuthResponsesWebSocketV2Mode.value)
@@ -8068,6 +8144,12 @@ const handleSubmit = async () => {
       costExtra.domestic_route_auto_schedule = true
     } else {
       delete costExtra.domestic_route_auto_schedule
+    }
+    const originalModelSync = editingAccount.value.extra?.model_whitelist_auto_sync == null || editingAccount.value.extra.model_whitelist_auto_sync.enabled === true
+    if (modelWhitelistAutoSync.value !== originalModelSync || (platformChanged.value && !modelWhitelistAutoSync.value)) {
+      costExtra.model_whitelist_auto_sync = { enabled: modelWhitelistAutoSync.value }
+    } else {
+      delete costExtra.model_whitelist_auto_sync
     }
     updatePayload.extra = costExtra
 

@@ -393,6 +393,7 @@ gateway:
   # Shared ingress buffer budget; final bodies stay reserved throughout long responses.
   # Unset: 1/4 of min(RAM, cgroup limit, GOMEMLIMIT), at least 1 GiB.
   # 显式值含 0 保留；0 禁用。未设置时按内存自动计算；参见 EDGE_SECURITY.md。
+  # request_body_memory_budget_bytes: 1073741824
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。
   text_max_body_size: 33554432
@@ -1103,6 +1104,9 @@ concurrency:
 # 数据库配置 (PostgreSQL)
 # =============================================================================
 database:
+  # apply 保持启动自动迁移；validate 只读检查迁移历史后再启动业务。
+  # 独立迁移/多节点示例：docs/DATABASE_MIGRATIONS.md
+  migration_mode: "apply"
   # Database host address
   # 数据库主机地址
   host: "localhost"
@@ -1418,6 +1422,12 @@ billing:
   # 用户无在途请求时始终放行（与旧行为一致）；估算失败/Redis 不可用时 fail-open。
   inflight_reservation:
     enabled: true
+    # Opt-in incremental totals. Drain ALL legacy writers sharing Redis first.
+    # Every new writer must use the same epoch. Empty keeps legacy summation.
+    # After any legacy rollback, use a NEW epoch before enabling again.
+    # 原子切换全部共享 Redis 写入节点后启用；同集群使用相同标记。
+    # 回滚旧版后再次启用必须换新标记，禁止新旧求和模式混跑。
+    aggregation_epoch: ""
     # Reservation TTL. Renewed every ttl/3 while the request is running; after the
     # handler returns it is held (not renewed) until the async billing task has
     # deducted the cached balance, so a stuck billing task frees it after at most one TTL.

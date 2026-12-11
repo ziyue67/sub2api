@@ -1,6 +1,46 @@
 export default {
 
     accounts: {
+      costGuard: {
+  "title": "Upstream declared rate guard",
+  "hint": "Compare this Sub2API account’s declared effective multiplier (including peak periods) with your explicit ceiling. Off by default; never falls back to the account accounting multiplier.",
+  "enabled": "Enable declared rate ceiling",
+  "threshold": "Effective multiplier ceiling (×)",
+  "age": "Maximum quote age (seconds)",
+  "hysteresis": "Recovery hysteresis (%)",
+  "resume": "Release this guard after the rate falls below the ceiling minus hysteresis",
+  "applied": "Current guard record",
+  "held": "Scheduling held by this guard",
+  "notHeld": "No guard hold",
+  "rate": "Current effective multiplier",
+  "source": "Source",
+  "observed": "Quote received",
+  "boundary": "This is not a profit or unit-price guard. Missing, stale, unknown-provider or ambiguous multi-group quotes cannot add or release a hold. Disabling releases only this guard; manual, balance, authentication and quality restrictions remain effective.",
+  "save": "Save guard settings separately",
+  "reload": "Reload",
+  "failed": "Read or save failed. The account may have changed; reload before retrying.",
+  "states": {
+    "disabled": "Disabled",
+    "inconclusive": "Unknown",
+    "blocked": "Over ceiling or awaiting recovery",
+    "clear": "Within ceiling"
+  },
+  "reasons": {
+    "disabled": "Not enabled",
+    "invalid_config": "Invalid configuration",
+    "missing_quote": "No quote",
+    "unsupported_account": "Unsupported account type",
+    "probe_disabled": "Billing probe disabled",
+    "unknown_provider": "Unrecognized Sub2API source",
+    "probe_failed": "Billing probe failed",
+    "stale_quote": "Stale quote or invalid timestamp",
+    "scope_unknown": "Ambiguous groups or billing scope",
+    "unknown_rate": "Unknown or zero rate",
+    "exceeded_threshold": "Effective multiplier exceeds ceiling",
+    "awaiting_recovery": "Recovery conditions not met",
+    "within_threshold": "Comparable multiplier within ceiling"
+  }
+},
       statsRead: {"failed": "Could not load usage. Please retry.", "missing": "Some account usage is missing. Please retry.", "retry": "Retry", "updated": "Updated {time}", "stale": "Showing previous data; refresh failed", "lifetimePending": "Updating lifetime usage", "lifetimeStale": "Lifetime usage is stale", "lifetimeUnknown": "Lifetime usage unavailable"},
       domesticRouteAutoSchedule: 'Automatic scheduling by domestic model route latency',
       domesticRouteAutoScheduleHint: 'Sends a short streaming request over this account’s route every hour. Upstream charges may apply. A first text under 3 seconds enables scheduling. A slower response, timeout or upstream failure pauses scheduling. Paused accounts are tested again.',
@@ -1275,8 +1315,9 @@ export default {
       },
       anthropic: {
         apiKeyPassthrough: 'Auto passthrough (auth only)',
-        apiKeyPassthroughDesc:
-          'Only applies to Anthropic API Key accounts. When enabled, messages/count_tokens are forwarded in passthrough mode with auth replacement only, while billing/concurrency/audit and safety filtering are preserved. Disable to roll back immediately.',
+        apiKeyPassthroughDesc: 'Use compatibility passthrough with existing cache policy, request adjustments, and disconnect settlement.',
+        strictPayloadPassthrough: 'Strict payload passthrough',
+        strictPayloadPassthroughDesc: 'Forward payload bytes unchanged. Compatibility rewrites, automatic retries, and draining after disconnect are disabled.',
         toolResultImages: 'Tool result image compatibility',
         toolResultImagesDesc: 'Only for this Anthropic API Key account. Lift structured tool-result images into the same user message, preserving tool references and cache markers. For upstreams that treat nested images as text. Does not compress images or rewrite usage or billing.',
         cacheCreationBilling1h: 'Bill cache writes as 1h',
@@ -1367,6 +1408,11 @@ export default {
       modelCount: '{count} models',
       poolMode: 'Pool Mode',
       poolModeHint: 'Enable when upstream is an account pool; errors won\'t mark local account status',
+      poolErrorGuard: {
+        title: 'Error-rate threshold', threshold_percent: 'Pause at (%)', window_minutes: 'Window (minutes)', min_samples: 'Minimum samples',
+        hint: 'Once enough samples reach the threshold, mark this account as error and stop new scheduling in every group. HTTP outcomes are shared across nodes on this site, including recognized stream errors; client cancellations and explicit request errors are excluded. In-flight requests continue and passthrough requests are never replayed. Clear the error to start a fresh window. Native WebSocket is excluded.',
+        invalid: 'Use 0.01–100 percent (up to two decimal places), 1–60 whole minutes, and 2–10000 minimum samples.'
+      },
       poolModeInfo:
         'When enabled, upstream 429/403/401 errors will auto-retry without marking the account as rate-limited or errored. Suitable for upstream pointing to another sub2api instance.',
       poolModeRetryCount: 'Same-Account Retries',
@@ -1510,6 +1556,10 @@ export default {
       grokSkipForbiddenPause: {
         title: 'Keep scheduling after unclassified Grok 403',
         hint: 'Off by default. When enabled, an unclassified inference 403 skips the default 30-minute account-wide pause and health penalty, with at most one alternate account per request. Explicit revocation, suspension, entitlement denial, content, billing/quota handling and admin rules remain in effect.'
+      },
+      grokSkipServerErrorPause: {
+        title: 'Keep scheduling after Grok upstream 5xx',
+        hint: 'Off by default. When enabled, a sporadic Grok upstream 5xx server error (for example "Internal error during token generation") skips the default 2-minute account-wide pause; the request still fails over to another account. Empty output, model capacity/overload, rate limits, billing/quota, credential errors and admin rules keep their existing handling.'
       },
       grokClientToolCache: {
         title: 'Client Tool Cache (May Change Automatic Tool Selection)',
@@ -1751,6 +1801,8 @@ export default {
         adjustment: 'Probe penalty adjustment',
       },
       costMultiplierHint: 'Defaults to 0.1; follow upstream updates or turn off to enter your actual cost, without changing billing.',
+      modelWhitelistAutoSync: 'Automatically sync model whitelist',
+      modelWhitelistAutoSyncHint: 'Allow upstream model sync during account list auto-refresh. Disable to preserve a manual whitelist; manual sync remains available. New accounts with an explicit whitelist start disabled.',
       costMultiplierAutoSync: 'Follow upstream',
       costMultiplierInvalid: 'Cost multiplier must be a finite number between 0 and 1000000.',
       billingRateMultiplierHint: '0 = free, affects account billing only',

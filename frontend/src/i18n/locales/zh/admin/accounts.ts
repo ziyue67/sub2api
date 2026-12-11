@@ -1,6 +1,46 @@
 export default {
 
     accounts: {
+      costGuard: {
+  "title": "上游声明倍率保护",
+  "hint": "仅比较同一 Sub2API 账号接口声明的有效倍率（含峰谷）与您明确设置的上限。默认关闭，不使用账号统计倍率兜底。",
+  "enabled": "启用倍率上限保护",
+  "threshold": "有效倍率上限（×）",
+  "age": "报价最长有效时间（秒）",
+  "hysteresis": "恢复滞回（%）",
+  "resume": "倍率降至上限扣除滞回后自动解除本策略暂停",
+  "applied": "当前保护记录",
+  "held": "保护暂停中",
+  "notHeld": "未持有暂停",
+  "rate": "当前有效倍率",
+  "source": "来源",
+  "observed": "报价更新时间",
+  "boundary": "这不是利润或统一单价保护。缺失、过期、未知供应商或无法归属的多分组报价均无法判定，不新增暂停，也不自动解除已有暂停。停用只解除本策略；人工、欠费、鉴权及质量限制保持生效。",
+  "save": "单独保存保护设置",
+  "reload": "重新读取",
+  "failed": "读取或保存失败；账号可能已被修改，请重新读取后重试。",
+  "states": {
+    "disabled": "已关闭",
+    "inconclusive": "无法判定",
+    "blocked": "超限或待恢复",
+    "clear": "倍率在上限内"
+  },
+  "reasons": {
+    "disabled": "未启用",
+    "invalid_config": "配置不完整",
+    "missing_quote": "无报价",
+    "unsupported_account": "账号类型不支持",
+    "probe_disabled": "报价探测未启用",
+    "unknown_provider": "非已识别 Sub2API 来源",
+    "probe_failed": "报价探测失败",
+    "stale_quote": "报价过期或时间无效",
+    "scope_unknown": "多分组或计费归属无法确认",
+    "unknown_rate": "倍率未知或为零",
+    "exceeded_threshold": "有效倍率超过上限",
+    "awaiting_recovery": "未达到恢复条件",
+    "within_threshold": "同口径倍率在上限内"
+  }
+},
       statsRead: {"failed": "用量加载失败，请重试", "missing": "部分账号用量未返回，请重试", "retry": "重试", "updated": "更新于 {time}", "stale": "显示上次数据，尚未更新", "lifetimePending": "累计用量更新中", "lifetimeStale": "累计用量已过期", "lifetimeUnknown": "累计用量暂不可用"},
       domesticRouteAutoSchedule: '国模线路测试自动调度',
       domesticRouteAutoScheduleHint: '每小时沿此账号的出口发送一次短流式请求，可能消耗上游额度。首字低于 3 秒开启调度，达到 3 秒、超时或上游失败时关闭。暂停调度期间继续复测。',
@@ -1393,8 +1433,9 @@ export default {
       },
       anthropic: {
         apiKeyPassthrough: '自动透传（仅替换认证）',
-        apiKeyPassthroughDesc:
-          '仅对 Anthropic API Key 生效。开启后，messages/count_tokens 请求将透传上游并仅替换认证，保留计费/并发/审计及必要安全过滤；关闭即可回滚到现有兼容链路。',
+        apiKeyPassthroughDesc: '沿用兼容透传，保留账号缓存策略、请求兼容和断线结算。',
+        strictPayloadPassthrough: '严格报文直通',
+        strictPayloadPassthroughDesc: '原样转发报文。此模式关闭兼容改写、自动重试和断线后继续读取。',
         toolResultImages: '工具结果图片兼容',
         toolResultImagesDesc: '仅对此 Anthropic API Key 账号生效。将工具结果中的结构化图片移到同一用户消息的顶层，保留工具关联与缓存标记，兼容会把嵌套图片当文本处理的上游。不压缩图片，不改写 Usage 或计费。',
         cacheCreationBilling1h: '缓存创建按 1h 计费',
@@ -1482,6 +1523,11 @@ export default {
       modelCount: '{count} 个模型',
       poolMode: '池模式',
       poolModeHint: '上游为账号池时启用，错误不标记本地账号状态',
+      poolErrorGuard: {
+        title: '错误率阈值', threshold_percent: '达到错误率（%）', window_minutes: '统计窗口（分钟）', min_samples: '最小样本数',
+        hint: '达到阈值且样本足够时，自动将此账号标记为异常，停止所有分组的新调度。合并同站节点的上游 HTTP 调用结果；包含可识别的流内错误，排除客户取消和明确的参数错误。保留在途请求，不重发透传请求；清除异常后重新统计。原生 WebSocket 不计入。',
+        invalid: '错误率须为 0.01–100（最多两位小数），窗口为 1–60 分钟，最小样本数为 2–10000 的整数。'
+      },
       poolModeInfo:
         '启用后，上游 429/403/401 错误将自动重试而不标记账号限流或错误，适用于上游指向另一个 sub2api 实例的场景。',
       poolModeRetryCount: '同账号重试次数',
@@ -1622,6 +1668,10 @@ export default {
       grokSkipForbiddenPause: {
         title: '未分类 Grok 403 后保持调度',
         hint: '默认关闭。开启后，未分类的推理 403 不再触发默认 30 分钟全账号暂停或健康惩罚，每次请求最多尝试一个备用账号。明确的凭据撤销、封禁、资格拒绝、内容、计费/配额处理及管理员规则仍然生效。'
+      },
+      grokSkipServerErrorPause: {
+        title: 'Grok 上游 5xx 后保持调度',
+        hint: '默认关闭。开启后，Grok 上游偶发的 5xx 服务端错误（例如 Internal error during token generation）不再触发默认 2 分钟全账号暂停，本次请求照常切换其他账号重试。空输出、模型容量/过载、限流、计费/配额、凭据错误及管理员规则仍按原规则处理。'
       },
       grokClientToolCache: {
         title: '客户端工具缓存（可能改变自动工具选择）',
@@ -1863,6 +1913,8 @@ export default {
         adjustment: '探针惩罚补差',
       },
       costMultiplierHint: '默认 0.1，跟随上游自动更新，关闭后可手填实际成本，不影响账单。',
+      modelWhitelistAutoSync: '自动同步模型白名单',
+      modelWhitelistAutoSyncHint: '允许账号列表自动刷新时同步上游模型。关闭后保留手工白名单；手动同步仍可使用。新建账号指定白名单时默认关闭。',
       costMultiplierAutoSync: '跟随上游',
       costMultiplierInvalid: '成本倍率必须是 0 到 1000000 之间的有效数字。',
       billingRateMultiplierHint: '0 表示不计费，仅影响账号计费',

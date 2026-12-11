@@ -410,6 +410,29 @@ class ReauthEngineTests(unittest.TestCase):
         with patch.object(worker.NO_REDIRECT_OPENER,'open',return_value=ChunkResponse([json.dumps({'credential':self.credentials()}).encode()])):
             with self.assertRaisesRegex(worker.WorkerError,'credentials were not accepted'):
                 worker.process_password_claim(api,self.claim())
+    def test_remote_authorization_ignores_local_proxy_requirement(self):
+        api=self.api()
+        response=ChunkResponse([json.dumps({'credential':self.credentials()}).encode()])
+        with patch.object(worker.NO_REDIRECT_OPENER,'open',return_value=response) as network, patch.object(worker.subprocess,'run') as local:
+            worker.process_password_claim(api,dict(self.claim(),proxy_required=True))
+            network.assert_called_once();local.assert_not_called();api.credentials.assert_called_once()
+            self.assertNotIn('proxy_url',json.loads(network.call_args.args[0].data))
+
+    def test_required_local_proxy_blocks_all_profiles_before_runner(self):
+        for proxy in ('', ' ', 'direct://proxy.test:80', 'http://proxy.test', 'http://proxy.test:bad'):
+            for profile in ('codex', 'excel', 'siwc'):
+                with self.subTest(proxy=proxy,profile=profile), patch.object(worker.subprocess,'run') as runner:
+                    with self.assertRaisesRegex(worker.WorkerError,'^password_totp_proxy_required$'):
+                        worker.process_password_claim(self.api(),dict(self.claim(),engine='local_worker',oauth_profile=profile,proxy_required=True,proxy_url=proxy))
+                    runner.assert_not_called()
+
+    def test_legacy_or_disabled_requirement_keeps_remote_dispatch(self):
+        for fields in ({}, {'proxy_required':False}):
+            api=self.api();response=ChunkResponse([json.dumps({'credential':self.credentials()}).encode()])
+            with self.subTest(fields=fields),patch.object(worker.NO_REDIRECT_OPENER,'open',return_value=response) as network:
+                worker.process_password_claim(api,dict(self.claim(),**fields))
+                network.assert_called_once();api.credentials.assert_called_once()
+
     def test_config_concurrency_bounds(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);(root/'src').mkdir()

@@ -283,10 +283,13 @@ func openAIResponseEgressProxyID(account *Account, responses ...*http.Response) 
 
 func (s *OpenAIGatewayService) recordOpenAIProxyStreamDisconnect(account *Account, streamErr error, upstreamRequestID string, responses ...*http.Response) {
 	proxyID, ok := openAIResponseEgressProxyID(account, responses...)
+	key := openAIProxyStreamCircuitKey{}
+	if account != nil {
+		key = openAIProxyStreamCircuitKey{accountID: account.ID, proxyID: proxyID}
+	}
 	if !ok || streamErr == nil || errors.Is(streamErr, context.Canceled) || errors.Is(streamErr, context.DeadlineExceeded) {
 		return
 	}
-	key := openAIProxyStreamCircuitKey{accountID: account.ID, proxyID: proxyID}
 	circuit := s.getOpenAIProxyStreamCircuit()
 	tripped, until := circuit.recordFailure(key, time.Now())
 	if !tripped {
@@ -304,11 +307,15 @@ func (s *OpenAIGatewayService) recordOpenAIProxyStreamDisconnect(account *Accoun
 
 func (s *OpenAIGatewayService) clearOpenAIProxyStreamDisconnect(account *Account, responses ...*http.Response) {
 	proxyID, ok := openAIResponseEgressProxyID(account, responses...)
+	key := openAIProxyStreamCircuitKey{}
+	if account != nil {
+		key = openAIProxyStreamCircuitKey{accountID: account.ID, proxyID: proxyID}
+	}
 	if !ok {
 		return
 	}
 	if circuit := s.getOpenAIProxyStreamCircuit(); circuit != nil {
-		circuit.recordSuccess(openAIProxyStreamCircuitKey{accountID: account.ID, proxyID: proxyID})
+		circuit.recordSuccess(key)
 	}
 }
 

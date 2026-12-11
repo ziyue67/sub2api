@@ -221,7 +221,7 @@ func applyOpenAIReasoningEffortPolicyForRequestWithFields(
 	body []byte,
 	model, reasoningEffort, reasoningEffortTop, outputConfigEffort string,
 ) ([]byte, bool, error) {
-	requestModel := clientRequestedModel(c, model)
+	requestModel := clientRequestedModel(c, strings.TrimSpace(model))
 	bindRequestedReasoningEffortWithFields(c, body, requestModel, reasoningEffort, reasoningEffortTop, outputConfigEffort)
 	maxEffort, mappings, overLimit, ok := openAIReasoningEffortPolicyForRequest(c, apiKey)
 	if !ok {

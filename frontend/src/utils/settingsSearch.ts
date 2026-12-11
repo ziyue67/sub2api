@@ -1,6 +1,6 @@
 import type { SearchNavItem } from '@/utils/featureSearch'
 
-export const SETTINGS_TABS = ['general', 'agreement', 'features', 'security', 'users', 'gateway', 'payment', 'email', 'backup'] as const
+export const SETTINGS_TABS = ['general', 'appearance', 'agreement', 'features', 'security', 'users', 'gateway', 'payment', 'email', 'backup'] as const
 export type SettingsTab = typeof SETTINGS_TABS[number]
 
 interface SettingsSection {
@@ -14,6 +14,7 @@ interface SettingsSection {
 // Match the headings and stable anchors in SettingsView. These are settings
 // entry points, including switches for features whose business pages are hidden.
 export const SETTINGS_SECTIONS: SettingsSection[] = [
+  { tab: 'appearance', id: 'site-theme-title', titleKey: 'admin.settings.siteTheme.title' },
   { tab: 'security', id: 'admin-api-key', titleKey: 'admin.settings.adminApiKey.title' },
   { tab: 'gateway', id: 'overload-cooldown', titleKey: 'admin.settings.overloadCooldown.title' },
   { tab: 'gateway', id: 'rate-limit429cooldown', titleKey: 'admin.settings.rateLimit429Cooldown.title' },
@@ -31,6 +32,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { tab: 'security', id: 'email-oauth', title: ['邮箱快捷登录', 'Email OAuth Sign-in'] },
   { tab: 'security', id: 'wechat-connect', titleKey: 'admin.settings.wechatConnect.title' },
   { tab: 'security', id: 'dingtalk', titleKey: 'admin.settings.dingtalk.title' },
+  { tab: 'security', id: 'qq-connect', titleKey: 'admin.settings.qqConnect.title', keywordKeys: ['searchKeywords', 'enable', 'appId', 'appKey', 'redirectUrl'].map(key => `admin.settings.qqConnect.${key}`) },
   { tab: 'security', id: 'oidc', titleKey: 'admin.settings.oidc.title' },
   { tab: 'users', id: 'defaults', titleKey: 'admin.settings.defaults.title' },
   { tab: 'users', id: 'auth-source-defaults', titleKey: 'admin.settings.authSourceDefaults.title' },

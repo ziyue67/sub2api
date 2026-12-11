@@ -378,8 +378,9 @@ func (s *OpenAIGatewayService) SelectMediaVideoRequestAccount(
 // first observes a completed video URL. Status may omit model/duration; we fall
 // back to this snapshot, then defaults.
 type GrokVideoPendingBilling struct {
-	WanUnitPrice   *float64 `json:"wan_unit_price,omitempty"`
-	UpstreamTaskID string   `json:"upstream_task_id,omitempty"`
+	AgentPricing   *AgentBillingSnapshot `json:"agent_pricing,omitempty"`
+	WanUnitPrice   *float64              `json:"wan_unit_price,omitempty"`
+	UpstreamTaskID string                `json:"upstream_task_id,omitempty"`
 	// H3 prices requested seconds at submission; later edits cannot reprice a task.
 	MiniMaxH3BaseCost    *float64 `json:"minimax_h3_base_cost,omitempty"`
 	Model                string   `json:"model"`
@@ -465,7 +466,7 @@ func (s *OpenAIGatewayService) StoreGrokVideoPendingBilling(
 	pending.UpstreamModel = strings.TrimSpace(pending.UpstreamModel)
 	pending.OriginalModel = strings.TrimSpace(pending.OriginalModel)
 	if pending.VideoResolution != "" && pending.MiniMaxH3BaseCost == nil {
-		pending.VideoResolution = NormalizeVideoBillingResolutionOrDefault(pending.VideoResolution)
+		pending.VideoResolution = (&OpenAIForwardResult{ResponseID: requestID, VideoResolution: pending.VideoResolution}).VideoBillingResolution()
 	}
 	if pending.VideoDurationSeconds > 0 && !IsOpenAIVideoTaskID(requestID) {
 		pending.VideoDurationSeconds = NormalizeVideoBillingDurationSecondsOrDefault(pending.VideoDurationSeconds)

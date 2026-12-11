@@ -737,12 +737,16 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 	// 只跳过本次复用、保留绑定。非池请求保持原语义：瞬态即删除，会话改锚到新账号。
 	keepOnTransient := openAICompositePoolActive(ctx)
 	dropTransient := func() {
-		if !keepOnTransient {
+		if _, restricted := primaryOnlyGroupFromContext(ctx); !keepOnTransient && !restricted {
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		}
 	}
 	account, err := s.getSchedulableAccount(ctx, accountID)
 	if err != nil {
+		return 0, nil, "", nil
+	}
+	if errors.Is(err, ErrAccountNotFound) {
+		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		return 0, nil, "", nil
 	}
 	if account == nil {
@@ -782,7 +786,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 		_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 		return 0, nil, "", nil
 	}
-	if requestedModel != "" && !openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) || (requestedModel != "" && !account.IsModelAllowedInGroup(groupID, requestedModel)) {
+	if requestedModel != "" && (!openAISchedulingModelSupported(ctx, account, requestedModel, requireCompact) || !account.IsModelAllowedInGroup(groupID, requestedModel)) {
 		return 0, nil, "", nil
 	}
 	if !account.SupportsOpenAIEndpointCapability(requiredCapability) {
@@ -842,7 +846,7 @@ func (s *OpenAIGatewayService) resolveAccountByPreviousResponseIDForCapability(
 			_ = store.DeleteResponseAccount(ctx, derefGroupID(groupID), responseID)
 			return 0, nil, "", nil
 		}
-		if requestedModel != "" && !openAISchedulingModelSupported(ctx, latest, requestedModel, requireCompact) || (requestedModel != "" && !latest.IsModelAllowedInGroup(groupID, requestedModel)) {
+		if requestedModel != "" && (!openAISchedulingModelSupported(ctx, latest, requestedModel, requireCompact) || !latest.IsModelAllowedInGroup(groupID, requestedModel)) {
 			return 0, nil, "", nil
 		}
 		if !latest.SupportsOpenAIEndpointCapability(requiredCapability) {

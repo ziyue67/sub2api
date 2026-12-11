@@ -7,6 +7,7 @@ export default {
       description: 'Manage registration, email verification, default values, and SMTP settings',
       tabs: {
         general: 'General',
+        appearance: 'Appearance',
         agreement: 'Agreement',
         features: 'Feature Switches',
         security: 'Security',
@@ -186,8 +187,9 @@ export default {
         affiliate: {
           title: 'Affiliate (Invite Rebate)',
           description: 'Existing users invite new ones; the inviter earns a percentage rebate on the invitee’s recharges. Disabled by default.',
+          agentReseller: 'Enable agent consumption commission',
           enabled: 'Enable Affiliate',
-          enabledHint: 'When off, the affiliate menu is hidden, the aff parameter is ignored at signup, and new recharges generate no rebate. Existing rebate balances can still be transferred.',
+          enabledHint: 'When off, new recharges generate no rebate. Existing rebate balances remain transferable. Agent consumption commissions and agent invitation links are controlled independently.',
           adminRechargeRebate: 'Rebate Admin Deposits',
           adminRechargeRebateHint: 'When enabled, balance added through User Management > Deposit generates affiliate rebates. Setting a balance or withdrawing funds does not.',
           rebateRate: 'Global Rebate Rate',
@@ -198,6 +200,7 @@ export default {
           durationDaysDesc: 'Rebate relationship expires after this many days since invitee registration. 0 = permanent.',
           perInviteeCap: 'Per-Invitee Rebate Cap',
           perInviteeCapDesc: 'Maximum total rebate from a single invitee. 0 = no limit.',
+          agentResellerHint: 'Independent of recharge rebates. Agents set customer prices for assigned groups; administrators record settlement for balance usage commission.',
           customUsers: {
             title: 'Per-User Overrides',
             description: 'Set a custom invite code or exclusive rebate rate for specific users. Lists only users that have an override applied.',
@@ -451,6 +454,18 @@ export default {
         quickSetCopy: 'Generate & Copy (current site)',
         redirectUrlSetAndCopied: 'Redirect URL generated and copied to clipboard'
       },
+      qqConnect: {
+        title: 'QQ Connect',
+        description: 'Configure Tencent QQ Connect sign-in and account linking. New accounts require email verification; when registration is closed, users can only link an existing account.',
+        searchKeywords: 'QQ login Tencent QQ Connect AppID AppKey App ID App Key callback redirect URL',
+        enable: 'Enable QQ sign-in',
+        appId: 'App ID',
+        appKey: 'App Key',
+        appKeyConfigured: 'Configured',
+        appKeyHint: 'Leave blank to keep the existing App Key.',
+        redirectUrl: 'Redirect URL',
+        redirectUrlHint: 'Register this callback URL in QQ Connect: {url}',
+      },
       dingtalk: {
         title: 'DingTalk Login',
         description: 'Configure DingTalk OAuth for Sub2API end-user login',
@@ -598,6 +613,7 @@ export default {
         accountSchedulingThresholdsRangeHint: 'Integer 1–100 (percent). OpenAI/Anthropic/Grok only.'
       },
       upstreamBillingProbe: {
+        balanceRecoveryHint: 'API key channels blocked by a balance-related 403 recover after the next successful check confirms usable funds. Scheduled checks require both global and account detection switches; manual checks can also recover the account. Manual scheduling pauses, other errors and legacy disabled accounts are preserved.',
         title: 'Upstream Declaration Auto Detection',
         description: 'Periodically retrieve the rates and balances declared by upstream Sub2API sites. Account rates change only when the separate sync switch is enabled.',
         enabled: 'Enable global auto detection',
@@ -1002,6 +1018,23 @@ export default {
         providerWxpay: 'WeChat Pay (Direct)',
         providerStripe: 'Stripe',
         providerAirwallex: 'Airwallex',
+        providerBinancePay: 'Binance UID transfer',
+        providerOKXPay: 'OKX UID internal transfer',
+        okxPayHint: 'Use a main-account read-only API Key, Secret, Passphrase and matching UID for USDT internal transfers. Successful deposits are verified automatically. Shares the USDT rate settings; refunds are manual. Independent sites must use distinct receiving UIDs.',
+        okxTimeoutHint: 'Default 5 minutes, allowed range 1–60. Reopening checkout never extends the deadline.',
+        field_proxyUrl: 'API proxy URL',
+        okxProxyHint: 'HTTP / HTTPS / SOCKS5 / SOCKS5H supported. Leave blank to keep; select clear below to remove. A failed proxy never falls back to a direct connection.',
+        okxClearProxy: 'Clear the saved OKX API proxy',
+
+        binanceRateTitle: 'UID payment USDT exchange rates',
+        binanceRateHint: 'Shared with on-chain USDT: API URL, sync interval, source, adjustment and manual lock. Changes affect new orders on both channels; existing orders retain their quoted rate and amount.',
+        field_orderTimeoutMinutes: 'Order timeout (minutes)',
+        binanceTimeoutHint: 'Defaults to 5 minutes; allowed range 1–60. Applies only to new Binance UID orders. Refreshing or repeating checkout never extends the original deadline.',
+        field_receiveLink: 'Binance personal receive link',
+        binanceReceiveHint: 'Use the official https://app.binance.com/uni-qr/ link from your Binance receive QR. Local orders show this QR; the payer enters the amount; references are optional unless same-amount orders overlap. Use a code without a fixed amount, owned by this instance UID.',
+        binanceProxyHint: 'Optional HTTP, HTTPS, SOCKS5 or SOCKS5H proxy for Binance API requests. Without a proxy, the server network is used. When editing, leave blank to keep the saved value, or select clear and save to remove it. Proxy credentials are stored with the provider config; the full URL is never returned.',
+        clearSavedProxy: 'Clear saved proxy',
+        binancePayHint: 'Receive USDT converted from the instance pricing currency using the shared exchange-rate settings. Existing recharge multipliers, promotions and fees apply. Use a read-only API key; refunds are manual in Binance.',
         providerBEpusdt: 'BEpusdt Crypto',
         field_mode: 'Collection mode',
         bepusdtEmbedded: 'Built into Sub2API',

@@ -495,6 +495,7 @@ func normalizeEmailAuthIdentitySubject(email string) string {
 	if strings.HasSuffix(normalized, service.LinuxDoConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.OIDCConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.WeChatConnectSyntheticEmailDomain) ||
+		strings.HasSuffix(normalized, service.QQConnectSyntheticEmailDomain) ||
 		strings.HasSuffix(normalized, service.DingTalkConnectSyntheticEmailDomain) {
 		return ""
 	}
@@ -767,6 +768,20 @@ func userListOrder(params pagination.PaginationParams) []func(*entsql.Selector) 
 	return []func(*entsql.Selector){dbent.Desc(field), dbent.Desc(dbuser.FieldID)}
 }
 
+// The existing (user_id, created_at) index can stop after one entry per user.
+// MAX/GROUP BY across the batch instead scans each user's entire history.
+const userLatestUsageQuery = `
+	SELECT requested.user_id, latest.created_at AS last_used_at
+	FROM (SELECT DISTINCT unnest($1::bigint[]) AS user_id) AS requested
+	CROSS JOIN LATERAL (
+		SELECT created_at
+		FROM usage_logs
+		WHERE user_id = requested.user_id
+		ORDER BY created_at DESC
+		LIMIT 1
+	) AS latest
+`
+
 // Only known usage columns may select an aggregate; arbitrary sort keys retain
 // the existing ID fallback. "total" matches the displayed rolling 30-day cost.
 func parseUserUsageSort(key string) (platform, metric string, ok bool) {
@@ -831,26 +846,7 @@ func (r *userRepository) GetLatestUsedAtByUserIDs(ctx context.Context, userIDs [
 		return nil, fmt.Errorf("sql executor is not configured")
 	}
 
-	// Resolve each user's latest usage timestamp with an index-backed LATERAL
-	// probe instead of aggregating every historical usage_logs row. With the
-	// idx_usage_logs_user_created(user_id, created_at) index, the inner
-	// ORDER BY created_at DESC LIMIT 1 is a single backward index scan per user,
-	// so the cost is O(page size * log n) rather than O(history size).
-	// The inner join keeps the previous semantics: users without usage rows are
-	// absent from the result map.
-	const query = `
-		SELECT u.user_id, latest.created_at
-		FROM unnest($1::bigint[]) AS u(user_id)
-		CROSS JOIN LATERAL (
-			SELECT created_at
-			FROM usage_logs
-			WHERE user_id = u.user_id
-			ORDER BY created_at DESC
-			LIMIT 1
-		) AS latest
-	`
-
-	rows, err := r.sql.QueryContext(ctx, query, pq.Array(userIDs))
+	rows, err := r.sql.QueryContext(ctx, userLatestUsageQuery, pq.Array(userIDs))
 	if err != nil {
 		return nil, err
 	}
@@ -970,7 +966,11 @@ func (r *userRepository) UpdateBalance(ctx context.Context, id int64, amount flo
 func (r *userRepository) ApplyRedeemBalanceAdjustment(ctx context.Context, id int64, delta float64) error {
 	const updateSQL = `
 		UPDATE users
-		SET balance = GREATEST(balance + $1, 0), updated_at = NOW()
+		SET balance = CASE
+				WHEN $1 < 0 AND balance <= 0 THEN balance + $1
+				ELSE GREATEST(balance + $1, 0)
+			END,
+			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL
 	`
 	client := clientFromContext(ctx, r.client)
@@ -1666,7 +1666,7 @@ func userSignupSourceOrDefault(signupSource string) string {
 	switch strings.TrimSpace(strings.ToLower(signupSource)) {
 	case "", "email":
 		return "email"
-	case "linuxdo", "wechat", "oidc", "dingtalk":
+	case "linuxdo", "wechat", "oidc", "dingtalk", "qq":
 		return strings.TrimSpace(strings.ToLower(signupSource))
 	default:
 		return "email"

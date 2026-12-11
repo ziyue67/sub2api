@@ -572,8 +572,8 @@ func (p *ParsedRequest) CloneForBody(body []byte) (*ParsedRequest, error) {
 		return nil, fmt.Errorf("parse request: empty request")
 	}
 	clone := *p
-	clone.Body = NewRequestBodyRef(body)
 	clone.OnUpstreamAccepted = nil
+	clone.Body = NewRequestBodyRef(body)
 	if state := p.reusableBodyState(body); state != nil {
 		clone.Body.parsed = state
 		// Restore derived fields just as reparsing would; callers can have

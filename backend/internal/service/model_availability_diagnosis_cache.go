@@ -30,12 +30,14 @@ const (
 // the generic (Anthropic/Gemini) support check reads, so a cached result is
 // never reused under a different composite-route or thinking configuration.
 type modelAvailabilityDiagnosisCacheKey struct {
-	platform   string
-	model      string
-	groupID    int64
-	noGroup    bool
-	grouped    bool
-	contextKey string
+	platform           string
+	model              string
+	groupID            int64
+	requestGroupID     int64
+	primaryOnlyGroupID int64
+	noGroup            bool
+	grouped            bool
+	contextKey         string
 }
 
 func (k modelAvailabilityDiagnosisCacheKey) singleflightKey() string {
@@ -44,6 +46,8 @@ func (k modelAvailabilityDiagnosisCacheKey) singleflightKey() string {
 		strconv.Quote(k.model),
 		strconv.Quote(k.contextKey),
 		strconv.FormatInt(k.groupID, 10),
+		strconv.FormatInt(k.requestGroupID, 10),
+		strconv.FormatInt(k.primaryOnlyGroupID, 10),
 		strconv.FormatBool(k.noGroup),
 		strconv.FormatBool(k.grouped),
 	}, "|")

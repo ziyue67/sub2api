@@ -588,6 +588,11 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 		}
 	}
 
+	var requiredProxy bool
+	proxyURL, requiredProxy, err = requiredOAuthMaintenanceProxy(ctx, account, s.proxyRepo)
+	if err != nil {
+		return "", "", "", false, err
+	}
 	chatGPTAccountID = strings.TrimSpace(account.GetCredential("chatgpt_account_id"))
 	if chatGPTAccountID == "" {
 		// Fall back to organization_id — some legacy accounts only persisted poid.
@@ -598,7 +603,7 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 	}
 
 	requestProxy := account.OpenAIRequestProxyEnabled()
-	if requestProxy {
+	if requestProxy && !requiredProxy {
 		// Validate the saved group before token maintenance can issue network
 		// requests. Request mode must never use the legacy single/direct exit.
 		proxyURL, err = resolveOpenAIMaintenanceProxy(ctx, account, s.proxyRepo)
@@ -626,7 +631,15 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 	// instead of round-tripping the DB again. Fall back to proxyRepo only
 	// when Proxy isn't pre-populated (defensive — e.g. callers that built
 	// the Account by hand).
-	if !requestProxy && account.ProxyID != nil {
+	if requiredProxy {
+		// Use the current persisted binding checked before token maintenance.
+	} else if account.RequireInitialProxy() {
+		var proxyErr error
+		proxyURL, proxyErr = resolveInitialProxy(ctx, account, s.proxyRepo)
+		if proxyErr != nil {
+			return "", "", "", false, proxyErr
+		}
+	} else if !requestProxy && account.ProxyID != nil {
 		switch {
 		case account.Proxy != nil:
 			proxyURL = account.Proxy.URL()

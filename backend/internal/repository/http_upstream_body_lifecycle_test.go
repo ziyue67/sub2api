@@ -218,7 +218,7 @@ func TestHTTPUpstreamCancellationReleasesAttempt(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 			} else {
 				require.NoError(t, err)
-				defer resp.Body.Close()
+				defer func() { _ = resp.Body.Close() }()
 				cancel() // The response headers have arrived, but the body is still open.
 				_, err = io.ReadAll(resp.Body)
 				require.ErrorIs(t, err, context.Canceled)

@@ -1305,6 +1305,7 @@ func decodeCachedAccountPayload(payload string) (*service.Account, error) {
 	if err := json.Unmarshal([]byte(payload), &account); err != nil {
 		return nil, err
 	}
+	account.GuardInitialProxy()
 	return &account, nil
 }
 
@@ -1720,6 +1721,14 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
+	if account.RequireInitialProxy() {
+		metadata.ProxyID = account.ProxyID
+		if account.Proxy != nil {
+			proxy := *account.Proxy
+			proxy.Username, proxy.Password = "", ""
+			metadata.Proxy = &proxy
+		}
+	}
 	// Lane definitions are routing metadata (proxy IDs only; proxy credentials
 	// are never serialized here).  Keep them in the compact scheduler payload
 	// so a cache hit has the same egress choices as a DB fallback.
@@ -1854,6 +1863,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		return nil
 	}
 	keys := []string{
+		service.UpstreamCostGuardStateExtraKey,
 		service.OAuthDegradationActionExtraKey,
 		// ExcelBPS 协议与 403 自愈：元数据投影必须保留，否则候选过滤与恢复判定失效。
 		"openai_excel_bps",
@@ -1877,6 +1887,9 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		// Dropping saved procurement cost silently substitutes the 0.1 default.
 		service.AccountCostMultiplierExtraKey,
 		service.AccountProbePenaltyExtraKey,
+		// Pool weights decide which same-priority peer is promoted in the default
+		// scheduler; the value must survive projection into scheduler caches.
+		service.OpenAIPoolWeightExtraKey,
 		// Anthropic shared-window and Fable-only threshold checks run on this
 		// projection. UpdateExtra refreshes both payloads without a bucket rebuild.
 		"session_window_utilization",
@@ -1934,6 +1947,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		service.AccountExtraOpenAIImageSizeTiers,
 		service.ExcelBPSProxyModeKey,
 		service.ExcelBPSProxyIDsKey,
+		service.OAuthInitialProxyRequiredExtraKey,
 		service.OpenAIProxyModeKey,
 		service.OpenAIProxyIDsKey,
 		"openai_excel_bps_proxy_source",

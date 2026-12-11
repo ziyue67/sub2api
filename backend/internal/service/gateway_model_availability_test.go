@@ -272,10 +272,12 @@ func TestOpenAIModelCapacityDiagnosis_WholeConfiguredGroup(t *testing.T) {
 	require.Equal(t, early, *diag.EarliestRateLimitResetAt)
 	expired := now.Add(-time.Minute)
 	repo.accounts[1].RateLimitResetAt = &expired
-	// Expire the cached diagnosis so the next request observes the updated repository state.
+	// A repeated diagnosis stays cached until its documented five-second TTL.
+	cached := svc.DiagnoseModelAvailabilityForPlatform(context.Background(), &groupID, "gpt-6.1-sol", PlatformOpenAI)
+	require.Equal(t, 2, cached.ModelRateLimitedAccounts)
 	svc.modelAvailabilityDiagCache.mu.Lock()
 	for key, entry := range svc.modelAvailabilityDiagCache.entries {
-		entry.expiresAt = now
+		entry.expiresAt = time.Now().Add(-time.Second)
 		svc.modelAvailabilityDiagCache.entries[key] = entry
 	}
 	svc.modelAvailabilityDiagCache.mu.Unlock()

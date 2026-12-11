@@ -129,6 +129,9 @@ const emit = defineEmits(['close', 'success'])
 const { t } = useI18n()
 const appStore = useAppStore()
 
+// 配额平台镜像，单一来源 settings.ts 的 QUOTA_PLATFORMS（对齐后端 AllowedQuotaPlatforms）。
+// PUT /admin/users/:id/platform-quotas 是整体替换语义：列表缺平台 = 保存即静默删行。
+
 interface QuotaRow {
   platform: PlatformQuotaPlatform
   daily_limit_usd: number | null

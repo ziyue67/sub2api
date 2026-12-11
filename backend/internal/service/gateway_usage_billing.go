@@ -15,6 +15,9 @@ import (
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	if terms := AgentBillingTermsFromContext(ctx); terms != nil && terms.GroupID == groupID {
+		return terms.CustomerRateMultiplier
+	}
 	if s == nil {
 		return groupDefaultMultiplier
 	}
@@ -36,6 +39,9 @@ func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID,
 
 // ResolveUserGroupRateMultiplier resolves the same cached multiplier used by usage billing.
 func (s *GatewayService) ResolveUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
+	if terms := AgentBillingTermsFromContext(ctx); terms != nil && terms.GroupID == groupID {
+		return terms.CustomerRateMultiplier
+	}
 	return s.getUserGroupRateMultiplier(ctx, userID, groupID, groupDefaultMultiplier)
 }
 
@@ -322,6 +328,7 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 	quoted := p.Cost.ActualCost
 	cmd.QuotedActualCost = &quoted
 	if usageLog != nil {
+		cmd.AgentPricing = usageLog.AgentPricing
 		cmd.Model = usageLog.Model
 		cmd.BillingType = usageLog.BillingType
 		cmd.InputTokens = usageLog.InputTokens
@@ -388,6 +395,15 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		return false, nil
 	}
 
+	if usageLog != nil && p.APIKey != nil && p.APIKey.AgentPricing != nil {
+		terms := *p.APIKey.AgentPricing
+		if usageLog.GroupID != nil && *usageLog.GroupID == terms.GroupID {
+			usageLog.AgentPricing = &terms
+		}
+	}
+	if err := prepareAgentUsageBilling(ctx, requestID, usageLog, p, deps); err != nil {
+		return false, err
+	}
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd != nil {
 		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
@@ -404,6 +420,9 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 		if usageLog != nil {
 			usageLog.ActualCost = canonicalCost.ActualCost
 		}
+	}
+	if cmd != nil {
+		p.DeductionKey = balanceNotifyDeductionKey(cmd.APIKeyID, cmd.RequestID)
 	}
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
 		if p.SimpleModeKeyRateLimitOnly {
@@ -845,7 +864,15 @@ func usagePricingContext(ctx context.Context, apiKey *APIKey, quotaPlatform stri
 }
 
 func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsageCoreInput) error {
-	result, cacheBillingAudit := prepareCacheCreationBilling(input.Result)
+	if input.APIKey != nil && input.APIKey.AgentPricing != nil {
+		ctx = WithAgentBillingTerms(ctx, input.APIKey.AgentPricing)
+	}
+	result := input.Result
+	if result == nil || result.UsageUnavailable || result.UsageIncomplete || (result.PassthroughUsage != nil && !result.PassthroughUsage.complete()) || (result.UpstreamHTTPStatus != 0 && (result.UpstreamHTTPStatus < 200 || result.UpstreamHTTPStatus >= 300)) {
+		InflightReservationFromContext(ctx).HoldUntilExpiry()
+		return errors.New("upstream usage unavailable; token usage was not recorded and request was not billed")
+	}
+	result, cacheBillingAudit := prepareCacheCreationBilling(result)
 	apiKey := input.APIKey
 	user := input.User
 	account := input.Account
@@ -857,6 +884,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		if quotaPlatform == PlatformComposite && account != nil {
 			quotaPlatform = account.Platform
 		}
+	}
+	if account.IsGateway() {
+		quotaPlatform = usagePlatformForRequest(ctx, account, apiKey, input.QuotaPlatform)
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
 	ApplyForwardImageBillingResolution(result)
@@ -1085,6 +1115,11 @@ func (s *GatewayService) recordUsageMultipliers(ctx context.Context, apiKey *API
 // account 用于识别托管模型上游（CN 供应商 / OpenCode Go / Ollama Cloud，见
 // accountServesHostedModels）：其请求名只是入站别名，计费须按实际转发的模型。
 func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *APIKey, account *Account, result *ForwardResult, fields ChannelUsageFields) string {
+
+	requestedBillingModel := fields.OriginalModel
+	if fields.APIKeyMappedModel != "" {
+		requestedBillingModel = fields.APIKeyMappedModel
+	}
 	isCompositeGroup := apiKey != nil && apiKey.Group != nil && apiKey.Group.Platform == PlatformComposite
 	concreteBillingModel := forwardResultBillingModel(result.Model, result.UpstreamModel)
 	hostedModels := accountServesHostedModels(account)
@@ -1099,10 +1134,6 @@ func (s *GatewayService) recordUsageBillingModel(ctx context.Context, apiKey *AP
 		//（如 haiku-pro）或 $0 占位条目（如 gemini-flash-experimental）时，实际转发模型
 		// 在 UpstreamModel；真实已识别标准模型（如 claude-sonnet-4-5）保持按请求模型计费。
 		concreteBillingModel = strings.TrimSpace(result.UpstreamModel)
-	}
-	requestedBillingModel := fields.OriginalModel
-	if fields.APIKeyMappedModel != "" {
-		requestedBillingModel = fields.APIKeyMappedModel
 	}
 	billingModel := concreteBillingModel
 	if fields.BillingModelSource == BillingModelSourceChannelMapped && fields.ChannelMappedModel != "" &&
@@ -1179,6 +1210,10 @@ func (s *GatewayService) CacheStoragePriced(ctx context.Context, input *RecordUs
 
 // QuoteUsageCost 按与 RecordUsage 相同的倍率、计费模型与定价计算 input.Result 的应付金额（倍率后 USD），不记录也不扣费。
 func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageInput) float64 {
+	if input.APIKey != nil && input.APIKey.AgentPricing != nil {
+		ctx = WithAgentBillingTerms(ctx, input.APIKey.AgentPricing)
+	}
+	ctx = withModelBillingConfig(ctx, s.settingService)
 	user := input.User
 	if user == nil {
 		user = input.APIKey.User
@@ -1194,7 +1229,7 @@ func (s *GatewayService) QuoteUsageCost(ctx context.Context, input *RecordUsageI
 	if cost == nil {
 		return 0
 	}
-	return cost.ActualCost
+	return agentQuotedCost(input.APIKey, cost.ActualCost)
 }
 
 // addCacheStorageToAccountStatsCost 把显式缓存存储费按官方价叠加到账号统计成本。

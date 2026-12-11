@@ -14,6 +14,7 @@ import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
 import PaymentProviderDialog from "@/components/payment/PaymentProviderDialog.vue";
 import PaymentProviderList from "@/components/payment/PaymentProviderList.vue";
 import { NEW_FEATURE_NOTICES } from "@/constants/newFeatureNotices";
+import ThemeCustomizer from "@/components/admin/theme/ThemeCustomizer.vue";
 
 enableAutoUnmount(afterEach);
 
@@ -276,6 +277,7 @@ vi.mock("vue-i18n", async () => {
     "admin.settings.openaiExperimentalScheduler.previousResponseWeight": "previous_response 粘性",
     "admin.settings.openaiExperimentalScheduler.sessionStickyWeight": "session_hash 粘性",
     "admin.settings.upstreamBillingProbe.title": "上游倍率自动探测",
+    "admin.settings.upstreamBillingProbe.balanceRecoveryHint": "余额不足 403 充值后自动恢复；人工关闭调度保持关闭。",
     "admin.settings.upstreamBillingProbe.description": "定期获取 OpenAI API Key 所连接上游 Sub2API 站点声明的计费倍率。",
     "admin.settings.upstreamBillingProbe.enabled": "启用全局自动探测",
     "admin.settings.upstreamBillingProbe.enabledHint": "开启后，仅对账号自身已启用自动检测的账号执行定时探测。",
@@ -619,6 +621,8 @@ function mountView() {
   return mount(SettingsView, {
     global: {
       stubs: {
+        teleport: true,
+        ThemeCustomizer: true,
         AppLayout: AppLayoutStub,
         Select: SelectStub,
         Toggle: ToggleStub,
@@ -1766,6 +1770,26 @@ describe("admin SettingsView payment visible method controls", () => {
     expect(updateOpenAIResponseHeaderTimeoutSettings).not.toHaveBeenCalled();
   });
 
+  it("shows the site theme panel on the appearance tab without the settings save button", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    expect(wrapper.findComponent(ThemeCustomizer).exists()).toBe(false);
+
+    const tab = wrapper
+      .findAll("button")
+      .find((node) => node.text().includes("admin.settings.tabs.appearance"));
+    expect(tab).toBeDefined();
+    await tab!.trigger("click");
+    await flushPromises();
+
+    expect(wrapper.findComponent(ThemeCustomizer).exists()).toBe(true);
+    const save = wrapper
+      .findAll('button[type="submit"]')
+      .find((node) => node.text().includes("admin.settings.saveSettings"));
+    expect(save?.isVisible()).toBe(false);
+    wrapper.unmount();
+  });
+
   it("renders panel rate limit card and saves settings", async () => {
     getPanelRateLimitSettings.mockClear();
     updatePanelRateLimitSettings.mockClear();
@@ -2519,6 +2543,7 @@ describe("admin SettingsView payment visible method controls", () => {
     const card = wrapper.get('[data-testid="upstream-billing-probe-settings"]');
     expect(card.isVisible()).toBe(true);
     expect(card.text()).toContain("上游倍率自动探测");
+    expect(card.get('[data-testid="upstream-balance-recovery-hint"]').text()).toContain("人工关闭调度保持关闭");
     expect(
       (card.get('[data-testid="upstream-billing-probe-enabled"]').element as HTMLInputElement)
         .checked,

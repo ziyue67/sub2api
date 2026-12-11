@@ -7,6 +7,7 @@ export default {
       description: '管理注册、邮箱验证、默认值和 SMTP 设置',
       tabs: {
         general: '通用设置',
+        appearance: '外观',
         agreement: '登录条款',
         features: '功能开关',
         security: '安全与认证',
@@ -186,8 +187,9 @@ export default {
         affiliate: {
           title: '邀请返利',
           description: '老用户邀请新用户注册，新用户充值后老用户按比例获得返利额度。默认关闭。',
+          agentReseller: '启用代理商消费分润',
           enabled: '启用邀请返利',
-          enabledHint: '关闭后用户菜单中的邀请页面入口隐藏、注册时忽略邀请码、新充值不再产生返利。已有返利额度仍可转入余额。',
+          enabledHint: '关闭后新充值不再产生返利，已有返利额度仍可转入余额。代理商消费分润独立控制，仍可使用代理商邀请链接。',
           adminRechargeRebate: '管理员充值参与返利',
           adminRechargeRebateHint: '开启后，通过“用户管理 > 充值”增加的余额会产生邀请返利；设置余额和扣款不参与返利。',
           rebateRate: '全局返利比例',
@@ -198,6 +200,7 @@ export default {
           durationDaysDesc: '被邀请用户注册后多少天内的充值产生返利。0 = 永久有效。',
           perInviteeCap: '单人返利上限',
           perInviteeCapDesc: '每个被邀请用户最多产生的返利总额。0 = 无上限。',
+          agentResellerHint: '与邀请充值返佣独立。代理商可调整已授权分组的客户售价，余额消费分润由管理员登记结算。',
           customUsers: {
             title: '专属用户配置',
             description: '为指定用户设置专属邀请码或专属返利比例。仅展示已设置过专属配置的用户。',
@@ -449,6 +452,18 @@ export default {
         quickSetCopy: '使用当前站点生成并复制',
         redirectUrlSetAndCopied: '已使用当前站点生成回调地址并复制到剪贴板'
       },
+      qqConnect: {
+        title: 'QQ 互联',
+        description: '配置腾讯 QQ 互联网站登录与账号绑定。首次注册需验证邮箱；关闭注册时仅允许绑定已有账号。',
+        searchKeywords: 'QQ 登录 腾讯 QQ 互联 AppID AppKey 应用 ID 应用密钥 回调地址',
+        enable: '启用 QQ 登录',
+        appId: '应用 ID（App ID）',
+        appKey: '应用密钥（App Key）',
+        appKeyConfigured: '已配置',
+        appKeyHint: '留空以保留现有应用密钥。',
+        redirectUrl: '回调地址',
+        redirectUrlHint: '请在 QQ 互联中登记此回调地址：{url}',
+      },
       dingtalk: {
         title: '钉钉登录',
         description: '配置钉钉 OAuth，用于 Sub2API 用户登录',
@@ -591,6 +606,7 @@ export default {
         accountSchedulingThresholdsRangeHint: '整数 1–100（百分比）。仅 OpenAI / Anthropic / Grok。'
       },
       upstreamBillingProbe: {
+        balanceRecoveryHint: '渠道 API Key 因余额不足 403 停用后，下一次成功检测到可用余额会自动恢复。自动检测需同时开启全局和账号开关；手动检测也可恢复。人工关闭调度、其他错误或旧版已停用账号不会自动开启。',
         title: '上游渠道声明自动探测',
         description: '定期获取 API Key 账号所连接上游 Sub2API 站点声明的计费倍率与余额；只有另行开启“同步上游声明倍率”的账号才会更新账号倍率。',
         enabled: '启用全局自动探测',
@@ -997,6 +1013,23 @@ export default {
         providerWxpay: '微信官方',
         providerStripe: 'Stripe',
         providerAirwallex: 'Airwallex',
+        providerBinancePay: '币安 UID 转账',
+        providerOKXPay: 'OKX UID 内部转账',
+        okxPayHint: '使用主账户只读 API Key、Secret、Passphrase 和相同 UID 收取 USDT；支持内部转账，自动核验成功充值记录。共用 USDT 汇率设置，退款需人工处理。不同独立站点请使用独立收款 UID。',
+        okxTimeoutHint: '默认 5 分钟，可设置 1–60 分钟。刷新或重复下单不会延长付款期限。',
+        field_proxyUrl: 'API 代理地址',
+        okxProxyHint: '支持 HTTP / HTTPS / SOCKS5 / SOCKS5H。编辑留空保留原代理；勾选字段下方的清除选项并保存即可移除。代理失败不会回退直连。',
+        okxClearProxy: '清除已保存的 OKX API 代理',
+
+        binanceRateTitle: 'UID 收款 USDT 汇率',
+        binanceRateHint: '与链上 USDT 共用汇率接口地址、同步周期、来源、调整值和手动锁定配置。修改会影响两类通道的新订单；已创建订单保持原汇率和付款金额。',
+        field_orderTimeoutMinutes: '订单有效期（分钟）',
+        binanceTimeoutHint: '默认 5 分钟，可设置 1–60 分钟。仅影响新建币安 UID 订单，刷新或重复下单不会延长原订单。',
+        field_receiveLink: '币安个人收款链接',
+        binanceReceiveHint: '填写币安 App 官方收款码解析出的 https://app.binance.com/uni-qr/ 链接。本站创建订单并显示二维码，客户填写页面金额；备注可选，同金额订单重叠时需备注或人工核对。建议使用不固定金额的收款码；链接须属于本实例 UID。',
+        binanceProxyHint: '可选，币安 API 请求使用的 HTTP、HTTPS、SOCKS5 或 SOCKS5H 代理。未配置时沿用服务器网络；编辑时留空保留原值，勾选清除后保存即可移除。代理认证信息随服务商配置保存，不回传完整地址。',
+        clearSavedProxy: '清除已保存的代理',
+        binancePayHint: '收取 USDT，按实例计价币种和共享汇率设置换算付款金额，沿用充值倍率、优惠和手续费。仅使用允许读取的 API Key；退款需在币安手动处理。',
         providerBEpusdt: 'BEpusdt 加密货币',
         field_mode: '收款模式',
         bepusdtEmbedded: 'Sub2API 内置收款',

@@ -292,6 +292,7 @@ interface Props {
   claudeCodeOnly?: boolean
   siteName?: string
   allowMessagesDispatch?: boolean
+  initialClient?: string
 }
 
 interface Emits {
@@ -521,6 +522,13 @@ const clientTabs = computed((): TabConfig[] => {
       ]
   }
 })
+
+// The hub requests a tab, but the existing platform capability list remains authoritative.
+watch([() => props.initialClient, () => props.show, clientTabs], () => {
+  if (props.show && props.initialClient && clientTabs.value.some(tab => tab.id === props.initialClient)) {
+    activeClientTab.value = props.initialClient
+  }
+}, { immediate: true })
 
 // Shell tabs (3 types for environment variable based configs)
 const shellTabs: TabConfig[] = [

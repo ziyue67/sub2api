@@ -726,9 +726,10 @@ type AccountSelectionResult struct {
 	// 局部 ctx 上，handler 必须经 ContextWithSelectionProfitGate 重放后才能在
 	// 调度栈之外做抢槽后终检与准入后粘性绑定。
 	priorityRequest *OpenAIAccountScheduleRequest
-	EffectiveGroup  *Group
-	SelectionCtx    context.Context
 	profitGate      *openAIProfitControlGate
+	// EffectiveGroup 与 SelectionCtx 携带 ClaudeCodeOnly 降级切换后实际生效的分组与选号上下文。
+	EffectiveGroup *Group
+	SelectionCtx   context.Context
 }
 
 // selectionAdmissionMaxConcurrency snapshots the limit that owns a
@@ -839,7 +840,13 @@ type ForwardResult struct {
 	// UpstreamHeaders 是直接上游的响应头，用于按账户配置解析上游请求标识。
 	UpstreamHeaders http.Header
 	Usage           ClaudeUsage
-	Model           string
+	// UsageUnavailable preserves unknown metering; it must never create a zero-cost success.
+	UsageUnavailable bool
+	// Numeric zero and unknown remain distinct, including partial/cache-only usage.
+	PassthroughUsage   *AnthropicPayloadUsage
+	UsageIncomplete    bool
+	UpstreamHTTPStatus int
+	Model              string
 	// UpstreamModel is the actual upstream model after mapping.
 	// Prefer empty when it is identical to Model; persistence normalizes equal values away as no-op mappings.
 	UpstreamModel string
@@ -1075,6 +1082,8 @@ type GatewayService struct {
 	userGroupRateCache    *gocache.Cache
 	userGroupRateSF       singleflight.Group
 	modelsListCache       *gocache.Cache
+	modelCatalogMu        sync.RWMutex
+	modelsListGeneration  uint64
 	modelsListCacheTTL    time.Duration
 
 	modelAvailabilityDiagCache modelAvailabilityDiagnosisCache
@@ -1162,6 +1171,11 @@ func NewGatewayService(
 	}
 	if compositeResolver != nil {
 		compositeResolver.SetModelOwnershipResolver(svc.resolveCompositeModelOwnership)
+	}
+	if schedulerSnapshot != nil {
+		schedulerSnapshot.RegisterBucketInvalidationListener(func(groupID *int64) {
+			svc.InvalidateAvailableModelsCache(groupID, "")
+		})
 	}
 	svc.userGroupRateResolver = newUserGroupRateResolver(
 		userGroupRateRepo,
@@ -1724,6 +1738,9 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 
 func (s *GatewayService) cachedAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
 	cacheKey := modelsListCacheKey(groupID, platform)
+	s.modelCatalogMu.RLock()
+	generation := s.modelsListGeneration
+	s.modelCatalogMu.RUnlock()
 	if s.modelsListCache != nil {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if models, ok := cached.([]string); ok {
@@ -1741,7 +1758,9 @@ func (s *GatewayService) cachedAvailableModels(ctx context.Context, groupID *int
 	}
 
 	models := availableModelsFromAccounts(accounts, groupID, platform)
-	if s.modelsListCache != nil {
+	s.modelCatalogMu.RLock()
+	defer s.modelCatalogMu.RUnlock()
+	if s.modelsListCache != nil && generation == s.modelsListGeneration {
 		s.modelsListCache.Set(cacheKey, cloneModelCatalogSlice(models), s.modelsListCacheTTL)
 		modelsListCacheStoreTotal.Add(1)
 	}
@@ -1869,8 +1888,8 @@ func availableModelsFromAccounts(accounts []Account, groupID *int64, platform st
 
 // compositeOwnershipQueryPlatforms 返回 ownership 候选扫描的平台全集。
 // ListModelAvailabilityCandidates 要求显式传入平台列表（空列表返回空结果），
-// 这里传入全部可承接请求的具体平台（平台清单），与旧 ListSchedulableByGroupID 的
-// 扫描范围保持一致，组隔离由该查询的 groupID 维度保证。
+// 这里传入全部可承接请求的具体平台，与旧 ListSchedulableByGroupID 的扫描范围
+// 保持一致，组隔离由该查询的 groupID 维度保证。
 func compositeOwnershipQueryPlatforms() []string {
 	return domain.ConcretePlatformIDs()
 }
@@ -2018,6 +2037,9 @@ func (s *GatewayService) InvalidateAvailableModelsCache(groupID *int64, platform
 	if s == nil || s.modelsListCache == nil {
 		return
 	}
+	s.modelCatalogMu.Lock()
+	defer s.modelCatalogMu.Unlock()
+	s.modelsListGeneration++
 	// composite 归属缓存与模型列表共用 modelsListCache：账号 mapping / 白名单变更时
 	// 一并失效，配置变更立即生效而不必等 TTL。
 	s.invalidateCompositeModelOwnershipCache(groupID)

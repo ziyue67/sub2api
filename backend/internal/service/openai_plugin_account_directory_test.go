@@ -92,7 +92,7 @@ func TestAccountReadableSnapshot_DenylistTripwire(t *testing.T) {
 	// = relational graphs with back-references that would cycle under encoding/json.
 	// InitialQualityPlan = internal creation-only policy, not readable plugin metadata.
 	stripped := map[string]struct{}{
-		"Credentials": {}, "Groups": {}, "AccountGroups": {}, "InitialQualityPlan": {}, "InitialAdmissionPlan": {}, "InitialAPIKeyDisposition": {},
+		"Credentials": {}, "Groups": {}, "AccountGroups": {}, "InitialQualityPlan": {}, "InitialAdmissionPlan": {}, "InitialAPIKeyDisposition": {}, "InitialProxyIDs": {},
 		// Fork-only proxy lane fields: internal egress configuration and
 		// request-scoped runtime state, never part of the readable snapshot.
 		"ProxyLanes": {}, "SelectedProxyLane": {},
@@ -131,6 +131,7 @@ func TestAccountReadableSnapshot_DenylistTripwire(t *testing.T) {
 	// The raw Credentials blob must never serialize; Extra and the proxy ARE released.
 	acct := &Account{
 		ID: 1, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
+		InitialProxyIDs:          []int64{73, 74},
 		PerformancePaused:        true,
 		InitialAPIKeyDisposition: &OAuthAPIKeyDispositionConfig{AccountIDs: []int64{71}},
 		InitialQualityPlan:       &ScheduledTestPlan{PelicanConfig: &PelicanTestConfig{Prompt: "PRIVATE-INITIAL-QUALITY-PROMPT"}},
@@ -145,6 +146,8 @@ func TestAccountReadableSnapshot_DenylistTripwire(t *testing.T) {
 	assert.Equal(t, true, m["PerformancePaused"])
 	assert.NotContains(t, string(snap), "LEAK-REFRESH", "raw Credentials must never appear in metadata")
 	assert.NotContains(t, string(snap), "private-ticket-state")
+	assert.NotContains(t, m, "InitialProxyIDs")
+	require.Equal(t, []int64{73, 74}, acct.InitialProxyIDs, "snapshot must not mutate creation-only proxy pool")
 	assert.NotContains(t, m, "InitialAPIKeyDisposition")
 	require.Equal(t, []int64{71}, acct.InitialAPIKeyDisposition.AccountIDs, "snapshot must not mutate creation-only policy")
 	assert.NotContains(t, m, "InitialQualityPlan")

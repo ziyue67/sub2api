@@ -26,6 +26,10 @@ import (
 
 type scopedRouteStatisticsAccounts struct{ scopedRouteAccounts }
 
+func (*scopedRouteStatisticsAccounts) PrepareInitialOAuthProxy(ctx context.Context, _ string) (context.Context, *int64, error) {
+	return ctx, nil, nil
+}
+
 func (s *scopedRouteStatisticsAccounts) GetAccount(ctx context.Context, id int64) (*service.Account, error) {
 	a, err := s.scopedRouteAccounts.GetAccount(ctx, id)
 	a.Credentials["access_token"] = "PRIVATE_TOKEN"

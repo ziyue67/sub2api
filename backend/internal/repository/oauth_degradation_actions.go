@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -101,8 +100,8 @@ func (r *accountRepository) evaluateOAuthDegradation(ctx context.Context, id int
  AND EXISTS (SELECT 1 FROM scheduled_test_results WHERE plan_id=$1 AND quality_round_id=$5
  AND pelican_config->>'model_id'=$6 AND status='failed' AND
  ((error_message='answer_mismatch' AND quality_judgment->>'verdict'='incorrect') OR
- (pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' AND pelican_config->'quality'->>'action'<>'observe_only')))
- FOR SHARE`, review.PlanID, id, review.PlanUpdatedAt, review.LeaseUntil, review.LeaseUntil.Format(time.RFC3339Nano), review.ModelID).Scan(&planID)
+ ($7 AND pelican_config @> '{"quality_429_streak":3,"quality_http_status":429}' AND pelican_config->'quality'->>'action'<>'observe_only')))
+ FOR SHARE`, review.PlanID, id, review.PlanUpdatedAt, review.LeaseUntil, review.LeaseUntil.Format(time.RFC3339Nano), review.ModelID, service.Quality429IndicatesDegradation(review.ModelID)).Scan(&planID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -180,15 +179,11 @@ func applyOAuthDegradation(ctx context.Context, tx *sql.Tx, c service.OAuthAutoC
 	mapping := make(map[string]any)
 	nativeSchedulingPaused := false
 	if c.DegradationAction.RestrictsModels() {
+		// The configured list replaces the account's previous model scope.
+		// Use identity mappings so old aliases cannot redirect the new models.
 		for _, model := range c.DegradationAction.Models {
-			target := a.GetMappedModel(model)
-			// Preserve existing aliases and exact/wildcard targets, and keep the
-			// intersection on both sides of the mapping. Never grant a model
-			// that the account or the selected post-action scope did not allow.
-			if a.IsModelSupported(model) && slices.Contains(c.DegradationAction.Models, target) {
-				models = append(models, model)
-				mapping[model] = target
-			}
+			models = append(models, model)
+			mapping[model] = model
 		}
 		if len(mapping) == 0 {
 			// Native empty mappings mean unrestricted. Keep the original map
@@ -202,6 +197,8 @@ func applyOAuthDegradation(ctx context.Context, tx *sql.Tx, c service.OAuthAutoC
 			a.Credentials["model_mapping"] = mapping
 			a.Credentials["model_mapping_mode"] = "whitelist"
 			delete(a.Credentials, "compact_model_mapping")
+			// First-configuration selections must not veto the replacement list.
+			delete(a.Credentials, service.OAuthInitialModelSelectionKey)
 			if a.Extra == nil {
 				a.Extra = make(map[string]any)
 			}

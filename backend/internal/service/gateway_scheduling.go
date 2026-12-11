@@ -1400,7 +1400,7 @@ func (s *GatewayService) gatewaySchedulingPlatformMatchesAccount(ctx context.Con
 // 池请求先按契约共享谓词（含 OpenAI passthrough 例外）拦截跨平台冒领，再复用
 // isModelSupportedByAccountWithContext 保留 Antigravity thinking 后缀、Bedrock
 // 模型解析与 OpenAI 退役订阅模型等平台能力校验；单平台请求保持原语义不变。
-func (s *GatewayService) gatewaySchedulingModelSupported(ctx context.Context, account *Account, requestedModel string) bool {
+func (s *GatewayService) gatewaySchedulingModelSupported(ctx context.Context, account *Account, requestedModel string, groups ...*int64) bool {
 	if account == nil || requestedModel == "" {
 		return true
 	}
@@ -1414,11 +1414,14 @@ func (s *GatewayService) gatewaySchedulingModelSupported(ctx context.Context, ac
 			return false
 		}
 	}
+	if len(groups) > 0 {
+		return s.isModelSupportedByAccountInGroup(ctx, account, groups[0], requestedModel)
+	}
 	return s.isModelSupportedByAccountWithContext(ctx, account, requestedModel)
 }
 
 func (s *GatewayService) gatewaySchedulingModelSupportedInGroup(ctx context.Context, groupID *int64, account *Account, model string) bool {
-	return account != nil && s.gatewaySchedulingModelSupported(ctx, account, model) && account.IsModelAllowedInGroup(groupID, model)
+	return account != nil && s.gatewaySchedulingModelSupported(ctx, account, model, groupID)
 }
 
 func (s *GatewayService) isAccountSchedulableForSelection(account *Account) bool {
@@ -1432,7 +1435,7 @@ func (s *GatewayService) isAccountSchedulableForSelection(account *Account) bool
 }
 
 func (s *GatewayService) isAccountSchedulableForModelSelection(ctx context.Context, account *Account, requestedModel string) bool {
-	if account == nil {
+	if account == nil || !geminiResponsesAccountAllowed(ctx, account) {
 		return false
 	}
 	if account.IsGateway() {
@@ -1838,17 +1841,24 @@ func hydrateSchedulingAccount(ctx context.Context, snapshot *SchedulerSnapshotSe
 	return snapshot.GetAccount(ctx, account.ID)
 }
 
-func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Account) (result *Account, resultErr error) {
+func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Account, groups ...*int64) (result *Account, resultErr error) {
+	if len(groups) > 0 {
+		ctx = withSchedulingHydrationGroup(ctx, groups[0])
+	}
 	defer func() {
 		if resultErr == nil && !selectedSchedulingGroupAllowed(ctx, s.cfg, result) {
 			result, resultErr = nil, ErrNoAvailableAccounts
 		}
 	}()
+	if !geminiResponsesAccountAllowed(ctx, account) {
+		return nil, ErrNoAvailableAccounts
+	}
 	if !accountAllowedByAPIKeyGroup(ctx, account) {
 		return nil, ErrNoAvailableAccounts
 	}
 	if account != nil && account.gatewayProtocolsPending() {
-		return s.refreshGatewayMessagesSelection(ctx, account)
+		selected, err := s.refreshGatewayMessagesSelection(ctx, account)
+		return selected, err
 	}
 	if account == nil || s.schedulerSnapshot == nil {
 		return account, nil
@@ -1860,7 +1870,7 @@ func (s *GatewayService) hydrateSelectedAccount(ctx context.Context, account *Ac
 	if hydrated == nil {
 		return nil, fmt.Errorf("selected gateway account %d not found during hydration", account.ID)
 	}
-	if !accountAllowedByAPIKeyGroup(ctx, hydrated) {
+	if !selectedSchedulingGroupAllowed(ctx, s.cfg, hydrated) {
 		return nil, ErrNoAvailableAccounts
 	}
 	return hydrated, nil

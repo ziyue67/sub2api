@@ -8,32 +8,6 @@ import { allModels, buildModelMappingObject, claudeModels, getModelsByPlatform, 
 import { BUILTIN_PLATFORM_CATALOG, resetPlatformCatalog, setPlatformCatalog } from '@/constants/platformCatalog'
 
 describe('useModelWhitelist', () => {
-  it('offers current Qwen API IDs in platform presets and dropdown options', () => {
-    const models = getModelsByPlatform('qwen')
-    const options = allModels.map(model => model.value)
-    for (const id of ['qwen4-max', 'qwen3.8-max', 'qwen3.8-max-0902', 'qwen3.8-flash', 'qwen3.8-27b']) {
-      expect(models).toContain(id)
-      expect(options).toContain(id)
-    }
-    expect(new Set(models).size).toBe(models.length)
-    expect(models).not.toContain('deepseek-v4-pro')
-  })
-
-  it('leaves gateway model defaults unrestricted without changing legacy platform defaults', () => {
-    expect(getModelsByPlatform('gateway')).toEqual([])
-    expect(getModelsByPlatform('anthropic').length).toBeGreaterThan(0)
-    expect(getModelsByPlatform('bedrock')).toEqual(getModelsByPlatform('anthropic'))
-  })
-
-  it('Kimi Coding Plan model options include exact K3.1 IDs', () => {
-    for (const platform of ['kimi', 'moonshot']) {
-      const models = getModelsByPlatform(platform)
-      expect(models).toContain('k3.1-pro')
-      expect(models).toContain('k3.1-pro-highspeed')
-      expect(models).not.toContain('k3.1')
-    }
-  })
-
   // ollama_cloud 与后端同源静态表（backend/internal/service/ollama_cloud_models.go
   // DefaultOllamaCloudModelIDs()，/v1/models 实测目录）——集合必须与后端一致，
   // 两侧各有测试钉住（对侧：ollama_cloud_models_test.go），改任一侧须同步另一侧。
@@ -73,6 +47,33 @@ describe('useModelWhitelist', () => {
     expect(models).not.toEqual(claudeModels)
     for (const model of models) {
       expect(model).not.toContain('claude')
+    }
+  })
+
+
+  it('offers current Qwen API IDs in platform presets and dropdown options', () => {
+    const models = getModelsByPlatform('qwen')
+    const options = allModels.map(model => model.value)
+    for (const id of ['qwen4-max', 'qwen3.8-max', 'qwen3.8-max-0902', 'qwen3.8-flash', 'qwen3.8-27b']) {
+      expect(models).toContain(id)
+      expect(options).toContain(id)
+    }
+    expect(new Set(models).size).toBe(models.length)
+    expect(models).not.toContain('deepseek-v4-pro')
+  })
+
+  it('leaves gateway model defaults unrestricted without changing legacy platform defaults', () => {
+    expect(getModelsByPlatform('gateway')).toEqual([])
+    expect(getModelsByPlatform('anthropic').length).toBeGreaterThan(0)
+    expect(getModelsByPlatform('bedrock')).toEqual(getModelsByPlatform('anthropic'))
+  })
+
+  it('Kimi Coding Plan model options include exact K3.1 IDs', () => {
+    for (const platform of ['kimi', 'moonshot']) {
+      const models = getModelsByPlatform(platform)
+      expect(models).toContain('k3.1-pro')
+      expect(models).toContain('k3.1-pro-highspeed')
+      expect(models).not.toContain('k3.1')
     }
   })
 

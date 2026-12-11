@@ -34,6 +34,8 @@ func (s *OpenAIReloginService) StartTwoFALogin(ctx context.Context, entry OpenAI
 	if err := ValidateOpenAITwoFALogin(entry); err != nil {
 		return nil, err
 	}
+	// Remote authorization owns its egress. Proxy allocation happens when the
+	// resulting credentials are imported, before any local maintenance/probe.
 	cfg, err := s.GetConfig(ctx)
 	if err != nil {
 		return nil, errors.New("无法读取凭证运营配置")

@@ -43,7 +43,11 @@ const (
 	PlatformOllamaCloud = "ollama_cloud"
 	PlatformMistral     = "mistral"
 	PlatformQwen        = "qwen"
-	PlatformComposite   = "composite"
+	PlatformMiMo        = "mimo"
+	PlatformDoubao      = "doubao"
+	PlatformHunyuan     = "hunyuan"
+
+	PlatformComposite = "composite"
 )
 
 // AccountPlatformGateway is an account-only identity, never a request or group platform.

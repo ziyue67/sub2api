@@ -61,7 +61,7 @@ func TestCompositeRouteRestoresPublicModelOnAnthropicForward(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	accounts := map[string]func() *Account{
 		"oauth":              newAnthropicOAuthAccountForPartialUsageTest,
-		"apikey-passthrough": newAnthropicAPIKeyAccountForTest,
+		"apikey-passthrough": newStrictAnthropicAPIKeyAccountForTest,
 	}
 	for accountName, newAccount := range accounts {
 		for _, stream := range []bool{false, true} {
@@ -107,6 +107,11 @@ func TestCompositeRouteRestoresPublicModelOnAnthropicForward(t *testing.T) {
 				require.NoError(t, err)
 
 				require.Equal(t, "claude-opus-5-5", gjson.GetBytes(upstream.lastBody, "model").String())
+				if accountName == "apikey-passthrough" {
+					require.Equal(t, body, upstream.lastBody, "direct service receives the already routed body without further mutation")
+					require.Equal(t, upstreamBody, rec.Body.String(), "payload mode never restores a response model alias")
+					return
+				}
 				if stream {
 					require.Equal(t, "public-model", anthropicMessageStartModel(t, rec.Body.String()))
 				} else {
@@ -260,7 +265,7 @@ func anthropicStreamEventData(t *testing.T, sse, eventType string) string {
 func TestCompositeRouteStreamRewritesOnlyMessageStartModel(t *testing.T) {
 	accounts := map[string]func() *Account{
 		"oauth":              newAnthropicOAuthAccountForPartialUsageTest,
-		"apikey-passthrough": newAnthropicAPIKeyAccountForTest,
+		"apikey-passthrough": newStrictAnthropicAPIKeyAccountForTest,
 	}
 	for accountName, newAccount := range accounts {
 		t.Run(accountName, func(t *testing.T) {
@@ -280,14 +285,18 @@ func TestCompositeRouteStreamRewritesOnlyMessageStartModel(t *testing.T) {
 				"",
 			}, "\n"))
 
-			require.Equal(t, "public-model", gjson.Get(anthropicStreamEventData(t, sse, "message_start"), "message.model").String())
+			wantModel := "public-model"
+			if accountName == "apikey-passthrough" {
+				wantModel = "claude-opus-5-5-20260901"
+			}
+			require.Equal(t, wantModel, gjson.Get(anthropicStreamEventData(t, sse, "message_start"), "message.model").String())
 			require.Equal(t, "other-model", gjson.Get(anthropicStreamEventData(t, sse, "ping"), "message.model").String())
 		})
 	}
 }
 
 func TestCompositeRoutePassthroughStreamKeepsMessageStartWithoutModel(t *testing.T) {
-	sse := forwardCompositeAnthropicStream(t, newAnthropicAPIKeyAccountForTest, strings.Join([]string{
+	sse := forwardCompositeAnthropicStream(t, newStrictAnthropicAPIKeyAccountForTest, strings.Join([]string{
 		`event: message_start`,
 		`data:{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","content":[],"usage":{"input_tokens":1,"output_tokens":0}}}`,
 		"",

@@ -1,5 +1,17 @@
 export default {
   dashboard: {
+    unknownServerTimezone: '服务端统计时区（未知）',
+    retryLoad: '重试',
+    summaryPeriod: "今日摘要：{timezone} 的自然日（非滚动 24 小时）",
+    rangePeriod: "趋势与最近记录：所选日期的自然日 · {timezone}",
+    snapshotUpdated: "摘要更新于 {time}",
+    snapshotPending: "摘要尚未加载",
+    summaryLoadError: "摘要加载失败，请重试。",
+    retainedSnapshot: "当前保留上次成功的数据。",
+    quotaLoadError: "平台额度加载失败，请重试。",
+    chartsLoadError: "趋势和模型统计加载失败，请重试。",
+    recentLoadError: "最近记录加载失败，请重试。",
+
     title: '仪表盘',
     welcomeMessage: '欢迎回来！这是您账户的概览。',
     balance: '余额',
@@ -148,7 +160,14 @@ export default {
     groupLabel: '分组',
     singleGroupHint: '站点已关闭多分组，只使用主分组。已有额外绑定会保留，重新开启后恢复。',
     additionalGroups: '同时使用其他分组',
-    multiGroupHint: '每次请求自动选择可用且倍率较低的分组，并按实际使用分组计费。最多选择 20 个分组。',
+    groupPlatformFilter: '平台筛选',
+    allGroupPlatforms: '全部平台',
+    groupRateSort: '倍率排序',
+    groupDefaultOrder: '默认排序',
+    groupRateAscending: '倍率从低到高',
+    groupRateDescending: '倍率从高到低',
+    groupSelectionSummary: '显示 {visible} 个分组 · 已选 {selected}/{max}（含主分组）',
+    multiGroupHint: '每次请求按站点策略选择可用分组，并按实际使用分组的当前价格计费；各组倍率可能不同。最多选择 20 个分组。',
     multiGroupCount: '自动分配 · {count} 个分组',
     providerLabel: '厂商',
     providers: {
@@ -426,9 +445,34 @@ export default {
 
   // Usage
   usage: {
+    troubleshooting: {
+      retry: '重试',
+      title: '用量与自助排障',
+      billing: '实际费用是本次请求按实际分组、倍率和计费方式结算的费用；标准费用用于参考，不等于现金充值金额。TTFT 为首 Token 延迟，TPS 为输出速度。',
+      hint: '在用量明细中复制请求 ID；异常时打开「错误请求」的详情，查看解释、复制排障摘要或联系支持。',
+      nextSteps: '下一步排查',
+      requestId: '请求 ID',
+      gatewayRequestId: '网关请求 ID',
+      noRequestId: '未记录，可提供错误记录编号和时间',
+      copySummary: '复制排障摘要',
+      createTicket: '填写支持工单',
+      ticketTitle: '请求异常排查',
+      summaryHint: '摘要仅包含记录编号、请求 ID、时间、模型、分组、状态码和分类。请核对后分享，勿附密钥或对话正文。',
+      errorBilling: '错误记录不能单独证明扣费情况，断流前可能已有用量。网关请求 ID 供支持关联链路，可能与用量记录 ID 不同；请结合时间、模型和分组核对实际费用。',
+      disconnected: '499 表示请求连接提前结束，可能涉及主动取消、客户端超时或网络/代理中断。仅凭状态码无法确定责任；请核对客户端取消记录和超时设置。重试前先确认上次请求是否已产生结果或费用。',
+      transport: '连接在传输期间中断；即使 HTTP 为 200，也不代表流式请求成功完成。请保留客户端最后事件与发生时间，通过请求 ID 联系支持核对链路。',
+      quota: '记录分类为额度问题。请检查余额、Key 限额及分组订阅；若额度仍可用，附摘要联系支持核对。',
+      auth: '记录分类为鉴权问题。请检查 Key 是否有效、客户端地址和权限；不要在工单中粘贴完整 Key。',
+      invalid: '记录分类为请求参数问题。请检查模型名称、接口协议和参数；如仍失败，提供不含对话正文的最小复现条件。',
+      rateLimit: '请求受到频率或并发限制。请检查客户端并发与重试策略，按返回的等待提示降低频率；不要立即并发重放请求。',
+      unknown: '保留记录中的分类、状态和错误信息。仅凭状态码无法确认故障归属；请提供请求 ID 与时间，由支持人员关联上游、本站和客户端证据。'
+    },
+
     title: '使用记录',
     description: '查看和分析您的 API 使用历史',
     costDetails: '费用明细',
+    imageSafetyRejected: '生成失败 · 安全审核拒绝',
+    imageGenerationFailed: '生成失败',
     tokenDetails: 'Token 明细',
     cacheBillingConverted: '上游回报 5m → 本站按 1h 计费',
     cacheBillingException: '1h 计费转换未应用：{status}',
@@ -594,6 +638,8 @@ export default {
     },
     tabs: { usage: '用量明细', errors: '错误请求', ranking: '用户排行' },
     errors: {
+      status499Badge: '499 · 连接提前结束',
+      status499Label: '连接提前结束，请结合取消、超时及链路记录排查。',
       peerReset: '上游连接被对端重置（{protocol}）。内容可能不完整，请勿自动重试同一请求。',
       http200StreamFailure: '200 — 响应头发送后流失败',
       time: '时间', model: '模型', endpoint: '端点', status: '状态码',
@@ -898,6 +944,17 @@ export default {
       timePricingRowHintPeak: '；本行价格未含高峰倍率，与高峰时段 {window} 重叠的部分实付再乘 ×{multiplier}',
       timePricingWeekdays: '工作日',
       timePricingRateHint: '生效倍率 {rate} × 时段倍率 {multiplier}',
+      separatePricing: '单独定价',
+      basePriceMultiplierBasis: '相对默认基价 · 已计入折后价',
+      basePriceMultiplierHint: '标签为本站模型基价 ÷ 模型默认计费基价（币种换算前），不是分组倍率或相对人民币官方价的倍数。输入、输出和缓存分别计算；范围表示不同上下文档位。客户参考价已包含对应基价及分组/专属、分时倍率，无需再次相乘。服务档位与推理强度另按对应规则计费。',
+      basePriceFields: {
+        input_price: '输入',
+        output_price: '输出',
+        cache_read_price: '缓存读',
+        cache_write_price: '缓存写',
+        cache_write_1h_price: '缓存写 1h',
+        cache_write_12h_price: '缓存写 12h'
+      },
       paidPrice: '客户参考价（折后）',
       officialPrice: '官方参考价',
       rate: '折扣倍率',
@@ -960,6 +1017,26 @@ export default {
       line3: '返利额度可随时转入账户余额。',
       line4: '新产生的返利需要经过冻结期后才能提现。'
     }
+  },
+
+  agentReseller: {
+    loadMore: '加载更早流水',
+    admin: {
+      confirmSettle: '请先完成站外结算，再登记本周期的待结算流水；同周期重试只回读原登记。此操作不会自动打款。',
+      title: '代理商与消费分润', description: '管理代理商、每组进货倍率、余额消费分润和线下结算。', search: '搜索用户邮箱或名称', agent: '代理商', customer: '普通用户', empty: '没有匹配用户', selectAgent: '选择用户以管理代理设置', agentEnabled: '代理商身份',
+      groupsTitle: '授权分组价格', groupsHint: '只授权标准余额分组。进货倍率由平台设定，卖出倍率由代理商编辑。', chooseGroup: '选择标准分组', purchaseMultiplier: '进货倍率', sellMultiplier: '卖出倍率', assignGroup: '授权分组', group: '分组', status: '状态', enabled: '启用', disabled: '停用', enable: '启用', disable: '停用', noGroups: '尚未授权分组',
+      ledgerTitle: '消费分润流水', totals: '累计 {commission} · 待结算 {pending} · 已结算 {settled}', from: '开始时间', to: '结束时间', settle: '登记线下结算', settledResult: '已登记结算 {amount}，共 {count} 条', time: '时间', customerCharge: '客户扣费', purchaseAmount: '进货额', commission: '分润', pending: '待结算', settled: '已结算', reversal: '冲销', reverse: '登记冲销', reversed: '已冲销', confirmReverse: '确认登记这笔消费分润冲销？这不会自动退款给客户。', noLedger: '尚无消费流水'
+    },
+    title: '代理商消费分润',
+    description: '为邀请客户设置已有分组的卖出倍率，查看余额消费分润。',
+    total: '累计分润',
+    pending: '待结算',
+    settled: '已结算',
+    group: '分组', purchase: '进货倍率', sell: '卖出倍率', customerCharge: '客户扣费', profit: '分润',
+    time: '时间', customer: '客户', status: '状态', reversal: '冲销',
+    noGroups: '暂无可调价分组', noLedger: '暂无消费流水',
+    formula: '客户扣费 = 原分组费用 × 卖出倍率；代理商分润 = 客户扣费 − 原分组费用 × 进货倍率。',
+    saved: '卖出倍率已保存', loadFailed: '加载代理商数据失败', saveFailed: '保存卖出倍率失败'
   },
 
   // Redeem
@@ -1185,6 +1262,7 @@ export default {
       providers: {
         email: '邮箱',
         linuxdo: 'LinuxDo',
+        qq: 'QQ 登录',
         dingtalk: '钉钉',
         oidc: '{providerName}',
         wechat: '微信',

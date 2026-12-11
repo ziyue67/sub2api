@@ -12,12 +12,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ollama_cloud 的默认模型目录 = DefaultOllamaCloudModelIDs：defaultModelIDsForPlatform
+// ollama_cloud 的默认模型目录 = DefaultOllamaCloudModelIDs：DefaultModelIDsForPlatform
 // 不得回落 Claude 列表（default 分支），/models 在账号侧清单缺失时回落该目录。
 func TestDefaultModelIDsForPlatform_OllamaCloudReturnsDefaultCatalog(t *testing.T) {
-	require.Equal(t, service.DefaultOllamaCloudModelIDs(), defaultModelIDsForPlatform(service.PlatformOllamaCloud))
-	require.NotEmpty(t, defaultModelIDsForPlatform(service.PlatformAnthropic))
-	for _, id := range defaultModelIDsForPlatform(service.PlatformOllamaCloud) {
+	require.Equal(t, service.DefaultOllamaCloudModelIDs(), service.DefaultModelIDsForPlatform(service.PlatformOllamaCloud))
+	require.NotEmpty(t, service.DefaultModelIDsForPlatform(service.PlatformAnthropic))
+	for _, id := range service.DefaultModelIDsForPlatform(service.PlatformOllamaCloud) {
 		require.NotContains(t, id, "claude")
 	}
 }

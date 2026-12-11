@@ -189,8 +189,17 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 			auditAction = "ORDER_EXPIRED"
 		}
 		s.writeAuditLog(ctx, o.ID, auditAction, op, map[string]any{"detail": ad})
+		return checkPaidResultCancelled, nil
 	}
-	return checkPaidResultCancelled, nil
+	if current, getErr := s.entClient.PaymentOrder.Get(ctx, o.ID); getErr == nil && current != nil {
+		if current.Status == OrderStatusPaid || current.Status == OrderStatusRecharging || current.Status == OrderStatusCompleted {
+			return checkPaidResultAlreadyPaid, nil
+		}
+		if current.Status == fs {
+			return checkPaidResultCancelled, nil
+		}
+	}
+	return "", infraerrors.Conflict("INVALID_STATUS", "order status changed during cancellation")
 }
 
 func (s *PaymentService) checkPaid(ctx context.Context, o *dbent.PaymentOrder) string {
@@ -214,13 +223,42 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		return ""
 	}
 	finishProviderCall := servertiming.ObserveDependency(ctx, "payment")
-	resp, err := prov.QueryOrder(ctx, queryRef)
+	var resp *payment.QueryOrderResponse
+	if contextual, ok := prov.(payment.OrderQueryProvider); ok {
+		reference := ""
+		amount := payment.FormatAmountForCurrency(o.PayAmount, PaymentOrderCurrency(o))
+		if d := PaymentOrderBinanceDetails(o); d != nil {
+			amount = d.ExactAmount
+			reference = d.Reference
+		}
+		if d := PaymentOrderOKXDetails(o); d != nil {
+			amount, reference = d.ExactAmount, d.Reference
+		}
+		resp, err = contextual.QueryPaymentOrder(ctx, payment.OrderQueryRequest{
+			OrderID: o.OutTradeNo, Amount: amount, Reference: reference,
+			CreatedAt: o.CreatedAt, ExpiresAt: o.ExpiresAt,
+		})
+	} else {
+		resp, err = prov.QueryOrder(ctx, queryRef)
+	}
 	finishProviderCall()
 	if err != nil || resp == nil {
 		slog.Warn("query upstream failed", "orderID", o.ID, "error", err)
 		return checkPaidResultQueryFailed
 	}
 	if resp.Status == payment.ProviderStatusPaid {
+		if prov.ProviderKey() == payment.TypeBinancePay {
+			if err := normalizeBinanceSettlement(o, resp); err != nil {
+				slog.Warn("Binance UID receipt does not match order", "orderID", o.ID, "error", err)
+				return checkPaidResultQueryFailed
+			}
+		}
+		if prov.ProviderKey() == payment.TypeOKXPay {
+			if err := normalizeOKXSettlement(o, resp); err != nil {
+				slog.Warn("OKX UID receipt does not match order", "orderID", o.ID, "error", err)
+				return checkPaidResultQueryFailed
+			}
+		}
 		if !isValidProviderAmount(resp.Amount) {
 			s.writeAuditLog(ctx, o.ID, "PAYMENT_INVALID_AMOUNT", prov.ProviderKey(), map[string]any{
 				"expected": o.PayAmount,
@@ -238,23 +276,14 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		notificationTradeNo := o.PaymentTradeNo
 		isEasyPay := payment.GetBasePaymentType(prov.ProviderKey()) == payment.TypeEasyPay
 		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
-			if !isEasyPay {
-				if _, updateErr := s.entClient.PaymentOrder.Update().
-					Where(paymentorder.IDEQ(o.ID)).
-					SetPaymentTradeNo(upstreamTradeNo).
-					Save(ctx); updateErr != nil {
-					slog.Error("persist upstream trade no during checkPaid failed", "orderID", o.ID, "tradeNo", upstreamTradeNo, "error", updateErr)
-				} else {
-					o.PaymentTradeNo = upstreamTradeNo
-				}
-			}
-			// EasyPay persists it atomically in toPaid only after amount and
-			// merchant checks; an unconfirmed query cannot change the order.
+			// Persist upstream tradeNo atomically inside toPaid/confirmCouponOrder only
+			// after amount, metadata, and recovery-window checks pass. Updating the row
+			// beforehand would refresh updated_at and bypass the expiry grace window.
 			notificationTradeNo = upstreamTradeNo
 		}
 		if err := s.processVerifiedPaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
-			if isEasyPay {
+			if isEasyPay || prov.ProviderKey() == payment.TypeBinancePay || prov.ProviderKey() == payment.TypeOKXPay {
 				// Invalid identity/amount and failed local persistence must remain
 				// eligible for reconciliation, never count as a recovered payment.
 				return ""
@@ -361,7 +390,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 		return nil, infraerrors.Forbidden("FORBIDDEN", "no permission for this order")
 	}
 	// Only verify orders that are still pending or recently expired
-	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired {
+	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired || ((psStringValue(o.ProviderKey) == payment.TypeBinancePay || psStringValue(o.ProviderKey) == payment.TypeOKXPay) && o.Status == OrderStatusCancelled) {
 		result := s.reconcilePaid(ctx, o)
 		if result == checkPaidResultAlreadyPaid {
 			// Reload order to get updated status

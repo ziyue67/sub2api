@@ -70,6 +70,7 @@ var (
 )
 
 func sanitizeOpenAIResponsesInputItemIDs(body []byte) ([]byte, bool, error) {
+	// Escaped keys need the full parser; absent ID keys cannot require stripping.
 	if !bytes.Contains(body, openAIResponsesIDFieldBytes) && !bytes.Contains(body, openAIResponsesCallIDFieldBytes) && !JSONMayEscapePlainASCII(body) {
 		return body, false, nil
 	}
