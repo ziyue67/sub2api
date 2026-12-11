@@ -1860,10 +1860,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				lastBridgeWindowID = contextWindowBoundary.WindowID
 			}
 			responseID := strings.TrimSpace(result.RequestID)
-			bridgeLastResponseID = ""
-			if result.UpstreamTerminalEvent == "response.completed" || result.UpstreamTerminalEvent == "response.done" {
-				bridgeLastResponseID = responseID
-			}
 			if smartStrict && !warmupHandled {
 				smartSession.LastResponse = responseID
 			}

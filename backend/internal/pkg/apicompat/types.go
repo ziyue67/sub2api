@@ -401,7 +401,7 @@ type ResponsesText struct {
 type ResponsesInputItem struct {
 	// Only the Chat-to-Anthropic bridge populates this extension.
 	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
-	FileID string `json:"file_id,omitempty"`
+	FileID       string                 `json:"file_id,omitempty"`
 	// Common
 	Type string `json:"type,omitempty"` // "message" for role-based messages
 
@@ -470,12 +470,12 @@ type ResponsesAnnotation struct {
 type ResponsesContentPart struct {
 	// Only the Chat-to-Anthropic bridge populates this extension.
 	CacheControl          *AnthropicCacheControl `json:"cache_control,omitempty"`
-	PromptCacheBreakpoint json.RawMessage       `json:"prompt_cache_breakpoint,omitempty"`
-	Type                  string                `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
-	Text                  string                `json:"text,omitempty"`
-	Refusal               string                `json:"refusal,omitempty"`   // type=refusal
-	ImageURL              string                `json:"image_url,omitempty"` // data URI for input_image
-	Annotations           []ResponsesAnnotation `json:"annotations,omitempty"`
+	PromptCacheBreakpoint json.RawMessage        `json:"prompt_cache_breakpoint,omitempty"`
+	Type                  string                 `json:"type"` // "input_text" | "output_text" | "refusal" | "input_image" | "input_file"
+	Text                  string                 `json:"text,omitempty"`
+	Refusal               string                 `json:"refusal,omitempty"`   // type=refusal
+	ImageURL              string                 `json:"image_url,omitempty"` // data URI for input_image
+	Annotations           []ResponsesAnnotation  `json:"annotations,omitempty"`
 
 	// input_file fields.
 	Filename string `json:"filename,omitempty"`
@@ -931,15 +931,15 @@ type ChatURLCitation struct {
 // ChatMessage is a single message in the Chat Completions conversation.
 type ChatMessage struct {
 	CacheControl     *AnthropicCacheControl `json:"cache_control,omitempty"`
-	Role             string           `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
-	Content          json.RawMessage  `json:"content,omitempty"`
-	Refusal          string           `json:"refusal,omitempty"`
-	ReasoningContent string           `json:"reasoning_content,omitempty"`
-	Reasoning        string           `json:"reasoning,omitempty"`
-	Name             string           `json:"name,omitempty"`
-	ToolCalls        []ChatToolCall   `json:"tool_calls,omitempty"`
-	ToolCallID       string           `json:"tool_call_id,omitempty"`
-	Annotations      []ChatAnnotation `json:"annotations,omitempty"`
+	Role             string                 `json:"role"` // "system" | "user" | "assistant" | "tool" | "function"
+	Content          json.RawMessage        `json:"content,omitempty"`
+	Refusal          string                 `json:"refusal,omitempty"`
+	ReasoningContent string                 `json:"reasoning_content,omitempty"`
+	Reasoning        string                 `json:"reasoning,omitempty"`
+	Name             string                 `json:"name,omitempty"`
+	ToolCalls        []ChatToolCall         `json:"tool_calls,omitempty"`
+	ToolCallID       string                 `json:"tool_call_id,omitempty"`
+	Annotations      []ChatAnnotation       `json:"annotations,omitempty"`
 
 	// Legacy function calling
 	FunctionCall *ChatFunctionCall `json:"function_call,omitempty"`
@@ -948,12 +948,12 @@ type ChatMessage struct {
 // ChatContentPart is a typed content part in a multi-modal message.
 type ChatContentPart struct {
 	CacheControl          *AnthropicCacheControl `json:"cache_control,omitempty"`
-	PromptCacheBreakpoint json.RawMessage `json:"prompt_cache_breakpoint,omitempty"`
-	Type                  string          `json:"type"` // "text" | "image_url" | "file"
-	Text                  string          `json:"text,omitempty"`
-	ImageURL              *ChatImageURL   `json:"image_url,omitempty"`
-	File                  *ChatFile       `json:"file,omitempty"`
-	FileID                string          `json:"file_id,omitempty"`
+	PromptCacheBreakpoint json.RawMessage        `json:"prompt_cache_breakpoint,omitempty"`
+	Type                  string                 `json:"type"` // "text" | "image_url" | "file"
+	Text                  string                 `json:"text,omitempty"`
+	ImageURL              *ChatImageURL          `json:"image_url,omitempty"`
+	File                  *ChatFile              `json:"file,omitempty"`
+	FileID                string                 `json:"file_id,omitempty"`
 }
 
 // ChatImageURL contains the URL for an image content part.
@@ -991,20 +991,20 @@ type ChatTool struct {
 // ChatFunction describes a function tool definition.
 type ChatFunction struct {
 	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
-	Name        string          `json:"name"`
-	Description string          `json:"description,omitempty"`
-	Parameters  json.RawMessage `json:"parameters,omitempty"`
-	Strict      *bool           `json:"strict,omitempty"`
+	Name         string                 `json:"name"`
+	Description  string                 `json:"description,omitempty"`
+	Parameters   json.RawMessage        `json:"parameters,omitempty"`
+	Strict       *bool                  `json:"strict,omitempty"`
 }
 
 // ChatToolCall represents a tool call made by the assistant.
 // Index is only populated in streaming chunks (omitted in non-streaming responses).
 type ChatToolCall struct {
 	CacheControl *AnthropicCacheControl `json:"cache_control,omitempty"`
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     string           `json:"type,omitempty"` // "function"
-	Function ChatFunctionCall `json:"function"`
+	Index        *int                   `json:"index,omitempty"`
+	ID           string                 `json:"id,omitempty"`
+	Type         string                 `json:"type,omitempty"` // "function"
+	Function     ChatFunctionCall       `json:"function"`
 }
 
 // ChatFunctionCall contains the function name and arguments.

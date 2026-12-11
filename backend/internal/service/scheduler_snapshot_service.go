@@ -189,13 +189,6 @@ func NewSchedulerSnapshotService(
 	}
 }
 
-// isRunModeSimple is retained for outbox retry context compatibility. The
-// retry filter needs the legacy shared-pool behavior, which is narrower than
-// merely selecting simple mode when group isolation is enabled.
-func (s *SchedulerSnapshotService) isRunModeSimple() bool {
-	return s != nil && s.cfg != nil && s.cfg.UsesSharedSimpleModePool()
-}
-
 // SetLocalSnapshotReader must be called before starting workers or serving requests.
 // SetLocalSnapshotReader enables the regional request path. Once configured,
 // ListSchedulableAccounts treats the local view as authoritative and does not
