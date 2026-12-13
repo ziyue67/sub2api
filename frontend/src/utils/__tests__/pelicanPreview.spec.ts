@@ -98,7 +98,7 @@ describe('Pelican sandbox measurement runtime', () => {
   let contentWidth = 1600
   let contentHeight = 1200
 
-  function start(html: string, initialWidth = 1600, initialHeight = 1200, artBounds?: DOMRect, prepare?: (frame: Window & typeof globalThis) => void) {
+  function start(html: string, initialWidth = 1600, initialHeight = 1200, artBounds?: DOMRect, prepare?: (frame: Window & typeof globalThis) => void, thumbnail = false) {
     vi.useFakeTimers()
     reports.length = 0
     contentWidth = initialWidth
@@ -107,7 +107,7 @@ describe('Pelican sandbox measurement runtime', () => {
     document.body.append(iframe)
     sandbox = iframe.contentWindow as Window & typeof globalThis
     sandbox.document.open()
-    sandbox.document.write(createPelicanPreviewDocument(html, 'runtime-preview'))
+    sandbox.document.write(createPelicanPreviewDocument(html, 'runtime-preview', '', thumbnail))
     sandbox.document.close()
     Object.defineProperties(sandbox.document.documentElement, {
       scrollWidth: { configurable: true, get: () => contentWidth },
@@ -133,6 +133,37 @@ describe('Pelican sandbox measurement runtime', () => {
     iframe = undefined
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  it.each([true, false])('freezes only thumbnail timelines after the first paint (thumbnail=%s)', async (thumbnail) => {
+    const pause = vi.fn()
+    const pauseSvg = vi.fn()
+    const tick = vi.fn()
+    const late = vi.fn()
+    const paint = vi.fn()
+    start('<svg viewBox="0 0 800 600"></svg>', 800, 600, undefined, frame => {
+      Object.defineProperty(frame.document, 'getAnimations', { value: () => [{ pause }] })
+      frame.document.querySelector('svg')!.pauseAnimations = pauseSvg
+      frame.requestAnimationFrame = cb => frame.setTimeout(() => cb(1), 20)
+      frame.cancelAnimationFrame = id => frame.clearTimeout(id)
+    }, thumbnail)
+    const draw = () => { paint(); sandbox.requestAnimationFrame(draw) }
+    sandbox.requestAnimationFrame(draw)
+    sandbox.setTimeout(late, 800)
+    const interval = sandbox.setInterval(tick, 50)
+    await vi.advanceTimersByTimeAsync(400)
+    expect(paint).toHaveBeenCalled()
+    expect(tick).toHaveBeenCalled()
+    expect(pause).toHaveBeenCalledTimes(thumbnail ? 1 : 0)
+    expect(pauseSvg).toHaveBeenCalledTimes(thumbnail ? 1 : 0)
+    tick.mockClear()
+    paint.mockClear()
+    sandbox.requestAnimationFrame(paint)
+    await vi.advanceTimersByTimeAsync(600)
+    expect(tick.mock.calls.length > 0).toBe(!thumbnail)
+    expect(paint.mock.calls.length > 0).toBe(!thumbnail)
+    expect(late).toHaveBeenCalledTimes(thumbnail ? 0 : 1)
+    sandbox.clearInterval(interval)
   })
 
   it('reports the full oversized document and follows delayed content without reloading it', async () => {
