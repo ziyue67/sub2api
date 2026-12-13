@@ -1,8 +1,8 @@
 <template>
   <div class="space-y-5 p-1">
     <!-- 一级:平台 -->
-    <div class="flex flex-wrap items-center gap-3">
-      <span class="w-12 shrink-0 text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-dark-500">
+    <div class="flex items-start gap-2">
+      <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.platformLabel') }}
       </span>
       <button
@@ -20,9 +20,9 @@
       </button>
     </div>
 
-    <!-- 二级:分组 -->
-    <div class="flex flex-wrap items-center gap-3">
-      <span class="w-12 shrink-0 text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-dark-500">
+    <!-- 二级:分组(按所属平台着色,当前组合下无结果的置灰) -->
+    <div class="flex items-start gap-2">
+      <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.groupLabel') }}
       </span>
       <button
@@ -47,9 +47,9 @@
       </button>
     </div>
 
-    <!-- 三级:倍率 -->
-    <div class="flex flex-wrap items-center gap-3">
-      <span class="w-12 shrink-0 text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-dark-500">
+    <!-- 三级:倍率(当前组合下不存在的置灰) -->
+    <div class="flex items-start gap-2">
+      <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.rateLabel') }}
       </span>
       <button
@@ -73,9 +73,9 @@
       </button>
     </div>
 
-    <!-- 四级:搜索 -->
-    <div class="flex flex-wrap items-center gap-3 pt-2">
-      <span class="w-12 shrink-0 text-[10px] font-bold uppercase tracking-widest text-gray-400 dark:text-dark-500">
+    <!-- 四级:模型名搜索(纯前端过滤) -->
+    <div class="flex flex-wrap items-start gap-2">
+      <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.modelLabel') }}
       </span>
       <div class="relative w-full sm:w-80 group">

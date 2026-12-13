@@ -212,6 +212,9 @@ type SystemSettings struct {
 	OpsQueryModeDefault          string `json:"ops_query_mode_default"`
 	OpsMetricsIntervalSeconds    int    `json:"ops_metrics_interval_seconds"`
 
+	BalanceMergeSettlementEnabled bool    `json:"balance_merge_settlement_enabled"`
+	BalanceMergeSettlementUserIDs []int64 `json:"balance_merge_settlement_user_ids"`
+
 	MinClaudeCodeVersion string `json:"min_claude_code_version"`
 	MaxClaudeCodeVersion string `json:"max_claude_code_version"`
 
@@ -436,6 +439,9 @@ type DefaultSubscriptionSetting struct {
 }
 
 type PublicSettings struct {
+	TeamsEnabled                        bool                     `json:"teams_enabled"`
+	SubsitesEnabled                     bool                     `json:"subsites_enabled"`
+	SubsiteID                           *int64                   `json:"subsite_id,omitempty"`
 	RegistrationEnabled                 bool                     `json:"registration_enabled"`
 	EmailVerifyEnabled                  bool                     `json:"email_verify_enabled"`
 	ForceEmailOnThirdPartySignup        bool                     `json:"force_email_on_third_party_signup"`

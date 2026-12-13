@@ -207,7 +207,7 @@ export default {
     customerAccount: 'Top-up & billing',
     customerSupport: 'Account & support',
     customerConnect: 'Connect hub',
-    customerBilling: 'Billing',
+    customerBilling: 'Billing & redemption',
 
    dashboard: 'Dashboard',
    announcements: 'Announcements',
@@ -494,6 +494,7 @@ export default {
     newPasswordPlaceholder: 'Enter your new password',
     confirmPassword: 'Confirm Password',
     confirmPasswordPlaceholder: 'Confirm your new password',
+    confirmRegisterPasswordPlaceholder: 'Confirm your password',
     confirmPasswordRequired: 'Please confirm your password',
     passwordsDoNotMatch: 'Passwords do not match',
     resetPassword: 'Reset Password',

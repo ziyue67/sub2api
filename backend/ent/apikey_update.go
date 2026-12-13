@@ -73,6 +73,33 @@ func (_u *APIKeyUpdate) SetNillableUserID(v *int64) *APIKeyUpdate {
 	return _u
 }
 
+// SetTeamID sets the "team_id" field.
+func (_u *APIKeyUpdate) SetTeamID(v int64) *APIKeyUpdate {
+	_u.mutation.ResetTeamID()
+	_u.mutation.SetTeamID(v)
+	return _u
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableTeamID(v *int64) *APIKeyUpdate {
+	if v != nil {
+		_u.SetTeamID(*v)
+	}
+	return _u
+}
+
+// AddTeamID adds value to the "team_id" field.
+func (_u *APIKeyUpdate) AddTeamID(v int64) *APIKeyUpdate {
+	_u.mutation.AddTeamID(v)
+	return _u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (_u *APIKeyUpdate) ClearTeamID() *APIKeyUpdate {
+	_u.mutation.ClearTeamID()
+	return _u
+}
+
 // SetConcurrencyLimit sets the "concurrency_limit" field.
 func (_u *APIKeyUpdate) SetConcurrencyLimit(v int) *APIKeyUpdate {
 	_u.mutation.ResetConcurrencyLimit()
@@ -238,6 +265,18 @@ func (_u *APIKeyUpdate) SetNillableContextTokenLimit(v *int) *APIKeyUpdate {
 // AddContextTokenLimit adds value to the "context_token_limit" field.
 func (_u *APIKeyUpdate) AddContextTokenLimit(v int) *APIKeyUpdate {
 	_u.mutation.AddContextTokenLimit(v)
+	return _u
+}
+
+// SetAllowedAccountIds sets the "allowed_account_ids" field.
+func (_u *APIKeyUpdate) SetAllowedAccountIds(v []int64) *APIKeyUpdate {
+	_u.mutation.SetAllowedAccountIds(v)
+	return _u
+}
+
+// AppendAllowedAccountIds appends value to the "allowed_account_ids" field.
+func (_u *APIKeyUpdate) AppendAllowedAccountIds(v []int64) *APIKeyUpdate {
+	_u.mutation.AppendAllowedAccountIds(v)
 	return _u
 }
 
@@ -709,6 +748,15 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	if _u.mutation.DeletedAtCleared() {
 		_spec.ClearField(apikey.FieldDeletedAt, field.TypeTime)
 	}
+	if value, ok := _u.mutation.TeamID(); ok {
+		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedTeamID(); ok {
+		_spec.AddField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if _u.mutation.TeamIDCleared() {
+		_spec.ClearField(apikey.FieldTeamID, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.ConcurrencyLimit(); ok {
 		_spec.SetField(apikey.FieldConcurrencyLimit, field.TypeInt, value)
 	}
@@ -755,6 +803,14 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedContextTokenLimit(); ok {
 		_spec.AddField(apikey.FieldContextTokenLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AllowedAccountIds(); ok {
+		_spec.SetField(apikey.FieldAllowedAccountIds, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedAllowedAccountIds(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, apikey.FieldAllowedAccountIds, value)
+		})
 	}
 	if value, ok := _u.mutation.LastUsedAt(); ok {
 		_spec.SetField(apikey.FieldLastUsedAt, field.TypeTime, value)
@@ -1019,6 +1075,33 @@ func (_u *APIKeyUpdateOne) SetNillableUserID(v *int64) *APIKeyUpdateOne {
 	return _u
 }
 
+// SetTeamID sets the "team_id" field.
+func (_u *APIKeyUpdateOne) SetTeamID(v int64) *APIKeyUpdateOne {
+	_u.mutation.ResetTeamID()
+	_u.mutation.SetTeamID(v)
+	return _u
+}
+
+// SetNillableTeamID sets the "team_id" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableTeamID(v *int64) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetTeamID(*v)
+	}
+	return _u
+}
+
+// AddTeamID adds value to the "team_id" field.
+func (_u *APIKeyUpdateOne) AddTeamID(v int64) *APIKeyUpdateOne {
+	_u.mutation.AddTeamID(v)
+	return _u
+}
+
+// ClearTeamID clears the value of the "team_id" field.
+func (_u *APIKeyUpdateOne) ClearTeamID() *APIKeyUpdateOne {
+	_u.mutation.ClearTeamID()
+	return _u
+}
+
 // SetConcurrencyLimit sets the "concurrency_limit" field.
 func (_u *APIKeyUpdateOne) SetConcurrencyLimit(v int) *APIKeyUpdateOne {
 	_u.mutation.ResetConcurrencyLimit()
@@ -1184,6 +1267,18 @@ func (_u *APIKeyUpdateOne) SetNillableContextTokenLimit(v *int) *APIKeyUpdateOne
 // AddContextTokenLimit adds value to the "context_token_limit" field.
 func (_u *APIKeyUpdateOne) AddContextTokenLimit(v int) *APIKeyUpdateOne {
 	_u.mutation.AddContextTokenLimit(v)
+	return _u
+}
+
+// SetAllowedAccountIds sets the "allowed_account_ids" field.
+func (_u *APIKeyUpdateOne) SetAllowedAccountIds(v []int64) *APIKeyUpdateOne {
+	_u.mutation.SetAllowedAccountIds(v)
+	return _u
+}
+
+// AppendAllowedAccountIds appends value to the "allowed_account_ids" field.
+func (_u *APIKeyUpdateOne) AppendAllowedAccountIds(v []int64) *APIKeyUpdateOne {
+	_u.mutation.AppendAllowedAccountIds(v)
 	return _u
 }
 
@@ -1685,6 +1780,15 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	if _u.mutation.DeletedAtCleared() {
 		_spec.ClearField(apikey.FieldDeletedAt, field.TypeTime)
 	}
+	if value, ok := _u.mutation.TeamID(); ok {
+		_spec.SetField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if value, ok := _u.mutation.AddedTeamID(); ok {
+		_spec.AddField(apikey.FieldTeamID, field.TypeInt64, value)
+	}
+	if _u.mutation.TeamIDCleared() {
+		_spec.ClearField(apikey.FieldTeamID, field.TypeInt64)
+	}
 	if value, ok := _u.mutation.ConcurrencyLimit(); ok {
 		_spec.SetField(apikey.FieldConcurrencyLimit, field.TypeInt, value)
 	}
@@ -1731,6 +1835,14 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.AddedContextTokenLimit(); ok {
 		_spec.AddField(apikey.FieldContextTokenLimit, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AllowedAccountIds(); ok {
+		_spec.SetField(apikey.FieldAllowedAccountIds, field.TypeJSON, value)
+	}
+	if value, ok := _u.mutation.AppendedAllowedAccountIds(); ok {
+		_spec.AddModifier(func(u *sql.UpdateBuilder) {
+			sqljson.Append(u, apikey.FieldAllowedAccountIds, value)
+		})
 	}
 	if value, ok := _u.mutation.LastUsedAt(); ok {
 		_spec.SetField(apikey.FieldLastUsedAt, field.TypeTime, value)

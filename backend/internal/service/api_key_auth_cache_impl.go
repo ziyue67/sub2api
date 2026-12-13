@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -26,7 +27,7 @@ import (
 // v34: per-key input context token ceiling.
 // v37: unify fork policy fields with ranxi's independent free_openai_ultrafast.
 // v38: OAuth-only scopes for group forced Fast / UltraFast.
-const apiKeyAuthSnapshotVersion = 38
+const apiKeyAuthSnapshotVersion = 39 // include account allowlist
 
 // Local-only generation wrapper. Old entries remain bounded by existing TTL
 // and capacity, but cannot authorize after a subscription recovery checkpoint.
@@ -395,6 +396,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 		ReasoningEffort:   apiKey.ReasoningEffort,
 		ContextTokenLimit: apiKey.ContextTokenLimit,
 		AllowLongContext:  apiKey.AllowLongContext,
+		AllowedAccountIDs: slices.Clone(apiKey.AllowedAccountIDs),
 		IPWhitelist:       apiKey.IPWhitelist,
 		IPBlacklist:       apiKey.IPBlacklist,
 		Quota:             apiKey.Quota,
@@ -408,6 +410,7 @@ func (s *APIKeyService) snapshotFromAPIKey(ctx context.Context, apiKey *APIKey) 
 			ID:                         apiKey.User.ID,
 			Status:                     apiKey.User.Status,
 			Role:                       apiKey.User.Role,
+			SubsiteID:                  apiKey.User.SubsiteID,
 			Balance:                    apiKey.User.Balance,
 			Concurrency:                apiKey.User.Concurrency,
 			AllowedGroups:              apiKey.User.AllowedGroups,
@@ -523,6 +526,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 		ReasoningEffort:   snapshot.ReasoningEffort,
 		ContextTokenLimit: snapshot.ContextTokenLimit,
 		AllowLongContext:  snapshot.AllowLongContext,
+		AllowedAccountIDs: slices.Clone(snapshot.AllowedAccountIDs),
 		IPWhitelist:       snapshot.IPWhitelist,
 		IPBlacklist:       snapshot.IPBlacklist,
 		Quota:             snapshot.Quota,
@@ -536,6 +540,7 @@ func (s *APIKeyService) snapshotToAPIKey(key string, snapshot *APIKeyAuthSnapsho
 			ID:                          snapshot.User.ID,
 			Status:                      snapshot.User.Status,
 			Role:                        snapshot.User.Role,
+			SubsiteID:                   snapshot.User.SubsiteID,
 			Balance:                     snapshot.User.Balance,
 			Concurrency:                 snapshot.User.Concurrency,
 			AllowedGroups:               snapshot.User.AllowedGroups,

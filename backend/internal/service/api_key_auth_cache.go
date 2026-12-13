@@ -26,6 +26,7 @@ type APIKeyAuthSnapshot struct {
 	IPBlacklist       []string                   `json:"ip_blacklist,omitempty"`
 	User              APIKeyAuthUserSnapshot     `json:"user"`
 	Group             *APIKeyAuthGroupSnapshot   `json:"group,omitempty"`
+	AllowedAccountIDs []int64                    `json:"allowed_account_ids,omitempty"`
 
 	// Quota fields for API Key independent quota feature
 	Quota     float64 `json:"quota"`      // Quota limit in USD (0 = unlimited)
@@ -42,6 +43,7 @@ type APIKeyAuthSnapshot struct {
 
 // APIKeyAuthUserSnapshot 用户快照
 type APIKeyAuthUserSnapshot struct {
+	SubsiteID     *int64  `json:"subsite_id,omitempty"`
 	ID            int64   `json:"id"`
 	Status        string  `json:"status"`
 	Role          string  `json:"role"`

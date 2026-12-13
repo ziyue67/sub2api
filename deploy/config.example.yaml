@@ -1410,6 +1410,11 @@ billing:
   # Set to 0 to only require balance > 0.
   # 余额计费请求转发前要求的保守最小余额；设为 0 则仅要求余额 > 0。
   minimum_balance_reserve: 0.000001
+  # 开启后，空名单对所有用户生效；填写 ID 则仅对名单内用户生效。仅合并普通个人钱包 Token 扣费。
+  # 停止入队时先关闭开关，保留名单运行至待扣队列清空，再移除名单。
+  # See docs/balance-merge-settlement.md for rollout and drain.
+  balance_merge_settlement_enabled: false
+  balance_merge_settlement_user_ids: []
   # Cache TTL (seconds) for per-user × per-platform quota records
   # 用户 × 平台 quota 缓存 TTL（秒），默认 86400=1天，覆盖典型 daily 窗口
   user_platform_quota_cache_ttl_seconds: 86400

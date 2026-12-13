@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"sync/atomic"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
@@ -15,6 +16,7 @@ import (
 
 type usageBillingRepository struct {
 	db           *sql.DB
+	mergeScope   atomic.Pointer[service.BalanceMergeScope] // hot-reloaded by the settlement consumer
 	admission    billingAdmission
 	stagedLanes  stagedBillingLanes
 	recoveryScan usageBillingRecoveryScan
@@ -42,7 +44,7 @@ func (r *usageBillingRepository) Apply(ctx context.Context, cmd *service.UsageBi
 }
 
 // ApplyUsage settles a gateway request through the upstream deduplication tables.
-// The canonical usage row is committed with the debit so synchronous receipts
+// The canonical usage row is committed with the debit or its durable intent so receipts
 // and retries observe the same amount, including after a lost response.
 func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.UsageBillingCommand, usage *service.UsageLog) (*service.UsageBillingRecovery, error) {
 	if cmd == nil || usage == nil || r == nil || r.db == nil {
@@ -90,10 +92,18 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 		}
 		return result, canonical, err
 	}
+	var queuedID int64
+	if r.balanceMergeEnabled(cmd.UserID) && canQueueBalance(cmd, usage) {
+		queuedID, err = enqueueBalanceSettlement(ctx, tx, cmd)
+		result.BalanceQueued = queuedID != 0
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, nil, err
 	}
-	if err := insertUsageBillingQuote(ctx, tx, cmd); err != nil {
+	if err := writeUsageBillingQuote(ctx, tx, cmd, result.BalanceQueued); err != nil {
 		return nil, nil, err
 	}
 	if usage != nil {
@@ -108,6 +118,15 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 		}
 		usage = &canonical
 	}
+	if result.BalanceQueued {
+		// Last statement: keep stripe contention outside the usage/index writes.
+		if _, err = tx.ExecContext(ctx, `INSERT INTO billing_balance_pending AS p(user_id,stripe,amount_usd,event_count)
+            SELECT user_id,id%128,amount_usd,1 FROM billing_balance_settlements WHERE id=$1
+            ON CONFLICT(user_id,stripe) DO UPDATE SET
+            amount_usd=p.amount_usd+EXCLUDED.amount_usd,event_count=p.event_count+1`, queuedID); err != nil {
+			return nil, nil, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, nil, err
 	}
@@ -115,6 +134,10 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 }
 
 func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
+	return writeUsageBillingQuote(ctx, tx, cmd, false)
+}
+
+func writeUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, queued bool) error {
 	if err := insertAgentSettlement(ctx, tx, cmd); err != nil {
 		return err
 	}
@@ -133,12 +156,21 @@ func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.Usage
 	// Both callers have already applied the normalized command's effects in tx.
 	// Quota-only, subscription and legacy quotes carry no wallet-debit evidence.
 	var payer, debit any
-	if cmd.BalanceCost > 0 {
-		payer, debit = cmd.UserID, cmd.BalanceCost
+	if cmd.BalanceCost > 0 && !queued {
+		debit = cmd.BalanceCost
+		if cmd.TeamID == nil {
+			payer = cmd.UserID
+		}
+	}
+	if cmd.TeamID != nil && cmd.BalanceCost > 0 {
+		_, err := tx.ExecContext(ctx, `INSERT INTO usage_billing_quotes
+ (request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_team_id,wallet_debit)
+ VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, *cmd.TeamID, debit)
+		return err
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO usage_billing_quotes
-		(request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_user_id,wallet_debit)
-		VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, payer, debit)
+ (request_id,api_key_id,request_fingerprint,quoted_actual_cost,canonical_actual_cost,quote_encoding_version,debited_user_id,wallet_debit)
+ VALUES($1,$2,$3,$4::numeric,$5,1,$6,$7)`, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint, quoted, canonical, payer, debit)
 	return err
 }
 
@@ -228,6 +260,15 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		}
 	}()
 
+	if cmd.TeamID != nil {
+		var id int64
+		if err := tx.QueryRowContext(ctx, "SELECT team_id FROM api_keys WHERE id=$1 AND user_id=$2", cmd.APIKeyID, cmd.UserID).Scan(&id); err != nil {
+			return nil, err
+		}
+		if id != *cmd.TeamID {
+			return nil, service.ErrUsageBillingRequestConflict
+		}
+	}
 	applied, err := r.claimUsageBillingRequest(ctx, tx, cmd.RequestID, cmd.APIKeyID, cmd.RequestFingerprint)
 	if err != nil {
 		return nil, err
@@ -246,7 +287,9 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 	// both values before constructing this command.
 
 	var result *service.BatchImageBalanceHoldResult
-	if cmd.MonetaryVersion >= 2 {
+	if cmd.TeamID != nil {
+		result, err = applyTeamBatchImageMoney(ctx, tx, cmd, operation)
+	} else if cmd.MonetaryVersion >= 2 {
 		result, err = applyOwnedBatchImageMoney(ctx, tx, cmd, operation, apply)
 	} else {
 		// Serialize legacy finalization before reading the opposite dedup claim.
@@ -282,6 +325,15 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 		result = &service.BatchImageBalanceHoldResult{}
 	}
 	result.Applied = true
+	if operation == "capture" && cmd.AgentPricing != nil {
+		settlement, err := batchImageAgentSettlementCommand(cmd)
+		if err != nil {
+			return nil, err
+		}
+		if err := insertUsageBillingQuote(ctx, tx, settlement); err != nil {
+			return nil, err
+		}
+	}
 
 	if err := tx.Commit(); err != nil {
 		return nil, err
@@ -297,7 +349,11 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 	}
 
-	if cmd.BalanceCost > 0 {
+	if cmd.TeamID != nil {
+		if err := applyTeamBilling(ctx, tx, cmd, result); err != nil {
+			return err
+		}
+	} else if cmd.BalanceCost > 0 && !result.BalanceQueued {
 		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
 		if err != nil {
 			return err
@@ -335,9 +391,20 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		}
 		result.PlatformQuotaApplied = true
 	}
-	if cmd.BalanceCost > 0 {
+	if cmd.TeamID == nil && cmd.BalanceCost > 0 && !result.BalanceQueued {
 		if err := advanceAutoCreditAfterDebit(ctx, tx, cmd, result); err != nil {
 			return err
+		}
+	}
+	if cmd.FundingLeaseID != "" {
+		if cmd.TeamID != nil {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM team_request_leases WHERE id=$1 AND team_id=$2 AND user_id=$3 AND api_key_id=$4", cmd.FundingLeaseID, *cmd.TeamID, cmd.UserID, cmd.APIKeyID); err != nil {
+				return err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM personal_transfer_leases WHERE id=$1 AND user_id=$2", cmd.FundingLeaseID, cmd.UserID); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -408,13 +475,19 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	if cmd.HoldAmount <= 0 {
 		return &service.BatchImageBalanceHoldResult{}, nil
 	}
+	// Serialize the hold with queued debits and the worker. A fresh statement
+	// snapshot after locking prevents double counting a concurrent settlement.
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", cmd.UserID); err != nil {
+		return nil, err
+	}
 	var balance, frozen float64
 	err := tx.QueryRowContext(ctx, `
 		UPDATE users
 		SET balance = balance - $1,
 			frozen_balance = COALESCE(frozen_balance, 0) + $1,
 			updated_at = NOW()
-		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1
+		WHERE id = $2 AND deleted_at IS NULL AND balance >= $1 +
+            (SELECT COALESCE(sum(amount_usd),0) FROM billing_balance_pending WHERE user_id=$2)
 		RETURNING balance, frozen_balance
 	`, cmd.HoldAmount, cmd.UserID).Scan(&balance, &frozen)
 	if err == nil {

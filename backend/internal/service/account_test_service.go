@@ -159,6 +159,7 @@ func normalizeGrokAccountTestMode(mode string) string {
 // AccountTestService handles account testing operations
 type AccountTestService struct {
 	accountRepo               AccountRepository
+	pelicanBank               PelicanQuestionBankRepository
 	geminiTokenProvider       *GeminiTokenProvider
 	claudeTokenProvider       *ClaudeTokenProvider
 	grokTokenProvider         *GrokTokenProvider
@@ -498,6 +499,33 @@ func (s *AccountTestService) TestAccountConnection(c *gin.Context, accountID int
 		return nil
 	}
 
+	if account.UsesGeminiUpstreamBridge() {
+		if err := ValidateGeminiUpstreamProtocol(account.Platform, account.Type, account.Credentials); err != nil {
+			return s.sendErrorAndEnd(c, err.Error())
+		}
+		// Test one resolved endpoint; do not send paid requests to unconfigured URLs.
+		protocol := account.resolveGeminiUpstreamProtocol(APIProtocolGemini)
+		view := *account
+		view.Credentials = make(map[string]any, len(account.Credentials))
+		for key, value := range account.Credentials {
+			view.Credentials[key] = value
+		}
+		view.Credentials["api_protocol"] = protocol
+		view.Credentials["base_url"] = account.geminiProtocolBaseURL(protocol)
+		if modelID == "" {
+			modelID = "gemini-2.5-flash"
+		}
+		switch protocol {
+		case APIProtocolGemini:
+			return s.testGeminiAccountConnection(c, &view, modelID, prompt)
+		case APIProtocolChatCompletions:
+			return s.testCNProviderChatCompletionsConnection(c, &view, modelID, prompt)
+		case APIProtocolAnthropic:
+			return s.testCNProviderAnthropicConnection(c, &view, modelID)
+		case APIProtocolResponses:
+			return s.testOpenAIAccountConnection(c, &view, modelID, prompt, normalizeAccountTestMode(mode))
+		}
+	}
 	// Route to platform-specific test method
 	// Ollama Cloud 有专属测试路径（默认测试模型取账号可出站模型、原生 Responses 探针），
 	// 须先于下面按入站协议分流的通用分支。
@@ -1185,7 +1213,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 			if err != nil {
 				return s.sendErrorAndEnd(c, fmt.Sprintf("Invalid base URL: %s", err.Error()))
 			}
-			if !openai_compat.ShouldUseResponsesAPI(account.Extra) {
+			if !account.UsesGeminiUpstreamBridge() && !openai_compat.ShouldUseResponsesAPI(account.Extra) {
 				return s.testOpenAIChatCompletionsConnection(c, account, testModelID, prompt, normalizedBaseURL, authToken)
 			}
 			apiURL = buildOpenAIResponsesURLForPlatform(credentialAccount.Platform, normalizedBaseURL)

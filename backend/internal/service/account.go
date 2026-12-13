@@ -121,6 +121,13 @@ type OpenAIEndpointCapability string
 
 const openAILongContextBillingEnabledKey = "openai_long_context_billing_enabled"
 
+// OpenAIIgnoreDefaultServiceTierDowngradeExtraKey opts an OpenAI API-key account
+// into treating terminal "default" response service_tier echoes as
+// non-authoritative (matching the private ChatGPT/Codex OAuth backend contract).
+// Intended for API-key accounts backed by Codex relays or third-party Codex
+// upstreams so Fast/Ultrafast requests are not downgraded to Standard billing.
+const OpenAIIgnoreDefaultServiceTierDowngradeExtraKey = "openai_ignore_default_service_tier_downgrade"
+
 const (
 	OpenAIEndpointCapabilityChatCompletions OpenAIEndpointCapability = "chat_completions"
 	OpenAIEndpointCapabilityEmbeddings      OpenAIEndpointCapability = "embeddings"
@@ -1852,6 +1859,41 @@ func (a *Account) IsOpenAILongContextBillingEnabled() bool {
 	return ok && enabled
 }
 
+// IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled reports whether an OpenAI
+// API-key account explicitly ignores terminal "default" response service_tier
+// downgrades during billing.
+func (a *Account) IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled() bool {
+	if a == nil || !a.IsOpenAIApiKey() || a.Extra == nil {
+		return false
+	}
+	enabled, ok := a.Extra[OpenAIIgnoreDefaultServiceTierDowngradeExtraKey].(bool)
+	if !ok || !enabled {
+		return false
+	}
+	return isCustomOpenAITierEndpoint(a.GetOpenAIBaseURL())
+}
+
+func isCustomOpenAITierEndpoint(baseURL string) bool {
+	endpoint, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || (endpoint.Scheme != "https" && endpoint.Scheme != "http") {
+		return false
+	}
+	host := strings.TrimSuffix(endpoint.Hostname(), ".")
+	return host != "" && !strings.EqualFold(host, "api.openai.com")
+}
+
+// IgnoresOpenAIDefaultServiceTierDowngrade reports whether terminal "default"
+// response service_tier values from this account's upstream are non-authoritative
+// for billing. ChatGPT/Codex OAuth-like credentials always use the private Codex
+// contract; OpenAI API-key credentials opt in explicitly when backed by a Codex
+// relay or third-party Codex upstream.
+func (a *Account) IgnoresOpenAIDefaultServiceTierDowngrade() bool {
+	if a == nil {
+		return false
+	}
+	return a.IsOpenAIOAuthLike() || a.IsOpenAIIgnoreDefaultServiceTierDowngradeEnabled()
+}
+
 func (a *Account) IsAnthropic() bool {
 	return a.Platform == PlatformAnthropic
 }
@@ -1954,6 +1996,9 @@ func (a *Account) IsCodingPlan() bool {
 // （按入站协议选择供应商原生端点）。responses 协议仅 deepseek / kimi / minimax 支持
 // （官方原生 Responses 端点，适配 Codex）；zhipu 无此端点。
 func (a *Account) GetAPIProtocol() string {
+	if a != nil && a.Platform == PlatformGemini {
+		return a.GeminiUpstreamProtocol()
+	}
 	// Fork(#46)：OpenAI APIKey 亦支持分协议端点；上游：多协议 APIKey 供应商（国产 + OpenCode Go）。
 	if a == nil || (!a.IsMultiProtocolAPIKey() && !a.IsOpenAIApiKey()) {
 		return APIProtocolChatCompletions
@@ -2066,6 +2111,9 @@ func (a *Account) HasOpenAIProtocolEndpoint(protocol string) bool {
 // adaptive 账号优先使用 api_base_urls 中的分协议地址，缺失时按平台和
 // account_mode 使用官方默认端点。base_url 继续作为 Chat Completions 地址兼容旧字段。
 func (a *Account) GetCNProtocolBaseURL(protocol string) string {
+	if a.UsesGeminiUpstreamBridge() {
+		return a.geminiProtocolBaseURL(protocol)
+	}
 	if a == nil || !a.IsMultiProtocolAPIKey() {
 		return ""
 	}

@@ -18,6 +18,8 @@ var ErrUsageBillingRequestConflict = errors.New("usage billing request fingerpri
 
 // UsageBillingCommand describes one billable request that must be applied at most once.
 type UsageBillingCommand struct {
+	FundingLeaseID     string                `json:"funding_lease_id,omitempty"`
+	TeamID             *int64                `json:"team_id,omitempty"`
 	AgentPricing       *AgentBillingSnapshot `json:"AgentPricing,omitempty"`
 	RequestID          string
 	APIKeyID           int64
@@ -151,6 +153,9 @@ func buildUsageBillingFingerprint(c *UsageBillingCommand) string {
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
 	}
+	if c.TeamID != nil {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
+	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
@@ -182,6 +187,7 @@ type AccountQuotaState struct {
 }
 
 type UsageBillingApplyResult struct {
+	BalanceQueued        bool // pending wallet debit. Quota and usage have already committed.
 	Applied              bool
 	AutoCreditIssued     bool // balance delta includes a receivable; invalidate rather than replay a debit
 	APIKeyQuotaExhausted bool
@@ -193,6 +199,8 @@ type UsageBillingApplyResult struct {
 
 // BatchImageBalanceHoldCommand describes an idempotent balance hold operation.
 type BatchImageBalanceHoldCommand struct {
+	TeamID             *int64
+	AgentPricing       *AgentBillingSnapshot
 	RequestID          string
 	APIKeyID           int64
 	RequestFingerprint string
@@ -229,6 +237,12 @@ func buildBatchImageBalanceHoldFingerprint(c *BatchImageBalanceHoldCommand) stri
 	)
 	if payloadHash := strings.TrimSpace(c.RequestPayloadHash); payloadHash != "" {
 		raw += "|" + payloadHash
+	}
+	if c.TeamID != nil {
+		raw += fmt.Sprintf("|team:%d", *c.TeamID)
+	}
+	if c.AgentPricing != nil {
+		raw += fmt.Sprintf("|site:%d:%d:%.6f:%.6f", valueOrZero(c.AgentPricing.SubsiteID), c.AgentPricing.AgentUserID, c.AgentPricing.PurchaseMultiplier, c.AgentPricing.SellMultiplier)
 	}
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])

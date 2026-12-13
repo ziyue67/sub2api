@@ -23,6 +23,8 @@ const (
 	FieldDeletedAt = "deleted_at"
 	// FieldUserID holds the string denoting the user_id field in the database.
 	FieldUserID = "user_id"
+	// FieldTeamID holds the string denoting the team_id field in the database.
+	FieldTeamID = "team_id"
 	// FieldConcurrencyLimit holds the string denoting the concurrency_limit field in the database.
 	FieldConcurrencyLimit = "concurrency_limit"
 	// FieldKey holds the string denoting the key field in the database.
@@ -45,6 +47,8 @@ const (
 	FieldAllowLongContext = "allow_long_context"
 	// FieldContextTokenLimit holds the string denoting the context_token_limit field in the database.
 	FieldContextTokenLimit = "context_token_limit"
+	// FieldAllowedAccountIds holds the string denoting the allowed_account_ids field in the database.
+	FieldAllowedAccountIds = "allowed_account_ids"
 	// FieldLastUsedAt holds the string denoting the last_used_at field in the database.
 	FieldLastUsedAt = "last_used_at"
 	// FieldIPWhitelist holds the string denoting the ip_whitelist field in the database.
@@ -113,6 +117,7 @@ var Columns = []string{
 	FieldUpdatedAt,
 	FieldDeletedAt,
 	FieldUserID,
+	FieldTeamID,
 	FieldConcurrencyLimit,
 	FieldKey,
 	FieldName,
@@ -124,6 +129,7 @@ var Columns = []string{
 	FieldReasoningEffort,
 	FieldAllowLongContext,
 	FieldContextTokenLimit,
+	FieldAllowedAccountIds,
 	FieldLastUsedAt,
 	FieldIPWhitelist,
 	FieldIPBlacklist,
@@ -189,6 +195,8 @@ var (
 	DefaultContextTokenLimit int
 	// ContextTokenLimitValidator is a validator for the "context_token_limit" field. It is called by the builders before save.
 	ContextTokenLimitValidator func(int) error
+	// DefaultAllowedAccountIds holds the default value on creation for the "allowed_account_ids" field.
+	DefaultAllowedAccountIds []int64
 	// DefaultQuota holds the default value on creation for the "quota" field.
 	DefaultQuota float64
 	// DefaultQuotaUsed holds the default value on creation for the "quota_used" field.
@@ -233,6 +241,11 @@ func ByDeletedAt(opts ...sql.OrderTermOption) OrderOption {
 // ByUserID orders the results by the user_id field.
 func ByUserID(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldUserID, opts...).ToFunc()
+}
+
+// ByTeamID orders the results by the team_id field.
+func ByTeamID(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldTeamID, opts...).ToFunc()
 }
 
 // ByConcurrencyLimit orders the results by the concurrency_limit field.

@@ -79,6 +79,16 @@ func UserFromServiceAdmin(u *service.User) *AdminUser {
 	}
 }
 
+func APIKeyFromServiceAdmin(k *service.APIKey) *AdminAPIKey {
+	if k == nil {
+		return nil
+	}
+	return &AdminAPIKey{
+		APIKey:            *APIKeyFromService(k),
+		AllowedAccountIDs: append([]int64{}, k.AllowedAccountIDs...),
+	}
+}
+
 func APIKeyFromService(k *service.APIKey) *APIKey {
 	if k == nil {
 		return nil
@@ -131,6 +141,9 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	if k.Window7dStart != nil && !service.IsWindowExpired(k.Window7dStart, service.RateLimitWindow7d) {
 		t := k.Window7dStart.Add(service.RateLimitWindow7d)
 		out.Reset7dAt = &t
+	}
+	if k.TeamID != nil && !strings.HasPrefix(k.Key, "tk_") {
+		out.Key = ""
 	}
 	return out
 }

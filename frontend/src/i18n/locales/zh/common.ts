@@ -207,7 +207,7 @@ export default {
     customerAccount: '充值与账单',
     customerSupport: '账户与支持',
     customerConnect: '接入中心',
-    customerBilling: '账单',
+    customerBilling: '账单与兑换',
 
    dashboard: '仪表盘',
    announcements: '公告',
@@ -493,6 +493,7 @@ export default {
     newPasswordPlaceholder: '输入新密码',
     confirmPassword: '确认密码',
     confirmPasswordPlaceholder: '再次输入新密码',
+    confirmRegisterPasswordPlaceholder: '再次输入密码',
     confirmPasswordRequired: '请确认您的密码',
     passwordsDoNotMatch: '两次输入的密码不一致',
     resetPassword: '重置密码',

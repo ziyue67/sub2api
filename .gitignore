@@ -281,3 +281,5 @@ frontend/src/**/*.js.map
 /docs/formal-verification/states/
 
 !docs/BINANCE_UID_PAYMENT.md
+
+!docs/gemini-upstream-protocols.md

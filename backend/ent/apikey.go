@@ -29,6 +29,8 @@ type APIKey struct {
 	DeletedAt *time.Time `json:"deleted_at,omitempty"`
 	// UserID holds the value of the "user_id" field.
 	UserID int64 `json:"user_id,omitempty"`
+	// TeamID holds the value of the "team_id" field.
+	TeamID *int64 `json:"team_id,omitempty"`
 	// API key concurrency limit (0 = no additional limit)
 	ConcurrencyLimit int `json:"concurrency_limit,omitempty"`
 	// Key holds the value of the "key" field.
@@ -51,6 +53,8 @@ type APIKey struct {
 	AllowLongContext bool `json:"allow_long_context,omitempty"`
 	// Administrator-managed input token ceiling; zero inherits the long context policy
 	ContextTokenLimit int `json:"context_token_limit,omitempty"`
+	// Administrator-managed account allowlist; empty uses normal scheduling
+	AllowedAccountIds []int64 `json:"allowed_account_ids,omitempty"`
 	// Last usage time of this API key
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 	// Allowed IPs/CIDRs, e.g. ["192.168.1.100", "10.0.0.0/8"]
@@ -136,13 +140,13 @@ func (*APIKey) scanValues(columns []string) ([]any, error) {
 	values := make([]any, len(columns))
 	for i := range columns {
 		switch columns[i] {
-		case apikey.FieldGroupRouting, apikey.FieldGroupRoutes, apikey.FieldModelMapping, apikey.FieldIPWhitelist, apikey.FieldIPBlacklist:
+		case apikey.FieldGroupRouting, apikey.FieldGroupRoutes, apikey.FieldModelMapping, apikey.FieldAllowedAccountIds, apikey.FieldIPWhitelist, apikey.FieldIPBlacklist:
 			values[i] = new([]byte)
 		case apikey.FieldAllowLongContext:
 			values[i] = new(sql.NullBool)
 		case apikey.FieldQuota, apikey.FieldQuotaUsed, apikey.FieldRateLimit5h, apikey.FieldRateLimit1d, apikey.FieldRateLimit7d, apikey.FieldUsage5h, apikey.FieldUsage1d, apikey.FieldUsage7d:
 			values[i] = new(sql.NullFloat64)
-		case apikey.FieldID, apikey.FieldUserID, apikey.FieldConcurrencyLimit, apikey.FieldGroupID, apikey.FieldContextTokenLimit:
+		case apikey.FieldID, apikey.FieldUserID, apikey.FieldTeamID, apikey.FieldConcurrencyLimit, apikey.FieldGroupID, apikey.FieldContextTokenLimit:
 			values[i] = new(sql.NullInt64)
 		case apikey.FieldKey, apikey.FieldName, apikey.FieldStatus, apikey.FieldReasoningEffort:
 			values[i] = new(sql.NullString)
@@ -193,6 +197,13 @@ func (_m *APIKey) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field user_id", values[i])
 			} else if value.Valid {
 				_m.UserID = value.Int64
+			}
+		case apikey.FieldTeamID:
+			if value, ok := values[i].(*sql.NullInt64); !ok {
+				return fmt.Errorf("unexpected type %T for field team_id", values[i])
+			} else if value.Valid {
+				_m.TeamID = new(int64)
+				*_m.TeamID = value.Int64
 			}
 		case apikey.FieldConcurrencyLimit:
 			if value, ok := values[i].(*sql.NullInt64); !ok {
@@ -266,6 +277,14 @@ func (_m *APIKey) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field context_token_limit", values[i])
 			} else if value.Valid {
 				_m.ContextTokenLimit = int(value.Int64)
+			}
+		case apikey.FieldAllowedAccountIds:
+			if value, ok := values[i].(*[]byte); !ok {
+				return fmt.Errorf("unexpected type %T for field allowed_account_ids", values[i])
+			} else if value != nil && len(*value) > 0 {
+				if err := json.Unmarshal(*value, &_m.AllowedAccountIds); err != nil {
+					return fmt.Errorf("unmarshal field allowed_account_ids: %w", err)
+				}
 			}
 		case apikey.FieldLastUsedAt:
 			if value, ok := values[i].(*sql.NullTime); !ok {
@@ -431,6 +450,11 @@ func (_m *APIKey) String() string {
 	builder.WriteString("user_id=")
 	builder.WriteString(fmt.Sprintf("%v", _m.UserID))
 	builder.WriteString(", ")
+	if v := _m.TeamID; v != nil {
+		builder.WriteString("team_id=")
+		builder.WriteString(fmt.Sprintf("%v", *v))
+	}
+	builder.WriteString(", ")
 	builder.WriteString("concurrency_limit=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ConcurrencyLimit))
 	builder.WriteString(", ")
@@ -465,6 +489,9 @@ func (_m *APIKey) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("context_token_limit=")
 	builder.WriteString(fmt.Sprintf("%v", _m.ContextTokenLimit))
+	builder.WriteString(", ")
+	builder.WriteString("allowed_account_ids=")
+	builder.WriteString(fmt.Sprintf("%v", _m.AllowedAccountIds))
 	builder.WriteString(", ")
 	if v := _m.LastUsedAt; v != nil {
 		builder.WriteString("last_used_at=")

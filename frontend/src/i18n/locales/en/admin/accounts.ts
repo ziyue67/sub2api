@@ -546,6 +546,8 @@ export default {
           applyToPeers: "Apply to other accounts at the same site",
           currentAccount: "Current account",
           boundUser: "Configured user {id}",
+          savedAuthorization: "Reuse saved authorization for this site",
+          chooseAuthorization: "Select a configured user, or enter new credentials below",
           preview: "Preview",
           save: "Verify and save",
           wallet: "Wallet balance: {amount}",
@@ -1141,6 +1143,11 @@ export default {
         ultrafastBilling: 'UltraFast tier billing',
         ultrafastBillingDesc:
           'Disabled by default. When enabled, read service_tier from upstream responses and apply the model’s UltraFast multiplier to Standard prices, including cache reads and writes. GPT-6.2 Sol/Astra cost 3× before March 1, 2027 00:00 Pacific, then 6×; other models default to 6×. Channel overrides and Free UltraFast still apply. Missing response tiers fall back to the request. Disabling this switch does not waive the premium on explicit UltraFast requests or force upstream acceleration.',
+        ignoreDefaultServiceTierDowngrade: 'Ignore upstream default service tier downgrade',
+        ignoreDefaultServiceTierDowngradeDesc:
+          'Off by default. Only applies to custom URLs. For Codex relays that always return service_tier=default, retain outbound Fast / Ultrafast billing. Explicit flex downgrades and no-promotion rules still apply. Direct OpenAI API requests always honor actual downgrades.',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          'Custom Base URL detected: if this upstream is backed by a self-hosted or third-party Codex pool, enable this option to prevent Fast / Ultrafast requests from being billed as Standard.',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           'Disabled by default. Enable to allow responses_websockets_v2 capability (still gated by global and account-type switches).',
@@ -1368,6 +1375,14 @@ export default {
       searchModels: 'Search models...',
       noMatchingModels: 'No matching models',
       batchUpstream: {
+        sharedDraftHint: 'This is a shared replacement draft, not the saved whitelists of individual accounts. Enabling this field replaces the model restrictions for every target account. An empty draft requires confirmation to clear them.',
+        clearTitle: 'Clear model restrictions for {count} accounts?',
+        clearMessage: 'The shared draft is empty. Confirming replaces the saved model mapping for all {count} target accounts with an empty mapping, including whitelists saved by upstream sync. An empty mapping allows all models. Cancel to keep the saved restrictions.',
+        clearConfirm: 'Clear restrictions for all targets',
+        statusTitle: 'Upstream model sync batch',
+        pageProgress: 'Upstream model sync · {total} accounts · Waiting: {pending} · Submitted: {submitted} · Saved: {saved} · Up to date: {unchanged} · Failed: {failed} · Not started: {stopped}',
+        results: 'View batch accounts and results',
+        frozenHint: 'These are the original batch accounts, independent of the current table selection. Leaving or refreshing the Accounts page stops queued work; submitted requests may still save.',
         stop: 'Stop queued accounts',
         retry: 'Retry failed accounts only',
         submitted: 'Submitted',
@@ -1378,9 +1393,11 @@ export default {
         account_changed: 'Account changed during discovery',
         unverified_catalog: 'No verified upstream catalog',
         unknown: 'Check the account before retrying',
-        draining: 'Waiting for previously submitted accounts.',
+        draining: 'The previous batch is still syncing. Wait for it to finish before starting another.',
         start: 'Batch sync upstream models',
-        hint: 'Save each selected account’s own upstream whitelist immediately using its saved connection. Valid aliases are kept; empty or unsupported catalogs keep the old whitelist. Stopping or closing stops queued accounts; submitted requests can still save. Other edits are saved separately.',
+        hint: 'Sync and save the whitelist for each selected account. You can close this window and let the sync continue on the Accounts page. There is no need to click Batch update.',
+        policyHint: 'Empty catalogs and unsupported accounts keep their existing whitelists. Requests already sent can still save after you stop the queue.',
+        summary: 'Upstream model sync finished. Saved: {saved}. Already up to date: {unchanged}. Failed: {failed}. Not started: {stopped}.',
         saved: 'Saved',
         failed: 'Failed',
         pending: 'Waiting',
@@ -1640,6 +1657,9 @@ export default {
       autoResetCredit: {
 	    title: 'Automatically use reset credits',
 	    hint: 'Uses the earliest-expiring available credit only when actual usage reaches a threshold. Off by default; the account remains paused if no credit is available or reset fails.',
+	    condition5h: 'Trigger on 5h',
+	    condition7d: 'Trigger on 7d',
+	    conditionRequired: 'Select at least one automatic reset condition.',
 	    threshold5h: '5h auto-reset threshold (%)',
 	    threshold7d: '7d auto-reset threshold (%)',
 	    thresholdHint: 'Set 0 to ignore a window. Any enabled window reaching its threshold triggers a reset. Enter 0 or 0.1–100; both default to 100. For example, 5h = 0 and 7d = 90 uses credits only at 90% weekly usage. Normal auto-pause rules still apply.',
@@ -2140,6 +2160,7 @@ export default {
                   }
                 },      // Gemini specific (platform-wide)
       gemini: {
+    upstreamProtocol: { title: 'Upstream protocol', hint: 'Keep the Gemini platform while translating requests and responses for your upstream. Bridged protocols do not support explicit caching, Google-hosted tools or generated media.', adaptiveHint: 'Enter only supported protocol URLs. Prefer the inbound protocol, then Chat Completions, Responses, Messages and Gemini. A blank URL disables that protocol. Bridged countTokens is a local estimate.' },
         helpButton: 'Help',
         helpDialog: {
           title: 'Gemini Usage Guide',

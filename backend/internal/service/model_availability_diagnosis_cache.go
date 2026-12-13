@@ -166,6 +166,12 @@ func modelAvailabilityDiagnosisContextKey(ctx context.Context) string {
 	if groupID, restricted := primaryOnlyGroupFromContext(ctx); restricted {
 		_, _ = b.WriteString("primary_only=")
 		_, _ = b.WriteString(strconv.FormatInt(groupID, 10))
+		_ = b.WriteByte(';')
+	}
+	for _, id := range apiKeyAccountIDs(ctx) {
+		_, _ = b.WriteString("account=")
+		_, _ = b.WriteString(strconv.FormatInt(id, 10))
+		_ = b.WriteByte(';')
 	}
 	if source, ok := CompositeRouteSourceFromContext(ctx); ok {
 		_, _ = b.WriteString("source=")

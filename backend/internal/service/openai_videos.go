@@ -38,6 +38,50 @@ func IsOpenAIVideoTaskID(id string) bool {
 	return err == nil
 }
 
+// Only fields identifying the validated upstream task are aliases. Providers
+// also use request_id for independent tracing and id in unrelated metadata.
+func rewriteOpenAIVideoTask(body []byte, upstreamID, publicID, contentURL string) ([]byte, error) {
+	root := gjson.ParseBytes(body)
+	for _, prefix := range []string{"", "data."} {
+		obj := root
+		if prefix != "" {
+			obj = root.Get("data")
+			if !obj.IsObject() {
+				continue
+			}
+		}
+		for _, key := range []string{"id", "task_id", "request_id", "url", "status_url", "poll_url", "task_url"} {
+			v := obj.Get(key)
+			if v.Type != gjson.String {
+				continue
+			}
+			replacement := publicID
+			switch key {
+			case "id", "task_id", "request_id":
+				if v.Str != upstreamID {
+					continue
+				}
+			default:
+				u, err := url.Parse(v.Str)
+				if err != nil || contentURL == "" {
+					continue
+				}
+				path := strings.TrimSuffix(u.Path, "/")
+				if !strings.HasSuffix(path, "/videos/"+upstreamID) && !strings.HasSuffix(path, "/videos/generations/"+upstreamID) {
+					continue
+				}
+				replacement = strings.TrimSuffix(contentURL, "/content")
+			}
+			var err error
+			body, err = sjson.SetBytes(body, prefix+key, replacement)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	return rewriteGrokMediaVideoContentURLs(body, upstreamID, contentURL), nil
+}
+
 func (s *OpenAIGatewayService) HasOpenAIVideoAccount(ctx context.Context, groupID *int64, platform string) (bool, error) {
 	accounts, err := s.listSchedulableAccounts(ctx, groupID, platform)
 	if err != nil {
@@ -352,6 +396,25 @@ type OpenAIVideoCreation struct {
 	WriteResponse  func()
 }
 
+// The creation dialect belongs to the account, not the caller's route alias.
+// Restrict it to fixed paths and keep legacy accounts on the original endpoint.
+func openAIVideoCreatePath(account *Account) (string, error) {
+	raw := account.Credentials["openai_video_create_path"]
+	if raw == nil {
+		return "/v1/videos", nil
+	}
+	path, ok := raw.(string)
+	if ok {
+		switch strings.TrimSpace(path) {
+		case "", "/v1/videos":
+			return "/v1/videos", nil
+		case "/v1/videos/generations":
+			return "/v1/videos/generations", nil
+		}
+	}
+	return "", fmt.Errorf("invalid openai_video_create_path: expected /v1/videos or /v1/videos/generations")
+}
+
 func (s *OpenAIGatewayService) ForwardOpenAIVideo(
 	ctx context.Context, c *gin.Context, account *Account, endpoint GrokMediaEndpoint,
 	taskID, upstreamTaskID string, body []byte, contentType string, info GrokMediaRequestInfo,
@@ -372,7 +435,14 @@ func (s *OpenAIGatewayService) ForwardOpenAIVideo(
 	if err != nil {
 		return nil, nil, err
 	}
-	target, err := url.Parse(buildOpenAIEndpointURL(base, "/v1/videos"))
+	upstreamEndpoint := "/v1/videos"
+	if endpoint == OpenAIVideoEndpointCreate {
+		upstreamEndpoint, err = openAIVideoCreatePath(account)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	target, err := url.Parse(buildOpenAIEndpointURL(base, upstreamEndpoint))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -427,6 +497,7 @@ func (s *OpenAIGatewayService) ForwardOpenAIVideo(
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxy = account.Proxy.URL()
 	}
+	SetActualOpenAIUpstreamEndpoint(c, upstreamEndpoint)
 	resp, err := s.httpUpstream.Do(req, proxy, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(start).Milliseconds())
 	if err != nil {
@@ -481,12 +552,11 @@ func (s *OpenAIGatewayService) ForwardOpenAIVideo(
 		return nil, nil, fmt.Errorf("OpenAI Videos returned a different task ID")
 	}
 
-	responseBody, err = sjson.SetBytes(responseBody, "id", result.ResponseID)
+	contentURL := grokMediaContentProxyURL(c, result.ResponseID)
+	responseBody, err = rewriteOpenAIVideoTask(responseBody, upstreamTaskID, result.ResponseID, contentURL)
 	if err != nil {
 		return nil, nil, err
 	}
-	contentURL := grokMediaContentProxyURL(c, result.ResponseID)
-	responseBody = rewriteGrokMediaVideoContentURLs(responseBody, upstreamTaskID, contentURL)
 	resp.Header.Del("Content-Length")
 	if resp.Header.Get("Location") != "" {
 		resp.Header.Set("Location", strings.TrimSuffix(contentURL, "/content"))
@@ -494,7 +564,12 @@ func (s *OpenAIGatewayService) ForwardOpenAIVideo(
 	if endpoint == OpenAIVideoEndpointCreate {
 		return result, &OpenAIVideoCreation{
 			UpstreamTaskID: upstreamTaskID,
-			WriteResponse:  func() { writeGrokMediaResponse(c, resp, responseBody, s.responseHeaderFilter) },
+			WriteResponse: func() {
+				// The handler may do bounded bookkeeping after flushing this reply.
+				// Frame the complete JSON so clients need not await handler return.
+				c.Header("Content-Length", strconv.Itoa(len(responseBody)))
+				writeGrokMediaResponse(c, resp, responseBody, s.responseHeaderFilter)
+			},
 		}, nil
 	}
 	if gjson.GetBytes(responseBody, "status").String() == "completed" {

@@ -34,6 +34,7 @@ func (APIKey) Mixin() []ent.Mixin {
 func (APIKey) Fields() []ent.Field {
 	return []ent.Field{
 		field.Int64("user_id"),
+		field.Int64("team_id").Optional().Nillable(),
 		field.Int("concurrency_limit").
 			Default(0).
 			NonNegative().
@@ -71,6 +72,9 @@ func (APIKey) Fields() []ent.Field {
 			Default(0).
 			NonNegative().
 			Comment("Administrator-managed input token ceiling; zero inherits the long context policy"),
+		field.JSON("allowed_account_ids", []int64{}).
+			Default([]int64{}).
+			Comment("Administrator-managed account allowlist; empty uses normal scheduling"),
 		field.Time("last_used_at").
 			Optional().
 			Nillable().
