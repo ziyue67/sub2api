@@ -34,10 +34,11 @@ func TestNativeSearchObservationDoesNotChangeBillingCommand(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, upstreamResponseModelObserverFromContext(c).search.measures(), tc.n)
 		require.Zero(t, res.SearchCount)
-		require.Zero(t, res.WebSearchCalls)
+		// This fork already bills completed hosted searches independently of observations.
+		require.Equal(t, tc.n, res.WebSearchCalls)
 		cost, err := svc.calculateOpenAIRecordUsageCost(ctx, res, key, []string{"claude-sonnet-4"}, 1, 1, 1, 1, UsageTokens{InputTokens: res.Usage.InputTokens, OutputTokens: res.Usage.OutputTokens}, "", boolPtr(false), false, time.Time{})
 		require.NoError(t, err)
-		require.InDelta(t, 0.0105, cost.ActualCost, 1e-9)
+		require.InDelta(t, 0.0105+float64(tc.n), cost.ActualCost, 1e-9)
 		p := &postUsageBillingParams{Cost: cost, User: &User{ID: 1}, APIKey: key, Account: a}
 		wallet := buildUsageBillingCommand("fixture", nil, p)
 		require.InDelta(t, cost.ActualCost, wallet.BalanceCost, 1e-9)

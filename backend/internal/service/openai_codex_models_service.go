@@ -633,15 +633,6 @@ func newConfiguredCodexModelDescriptor(modelID string) configuredCodexModelDescr
 		descriptor.officialMetadata = openai.CodexGPT61TerraMetadata
 		descriptor.Priority = 4
 	}
-	if openai.IsGPT61TerraModelSpelling(modelID) {
-		// The Codex descriptor differs from the API model page: Codex offers
-		// low through ultra with a 500k default window. API requests keep none.
-		if err := json.Unmarshal(openai.CodexGPT61TerraMetadata, &descriptor); err != nil {
-			panic(err)
-		}
-		descriptor.Slug = modelID
-		descriptor.officialMetadata = openai.CodexGPT61TerraMetadata
-	}
 	return descriptor
 }
 
