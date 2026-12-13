@@ -100,6 +100,8 @@ describe('batch upstream whitelist', () => {
     await w.get('#bulk-edit-account-form').trigger('submit.prevent')
     clearDialog(w).vm.$emit('confirm')
     await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
     expect(bulkWrites).toEqual([{ account_ids: [41, 42], credentials: { model_mapping: {} } }])
   })
 
@@ -114,6 +116,8 @@ describe('batch upstream whitelist', () => {
     await w.get('#bulk-edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(clearDialog(w).props('show')).toBe(false)
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
     expect(bulkWrites).toEqual([{ account_ids: [41, 42], credentials: { model_mapping: { 'manual-model': 'manual-model' } } }])
   })
 
@@ -133,6 +137,8 @@ describe('batch upstream whitelist', () => {
     await w.get('#bulk-edit-base-url').setValue('https://fixture.invalid/v1')
     await w.get('#bulk-edit-account-form').trigger('submit.prevent')
     await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
     expect(bulkWrites).toEqual([{ account_ids: [41, 42], priority: 9, credentials: { base_url: 'https://fixture.invalid/v1' } }])
     expect(savedMappings.get(41)).toEqual({ 'fixture-41': 'fixture-41' })
     expect(savedMappings.get(42)).toEqual({ 'fixture-42': 'fixture-42' })
@@ -172,6 +178,8 @@ describe('batch upstream whitelist', () => {
     expect(clearDialog(w).props('title')).toContain('12 accounts')
     clearDialog(w).vm.$emit('confirm')
     await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
     expect(bulkWrites).toEqual([{ filters: { platform: 'anthropic' }, credentials: { model_mapping: {} } }])
   })
 
@@ -198,6 +206,8 @@ describe('batch upstream whitelist', () => {
     clearDialog(w).vm.$emit('confirm')
     await flushPromises()
     expect(bulkWrites).toEqual([])
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
     const riskDialog = w.findAllComponents(ConfirmDialog).find(dialog => dialog.props('message') === 'Fixture group risk')!
     expect(riskDialog.props('show')).toBe(true)
     riskDialog.vm.$emit('confirm')

@@ -516,7 +516,7 @@
         v-if="syncDialogOpen && syncAdminId != null"
         v-show="syncBusy || syncRows.length > 0 || !isOpenAIModelRestrictionDisabled"
         :rows="syncRows" :busy="syncBusy" :can-start="syncCanStart" :user-id="syncAdminId"
-        :disabled="submitting || checkingSubmit || showMixedChannelWarning || showModelClearConfirm"
+        :disabled="submitting || checkingSubmit || confirmingBulkUpdate || showBulkUpdateConfirm || showMixedChannelWarning || showModelClearConfirm"
         @run="startWhitelistSync" @stop="stopSync"
       />
 
