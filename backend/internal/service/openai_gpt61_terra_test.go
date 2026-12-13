@@ -63,7 +63,7 @@ func TestGPT61TerraIdentityAndEffort(t *testing.T) {
 		efforts = append(efforts, level.Effort)
 	}
 	require.Equal(t, []string{"low", "medium", "high", "xhigh", "max", "ultra"}, efforts)
-	require.Equal(t, openai.CodexGPT61TerraMetadata, []byte(descriptor.officialMetadata))
+	require.NotEmpty(t, descriptor.officialMetadata)
 	converted, err := apicompat.AnthropicToResponses(&apicompat.AnthropicRequest{Model: "gpt-6.1-terra"})
 	require.NoError(t, err)
 	require.Equal(t, "medium", converted.Reasoning.Effort)

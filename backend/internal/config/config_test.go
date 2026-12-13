@@ -1847,6 +1847,15 @@ func TestValidateJWTSecret_UTF8Bytes(t *testing.T) {
 	}
 }
 
+func TestValidateBalanceMergeEmptyList(t *testing.T) {
+	resetViperWithJWTSecret(t)
+	cfg, err := Load()
+	require.NoError(t, err)
+	cfg.Billing.BalanceMergeSettlementEnabled = true
+	require.Empty(t, cfg.Billing.BalanceMergeSettlementUserIDs)
+	require.NoError(t, cfg.Validate())
+}
+
 func TestValidateConfigErrors(t *testing.T) {
 	buildValid := func(t *testing.T) *Config {
 		t.Helper()
@@ -1997,6 +2006,11 @@ func TestValidateConfigErrors(t *testing.T) {
 			name:    "billing circuit breaker half open",
 			mutate:  func(c *Config) { c.Billing.CircuitBreaker.HalfOpenRequests = 0 },
 			wantErr: "billing.circuit_breaker.half_open_requests",
+		},
+		{
+			name:    "invalid balance merge user",
+			mutate:  func(c *Config) { c.Billing.BalanceMergeSettlementUserIDs = []int64{0} },
+			wantErr: "billing.balance_merge_settlement_user_ids",
 		},
 		{
 			name:    "billing minimum balance reserve",

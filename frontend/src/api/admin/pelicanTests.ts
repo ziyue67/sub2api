@@ -6,6 +6,13 @@
 import { apiClient } from '../client'
 import type { PaginatedResponse, PelicanQuestion } from '@/types'
 
+export type PelicanQuestionEntry = Pick<PelicanQuestion, 'id' | 'prompt' | 'criteria'>
+
+export interface PelicanQuestionBank {
+  revision: number
+  questions: PelicanQuestionEntry[]
+}
+
 export interface PelicanGroupTestConfig {
   personal_bank_owner_id?: number
   prompt_mode?: 'custom' | 'random' | 'personal_random'
@@ -141,7 +148,19 @@ export async function updateShowcaseSettings(settings: PelicanShowcaseSettings):
   return data
 }
 
+export async function getQuestionBank(): Promise<PelicanQuestionBank> {
+  const { data } = await apiClient.get<PelicanQuestionBank>('/admin/pelican-question-bank')
+  return data
+}
+
+export async function updateQuestionBank(bank: PelicanQuestionBank): Promise<PelicanQuestionBank> {
+  const { data } = await apiClient.put<PelicanQuestionBank>('/admin/pelican-question-bank', bank)
+  return data
+}
+
 export const pelicanTestsAPI = {
+  getQuestionBank,
+  updateQuestionBank,
   listPlans,
   createPlan,
   updatePlan,

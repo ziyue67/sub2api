@@ -4,15 +4,20 @@ import { createPinia } from 'pinia'
 import type { AxiosAdapter } from 'axios'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import ModelWhitelistSelector from '../ModelWhitelistSelector.vue'
 import BulkEditAccountModal from '../BulkEditAccountModal.vue'
 import { apiClient } from '@/api/client'
 import { useAuthStore } from '@/stores/auth'
+import { useAppStore } from '@/stores/app'
 import { i18n, loadLocaleMessages } from '@/i18n'
 
 const adapter = apiClient.defaults.adapter
 const calls: number[] = []
 let checkRisk: (() => Promise<object>) | undefined
 const bulkWrites: object[] = []
+// Transport fixture only; this does not substitute for the existing PostgreSQL readback gate.
+const savedMappings = new Map<number, Record<string, string>>()
 const wrappers: { unmount(): void }[] = []
 const start = '[data-testid="batch-upstream-start"]'
 const row = (id: number) => `[data-sync-account="${id}"]`
@@ -25,7 +30,11 @@ function fixture(ids: number[], sync: (id: number) => Promise<object>, role = 'a
     if (config.url === '/admin/accounts/check-mixed-channel') {
       data = await checkRisk!()
     } else if (config.url === '/admin/accounts/bulk-update') {
-      bulkWrites.push(JSON.parse(config.data))
+      const write = JSON.parse(config.data)
+      bulkWrites.push(write)
+      if (write.credentials?.model_mapping) {
+        for (const id of write.account_ids ?? []) savedMappings.set(id, write.credentials.model_mapping)
+      }
       data = { success: 2, failed: 0, results: [] }
     } else if (config.method === 'post') {
       const match = /^\/admin\/accounts\/(\d+)\/models\/sync-upstream$/.exec(config.url ?? '')
@@ -34,6 +43,8 @@ function fixture(ids: number[], sync: (id: number) => Promise<object>, role = 'a
       const id = Number(match![1])
       calls.push(id)
       data = await sync(id)
+      const result = data as { applied?: boolean; models?: string[] }
+      if (result.applied && result.models?.length) savedMappings.set(id, Object.fromEntries(result.models.map(model => [model, model])))
     }
     return { data: { code: 0, data }, status: 200, statusText: 'OK', headers: {}, config }
   }) satisfies AxiosAdapter
@@ -54,6 +65,7 @@ async function confirmBulkUpdate(wrapper: ReturnType<typeof fixture>) {
 beforeEach(async () => {
   calls.length = 0
   bulkWrites.length = 0
+  savedMappings.clear()
   checkRisk = undefined
   localStorage.clear()
   await loadLocaleMessages('en')
@@ -65,15 +77,157 @@ afterEach(() => {
 })
 
 describe('batch upstream whitelist', () => {
-  it('submits each selected ID separately and reports each committed result', async () => {
+  const clearDialog = (w: ReturnType<typeof fixture>) => w.findAllComponents(ConfirmDialog)
+    .find(dialog => dialog.props('confirmText') === 'Clear restrictions for all targets')!
+
+  it('requires explicit full-batch confirmation after rechecking an empty shared draft', async () => {
+    const w = fixture([41, 42], async id => applied(id))
+    await w.get(start).trigger('click')
+    await flushPromises()
+    expect(w.get('[data-testid="bulk-model-shared-draft-hint"]').text()).toContain('shared replacement draft')
+    await w.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    expect(clearDialog(w).props('show')).toBe(true)
+    expect(clearDialog(w).props('title')).toContain('2 accounts')
+    expect(clearDialog(w).props('message')).toContain('empty mapping allows all models')
+    clearDialog(w).vm.$emit('cancel')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    expect(savedMappings.get(41)).toEqual({ 'fixture-41': 'fixture-41' })
+    expect(savedMappings.get(42)).toEqual({ 'fixture-42': 'fixture-42' })
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
+    expect(bulkWrites).toEqual([{ account_ids: [41, 42], credentials: { model_mapping: {} } }])
+  })
+
+  it('saves a nonempty manual replacement without a clear confirmation', async () => {
+    const w = fixture([41, 42], async id => applied(id))
+    await w.get(start).trigger('click')
+    await flushPromises()
+    await w.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    const selector = w.getComponent(ModelWhitelistSelector)
+    await selector.get('input[placeholder="Enter custom model name"]').setValue('manual-model')
+    await selector.findAll('button').find(button => button.text() === i18n.global.t('admin.accounts.addModel'))!.trigger('click')
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(clearDialog(w).props('show')).toBe(false)
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
+    expect(bulkWrites).toEqual([{ account_ids: [41, 42], credentials: { model_mapping: { 'manual-model': 'manual-model' } } }])
+  })
+
+  it('preserves distinct synced mappings when saving another selected field', async () => {
+    const w = fixture([41, 42], async id => applied(id))
+    savedMappings.set(73, { untouched: 'untouched' })
+    await w.get(start).trigger('click')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    // No shared form changes are needed to persist sync results.
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await w.get('#bulk-edit-priority-enabled').setValue(true)
+    await w.get('#bulk-edit-priority').setValue(9)
+    await w.get('#bulk-edit-base-url-enabled').setValue(true)
+    await w.get('#bulk-edit-base-url').setValue('https://fixture.invalid/v1')
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
+    expect(bulkWrites).toEqual([{ account_ids: [41, 42], priority: 9, credentials: { base_url: 'https://fixture.invalid/v1' } }])
+    expect(savedMappings.get(41)).toEqual({ 'fixture-41': 'fixture-41' })
+    expect(savedMappings.get(42)).toEqual({ 'fixture-42': 'fixture-42' })
+    expect(savedMappings.get(73)).toEqual({ untouched: 'untouched' })
+  })
+
+  it('invalidates empty-draft approval when the target, form or administrator changes', async () => {
     const w = fixture([41, 42], async id => applied(id))
     await w.get('#bulk-edit-model-restriction-enabled').setValue(true)
-    expect(w.find(start).exists(), 'selected accounts need a per-account upstream action').toBe(true)
-    await w.get(start).trigger('click')
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await w.setProps({ accountIds: [77] })
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    expect(clearDialog(w).props('title')).toContain('1 accounts')
+    await w.get('#bulk-edit-priority-enabled').setValue(true)
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    const auth = useAuthStore()
+    auth.user = { id: 18, role: 'admin' } as typeof auth.user
+    await flushPromises()
+    expect(clearDialog(w).props('show')).toBe(false)
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+  })
+
+  it('requires explicit clear confirmation for filtered targets and empty mapping mode', async () => {
+    const w = fixture([41], async id => applied(id))
+    await w.setProps({ target: { mode: 'filtered', filters: { platform: 'anthropic' }, previewCount: 12 } })
+    await w.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    await w.findAll('button').find(button => button.text() === i18n.global.t('admin.accounts.modelMapping'))!.trigger('click')
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    expect(clearDialog(w).props('title')).toContain('12 accounts')
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
+    expect(bulkWrites).toEqual([{ filters: { platform: 'anthropic' }, credentials: { model_mapping: {} } }])
+  })
+
+  it('discards a pending clear confirmation after closing and reopening', async () => {
+    const w = fixture([41, 42], async id => applied(id))
+    await w.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    expect(clearDialog(w).props('show')).toBe(true)
+    await w.setProps({ show: false })
+    await w.setProps({ show: true, accountIds: [82] })
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(clearDialog(w).props('show')).toBe(false)
+    expect(bulkWrites).toEqual([])
+  })
+
+  it('requires both clear and mixed-channel confirmation before saving selected fields', async () => {
+    checkRisk = async () => ({ has_risk: true, message: 'Fixture group risk' })
+    const w = fixture([41, 42], async id => applied(id))
+    await w.get('#bulk-edit-model-restriction-enabled').setValue(true)
+    await w.get('#bulk-edit-groups-enabled').setValue(true)
+    w.getComponent({ name: 'GroupSelector' }).vm.$emit('update:modelValue', [5])
+    await w.get('#bulk-edit-account-form').trigger('submit.prevent')
+    clearDialog(w).vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([])
+    expect(bulkWrites).toEqual([])
+    await confirmBulkUpdate(w)
+    const riskDialog = w.findAllComponents(ConfirmDialog).find(dialog => dialog.props('message') === 'Fixture group risk')!
+    expect(riskDialog.props('show')).toBe(true)
+    riskDialog.vm.$emit('confirm')
+    await flushPromises()
+    expect(bulkWrites).toEqual([{ account_ids: [41, 42], group_ids: [5], credentials: { model_mapping: {} }, confirm_mixed_channel_risk: true }])
+  })
+
+  it('submits each selected ID separately and reports each committed result', async () => {
+    const w = fixture([41, 42], async id => applied(id))
+    const checkbox = w.get<HTMLInputElement>('#bulk-edit-model-restriction-enabled')
+    const action = w.get(start)
+    expect(action.element.compareDocumentPosition(checkbox.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(action.element.closest('section')?.contains(checkbox.element)).toBe(false)
+    expect(checkbox.element.checked).toBe(false)
+    await action.trigger('click')
     await flushPromises()
     expect(calls).toEqual([41, 42])
     for (const id of calls) expect(w.get(row(id)).text()).toContain('Saved')
-    expect(w.get<HTMLInputElement>('#bulk-edit-model-restriction-enabled').element.checked).toBe(false)
+    expect(checkbox.element.checked).toBe(false)
+    expect(bulkWrites).toEqual([])
   })
 
   it('bounds work to two, rejects reentry and stops only queued accounts', async () => {
@@ -158,25 +312,61 @@ describe('batch upstream whitelist', () => {
     expect(w.get(row(74)).text()).toContain('Saved')
   })
 
-  it('closing stops launches and drains submitted writes before reopening for different IDs', async () => {
+  it('keeps syncing the original accounts after closing and reports the result without a form update', async () => {
+    const releases = new Map<number, () => void>()
+    const w = fixture([41, 42, 43], async id => {
+      if (id < 50) await new Promise<void>(done => releases.set(id, done))
+      return id === 43 ? { models: [], skipped: 'empty' } : applied(id)
+    })
+    await w.get(start).trigger('click')
+    await flushPromises()
+    expect(calls).toEqual([41, 42])
+    await w.get('button[aria-label="Close modal"]').trigger('click')
+    expect(w.emitted('close')).toHaveLength(1)
+    await w.setProps({ show: false, accountIds: [82] })
+    releases.get(41)!()
+    await flushPromises()
+    expect(calls).toEqual([41, 42, 43])
+
+    await w.setProps({ show: true })
+    expect(w.get(start).attributes('disabled')).toBeDefined()
+    expect(w.find(row(41)).exists()).toBe(false)
+    await w.setProps({ show: false })
+    releases.get(42)!()
+    releases.get(43)!()
+    await flushPromises()
+    expect(w.emitted('whitelistsSaved')).toHaveLength(1)
+    expect(useAppStore().toasts.at(-1)).toMatchObject({ type: 'warning', message: expect.stringContaining('Failed: 1') })
+    expect(bulkWrites).toEqual([])
+
+    await w.setProps({ accountIds: [41, 42, 43], show: true })
+    expect(w.get(row(41)).text()).toContain('Saved')
+    expect(w.get(row(43)).text()).toContain('Failed')
+    expect(w.find('[data-testid="batch-upstream-retry"]').exists()).toBe(true)
+    await w.setProps({ show: false })
+    await w.setProps({ accountIds: [82], show: true })
+    await w.get(start).trigger('click')
+    await flushPromises()
+    expect(calls).toEqual([41, 42, 43, 82])
+    expect(w.get(row(82)).text()).toContain('Saved')
+  })
+
+  it('does not launch queued accounts or publish results after the admin changes', async () => {
     const releases: (() => void)[] = []
-    const w = fixture([41,42,43], async id => {
-      if (id < 50) await new Promise<void>(done => releases.push(done))
+    const w = fixture([41, 42, 43], async id => {
+      await new Promise<void>(done => releases.push(done))
       return applied(id)
     })
     await w.get(start).trigger('click')
     await flushPromises()
-    await w.setProps({show:false})
-    await w.setProps({accountIds:[82],show:true})
-    expect(w.get(start).attributes('disabled')).toBeDefined()
+    await w.setProps({ show: false })
+    const auth = useAuthStore()
+    auth.user = { id: 18, role: 'admin' } as typeof auth.user
     releases.forEach(done => done())
     await flushPromises()
-    expect(calls).toEqual([41,42])
-    expect(w.find(row(41)).exists()).toBe(false)
-    await w.get(start).trigger('click')
-    await flushPromises()
-    expect(calls).toEqual([41,42,82])
-    expect(w.get(row(82)).text()).toContain('Saved')
+    expect(calls).toEqual([41, 42])
+    expect(w.emitted('whitelistsSaved')).toBeUndefined()
+    expect(useAppStore().toasts).toEqual([])
   })
 
   it.each([[0],[-1],[1.5],[41,41],[]])('rejects invalid selected IDs (%j)', async (...ids) => {

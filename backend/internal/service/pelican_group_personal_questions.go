@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -43,7 +44,11 @@ func (s *PelicanGroupTestService) bindPersonalBank(ctx context.Context, plan, cu
 func (s *PelicanGroupTestService) prepareGroupQuestion(ctx context.Context, plan *PelicanGroupTestPlan, roundID string) (*PelicanTestConfig, error) {
 	cfg := plan.PelicanConfig
 	if cfg == nil || cfg.PromptMode != PelicanPromptModePersonal {
-		return freezePelicanQuestion(cfg, roundID, nil), nil
+		bank, err := s.testSvc.pelicanBankForPlan(ctx, cfg, time.Time{})
+		if err != nil {
+			return nil, err
+		}
+		return bank.freeze(cfg, roundID, nil), nil
 	}
 	if s.personalQuestions == nil || cfg.PersonalBankOwnerID <= 0 {
 		return nil, errPelicanPersonalInvalid

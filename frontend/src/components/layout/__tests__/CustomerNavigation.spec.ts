@@ -27,8 +27,9 @@ beforeEach(() => {
   fixture.admin = reactive({ customMenuItems: [], smartOpsHiddenMenuItems: [], fetch: vi.fn() })
 })
 afterEach(() => { wrapper?.unmount(); document.body.innerHTML = ''; vi.restoreAllMocks() })
-async function setup(hubs = false) {
+async function setup(hubs = false, video = false) {
   const paths = ['/dashboard', '/keys', '/usage', '/purchase', '/orders', '/redeem', '/subscriptions', '/profile', '/monitor', '/support-tickets', '/support-tickets/:id', '/security-records', ...(hubs ? ['/connect', '/billing'] : [])]
+  if (video) paths.push('/video-tasks')
   const router = createRouter({ history: createMemoryHistory(), routes: [...paths.map(path => ({ path, component: { template: '<div />' } })), { path: '/:pathMatch(.*)*', component: { template: '<div />' } }] })
   await router.push('/dashboard')
   await router.isReady()
@@ -39,6 +40,14 @@ async function setup(hubs = false) {
 const paths = () => wrapper!.findAll('nav a').map(link => link.attributes('href'))
 
 describe('customer navigation rendered behavior', () => {
+  it('exposes video history in the user tools section and mobile search only', async () => {
+    await setup(false, true)
+    expect(paths()).toContain('/video-tasks')
+    expect(wrapper!.get('a[href="/video-tasks"]').text()).toContain('视频任务')
+    fixture.auth.isAdmin = true
+    await flushPromises()
+    expect(paths()).not.toContain('/video-tasks')
+  })
   it('uses the configured documentation URL and rejects unsafe schemes', async () => {
     await setup()
     expect(wrapper!.get('a[href="https://example.com/docs"]').attributes('rel')).toBe('noopener noreferrer')
@@ -53,6 +62,12 @@ describe('customer navigation rendered behavior', () => {
     expect(paths()).not.toContain('/connect')
     expect(paths()).not.toContain('/billing')
     expect(wrapper!.get('[data-customer-section="support"]').text()).toContain('99+')
+  })
+  it('uses one billing entry for balance, orders and redemption', async () => {
+    await setup(true)
+    expect(paths()).toContain('/billing')
+    expect(paths()).not.toContain('/redeem')
+    expect(wrapper!.get('a[href="/billing"]').text()).toContain('账单与兑换')
   })
   it('filters payment, subscription, tickets and batch images before grouping and searching', async () => {
     Object.assign(fixture.app.cachedPublicSettings, { payment_enabled: false, subscription_enabled: false, support_ticket_enabled: false })
@@ -103,6 +118,21 @@ describe('customer navigation rendered behavior', () => {
     fixture.app.backendModeEnabled = true
     await flushPromises()
     expect(wrapper!.find('[aria-haspopup="dialog"]').exists()).toBe(false)
+  })
+  it('groups load balancing and collaboration under smart ops and preserves simple mode', async () => {
+    fixture.auth.isAdmin = true
+    const router = await setup()
+    expect(paths()).not.toContain('/admin/load-balancer')
+    expect(paths()).not.toContain('/admin/collaboration')
+
+    await router.push('/admin/load-balancer')
+    await flushPromises()
+    expect(wrapper!.get('nav a.sidebar-link-active').text()).toBe('负载均衡')
+    expect(wrapper!.get('nav a[href="/admin/collaboration"]').text()).toBe('团队分站')
+    fixture.auth.isSimpleMode = true
+    await flushPromises()
+    expect(paths()).toContain('/admin/load-balancer')
+    expect(paths()).not.toContain('/admin/collaboration')
   })
   it.each(['admin', 'user', 'observer'].flatMap(role => [false, true].flatMap(backend =>
     [false, true].map(simple => ({ role, backend, simple }))

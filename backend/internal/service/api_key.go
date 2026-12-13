@@ -29,6 +29,10 @@ func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
 }
 
 type APIKey struct {
+	FundingLeaseID string `json:"-"` // Request-local asynchronous settlement handoff.
+	TeamID         *int64
+	Team           *Team
+	TeamMember     *TeamMember
 	// Request-local agent terms; excluded from shared auth caches and public DTOs.
 	AgentPricing        *AgentBillingSnapshot `json:"-"`
 	ID                  int64
@@ -43,6 +47,9 @@ type APIKey struct {
 	Status              string
 	IPWhitelist         []string
 	IPBlacklist         []string
+
+	// Administrator-only routing constraint. Empty preserves normal scheduling.
+	AllowedAccountIDs []int64 `json:"-"`
 
 	// Model, reasoning effort and long context policies are managed only by administrators.
 	// Mapping is an exact, single-step rewrite; empty policy preserves the request.

@@ -9,6 +9,12 @@
           <p class="subtitle">{{ t('pelicanTests.description') }}</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <span class="inline-flex items-center gap-1.5">
+            <button class="btn btn-secondary inline-flex items-center gap-2" data-testid="pelican-bank-open" @click="showBank = true">
+              <Icon name="book" size="sm" />{{ t('pelicanTests.bank.title') }}
+            </button>
+            <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.pelicanQuestionBankEditor" :user-id="auth.user?.id" />
+          </span>
           <RouterLink to="/pelican-showcase" class="btn btn-secondary inline-flex items-center gap-2">
             <Icon name="eye" size="sm" />{{ t('pelicanTests.viewShowcase') }}
           </RouterLink>
@@ -246,7 +252,7 @@
         <div>
           <div class="flex items-center justify-between">
             <label class="field-label mt-0" for="pelican-test-prompt">{{ t('pelicanTests.editor.prompt') }}</label>
-            <button type="button" class="link-button text-xs" @click="editor.form.prompt = PELICAN_PROMPT">{{ t('pelicanTests.editor.resetPrompt') }}</button>
+            <button v-if="editor.form.prompt_mode !== 'random'" type="button" class="link-button text-xs" @click="editor.form.prompt = PELICAN_PROMPT">{{ t('pelicanTests.editor.resetPrompt') }}</button>
           </div>
           <PelicanPromptMode v-model="editor.form.prompt_mode" :allow-personal="auth.user?.role === 'admin'" :personal-notice-id="NEW_FEATURE_NOTICES.pelicanScheduledPersonalBank">
             <button v-if="editor.form.prompt_mode === 'personal_random'" type="button" class="btn btn-secondary btn-sm" data-testid="pelican-group-bank-manage" @click="showPersonalBank = !showPersonalBank">{{ t('pelicanTests.personalBank.manage') }}</button>
@@ -321,6 +327,8 @@
       </template>
     </BaseDialog>
 
+    <PelicanQuestionBankDialog v-if="showBank" @close="showBank = false" />
+
     <PelicanShowcaseApiDialog
       :show="showApiInfo"
       :enabled="!!settings?.enabled && settings?.api_enabled === true"
@@ -340,6 +348,8 @@
 </template>
 
 <script setup lang="ts">
+import PelicanQuestionBankDialog from '@/components/admin/account/PelicanQuestionBankDialog.vue'
+import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import PelicanPromptMode from '@/components/admin/account/PelicanPromptMode.vue'
 import PelicanPersonalBank from '@/components/admin/account/PelicanPersonalBank.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
@@ -391,9 +401,9 @@ const POLL_MS = 15000
 
 const { t } = useI18n()
 const appStore = useAppStore()
+const auth = useAuthStore()
 
 const plans = ref<PelicanGroupTestPlan[]>([])
-const auth = useAuthStore()
 const showPersonalBank = ref(false)
 const plansLoaded = ref(false)
 const settings = ref<PelicanShowcaseSettings | null>(null)
@@ -409,6 +419,7 @@ const groupsLoadFailed = ref(false)
 const loading = ref(false)
 const savingSettings = ref(false)
 const showApiInfo = ref(false)
+const showBank = ref(false)
 const savingPlan = ref(false)
 const error = ref('')
 const notice = ref('')

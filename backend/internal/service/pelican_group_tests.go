@@ -156,6 +156,7 @@ type PelicanGroupTestService struct {
 	billing           *BillingService
 	personalQuestions *SettingService
 	now               func() time.Time
+	testSvc           *AccountTestService
 	// runs tracks background runs so tests can wait for them.
 	runs sync.WaitGroup
 }
@@ -180,6 +181,7 @@ func NewPelicanGroupTestService(
 		billing:           billing,
 		personalQuestions: personalQuestions,
 		now:               time.Now,
+		testSvc:           accountTest,
 	}
 }
 
@@ -367,6 +369,11 @@ func (s *PelicanGroupTestService) runScheduled(ctx context.Context, plan *Pelica
 	if plan.NextRunAt != nil {
 		roundTime = *plan.NextRunAt
 	}
+	bank, err := s.testSvc.pelicanBankForPlan(ctx, plan.PelicanConfig, roundTime)
+	if err != nil {
+		logger.LegacyPrintf("service.pelican_group_test", "plan=%d question bank unavailable: %v", plan.ID, err)
+		return
+	}
 	// The persisted lease keeps ticks and server replicas from running a plan twice and
 	// expires by itself after a crash.
 	until := now.Add(pelicanGroupTestLease).Truncate(time.Microsecond)
@@ -377,13 +384,17 @@ func (s *PelicanGroupTestService) runScheduled(ctx context.Context, plan *Pelica
 	if err != nil || !claimed {
 		return
 	}
-	prepared, err := s.prepareGroupQuestion(ctx, plan, "scheduled:"+roundTime.UTC().Format(time.RFC3339Nano))
-	if err != nil {
-		result := s.newResult(plan, now, s.now(), "personal_question_unavailable: "+err.Error())
-		s.saveGroupResults(plan, until, []*PelicanGroupTestResult{result})
-		return
+	if plan.PelicanConfig != nil && plan.PelicanConfig.PromptMode == PelicanPromptModePersonal {
+		prepared, err := s.prepareGroupQuestion(ctx, plan, "scheduled:"+roundTime.UTC().Format(time.RFC3339Nano))
+		if err != nil {
+			result := s.newResult(plan, now, s.now(), "personal_question_unavailable: "+err.Error())
+			s.saveGroupResults(plan, until, []*PelicanGroupTestResult{result})
+			return
+		}
+		plan.PelicanConfig = prepared
+	} else {
+		plan.PelicanConfig = bank.freeze(plan.PelicanConfig, "scheduled:"+roundTime.UTC().Format(time.RFC3339Nano), nil)
 	}
-	plan.PelicanConfig = prepared
 	s.execute(plan, until)
 }
 

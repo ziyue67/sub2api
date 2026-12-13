@@ -846,6 +846,9 @@ func (s *stubAdminService) AdminUpdateAPIKeySettings(ctx context.Context, keyID 
 	if input.ModelMapping != nil {
 		result.APIKey.ModelMapping = *input.ModelMapping
 	}
+	if input.AllowedAccountIDs != nil {
+		result.APIKey.AllowedAccountIDs = *input.AllowedAccountIDs
+	}
 	if input.ReasoningEffort != nil {
 		result.APIKey.ReasoningEffort = *input.ReasoningEffort
 	}

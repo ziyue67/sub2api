@@ -379,6 +379,8 @@ export default {
           applyToPeers: "应用到同站点的其他账号",
           currentAccount: "当前账号",
           boundUser: "已配置用户 {id}",
+          savedAuthorization: "复用同站点已保存的授权",
+          chooseAuthorization: "选择已配置用户，或在下方填写新授权",
           preview: "预览",
           save: "验证并保存",
           wallet: "钱包余额：{amount}",
@@ -1269,6 +1271,11 @@ export default {
         longContextBillingDesc: '默认关闭。仅当该账号的上游会按模型阈值收取 OpenAI API 长上下文费率时开启。',
         ultrafastBilling: 'UltraFast 档位计费',
         ultrafastBillingDesc: '默认关闭。开启后识别上游响应中的 service_tier；ultrafast 按模型标准价及 UltraFast 倍率计费，包含缓存读写。GPT-6.2 Sol/Astra 在 2027-03-01 00:00（太平洋时间）前为 3 倍，之后为 6 倍；其他模型默认 6 倍，渠道覆盖和免费 UltraFast 设置仍生效。未返回档位时按请求档位结算；关闭本开关不免除显式 UltraFast 请求的溢价，也不强制上游加速。',
+        ignoreDefaultServiceTierDowngrade: '忽略上游 default 档位降级',
+        ignoreDefaultServiceTierDowngradeDesc:
+          '默认关闭。仅对自定义地址生效。若 Codex 中转始终回显 service_tier=default，开启后按出站 Fast / Ultrafast 档位计费。仍接受显式 flex 降级，不会升档。直连 OpenAI 官方 API 时始终按实际档位结算。',
+        ignoreDefaultServiceTierDowngradeCustomBaseUrlHint:
+          '检测到自定义 Base URL：如果该上游后端为第三方或自建 Codex 账号池，建议开启此开关，避免 Fast / Ultrafast 请求被降级按 Standard 计费。',
         responsesWebsocketsV2: 'Responses WebSocket v2',
         responsesWebsocketsV2Desc:
           '默认关闭。开启后可启用 responses_websockets_v2 协议能力（受网关全局开关与账号类型开关约束）。',
@@ -1485,6 +1492,14 @@ export default {
       searchModels: '搜索模型...',
       noMatchingModels: '没有匹配的模型',
       batchUpstream: {
+        sharedDraftHint: '这是共用替换草稿，不是各账号已保存的白名单。勾选此字段会替换全部目标账号的模型限制；空草稿需确认后才会清空限制。',
+        clearTitle: '清空 {count} 个账号的模型限制？',
+        clearMessage: '共用草稿为空。确认后将把全部 {count} 个目标账号已保存的模型映射替换为空，包括上游同步保存的白名单。空映射表示支持所有模型。取消可保留已保存的限制。',
+        clearConfirm: '确认清空全部目标的限制',
+        statusTitle: '上游模型同步批次',
+        pageProgress: '上游模型同步 · 共 {total} 个账号 · 待处理 {pending} · 已提交 {submitted} · 已保存 {saved} · 已是最新 {unchanged} · 失败 {failed} · 未启动 {stopped}',
+        results: '查看本批账号及结果',
+        frozenHint: '这里显示原批次账号，与当前表格选区无关。离开或刷新账号页会停止排队，已提交的请求仍可能保存。',
         stop: '停止排队',
         retry: '仅重试失败账号',
         submitted: '已提交',
@@ -1495,9 +1510,11 @@ export default {
         account_changed: '同步期间账号已变更',
         unverified_catalog: '没有已验证的上游目录',
         unknown: '重试前请核对账号状态',
-        draining: '正在等待上一轮已提交的账号完成。',
+        draining: '上一批账号仍在同步，请等待完成后再启动新一批。',
         start: '批量同步上游模型',
-        hint: '按选中账号各自已保存的连接立即同步白名单，保留有效别名。空目录或不支持同步时保留原白名单。停止或关闭只停止排队，已提交请求仍可能保存。其他编辑需单独提交。',
+        hint: '点击后逐账号同步并保存白名单。可以直接关闭编辑窗口，同步会在当前账号页继续，无需点击「批量更新」。',
+        policyHint: '上游目录为空或账号不支持同步时，会保留原白名单。选择「停止排队」时，已提交的请求仍可能保存。',
+        summary: '上游模型同步完成：已保存 {saved} 个账号，已是最新 {unchanged} 个，失败 {failed} 个，未启动 {stopped} 个。',
         saved: '已保存',
         failed: '失败',
         pending: '待处理',
@@ -1752,6 +1769,9 @@ export default {
       autoResetCredit: {
 	    title: '自动使用重置卡',
 	    hint: '仅在实际用量达到阈值时使用最早到期的可用卡；默认关闭。无卡或失败时账号保持暂停。',
+	    condition5h: '5h 触发',
+	    condition7d: '7d 触发',
+	    conditionRequired: '请至少选择一个自动用卡触发条件。',
 	    threshold5h: '5h 自动用卡阈值(%)',
 	    threshold7d: '7d 自动用卡阈值(%)',
 	    thresholdHint: '填 0 表示忽略该窗口；启用的窗口任一达到自身阈值即触发。可填写 0 或 0.1–100，默认均为 100。例如 5h 填 0、7d 填 90，仅在 7d 用量达到 90% 时用卡。普通自动暂停规则不受影响。',
@@ -2242,6 +2262,7 @@ export default {
       },
       // Gemini specific (platform-wide)
       gemini: {
+    upstreamProtocol: { title: '上游协议', hint: '保留 Gemini 平台归属，按上游实际接口转换请求和响应。非原生协议不支持显式缓存、Google 托管工具和生成音视频。', adaptiveHint: '仅填写上游实际支持的协议地址。优先匹配入站协议，否则依次使用 Chat Completions、Responses、Messages、Gemini。留空表示不支持；countTokens 在转换路径上为本地估算。' },
         helpButton: '使用帮助',
         helpDialog: {
           title: 'Gemini 使用指南',

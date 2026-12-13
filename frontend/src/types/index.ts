@@ -230,6 +230,9 @@ export interface LoginAgreementDocument {
 }
 
 export interface PublicSettings {
+ teams_enabled?:boolean
+ subsites_enabled?:boolean
+ subsite_id?:number|null
   theme_primary?: string
   theme_neutral?: string
   theme_radius?: number
@@ -859,6 +862,7 @@ export interface ApiKey {
   reasoning_effort?: string
   allow_long_context?: boolean
   context_token_limit?: number
+  allowed_account_ids?: number[]
 }
 
 export interface ApiKeyGroupRoute {
@@ -1611,6 +1615,8 @@ export interface Account {
     }
     codex_referral_snapshot?: import('./openaiReferrals').OpenAIReferralEligibility | null
     auto_reset_credit_enabled?: boolean
+    auto_reset_credit_5h_disabled?: boolean
+    auto_reset_credit_7d_disabled?: boolean
     auto_reset_credit_5h_threshold?: number
     auto_reset_credit_7d_threshold?: number
     codex_auto_reset_credit_state?: {

@@ -1737,6 +1737,18 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 }
 
 func (s *GatewayService) cachedAvailableModels(ctx context.Context, groupID *int64, platform string) []string {
+	// The shared catalog is keyed by group/platform, not by account policy.
+	if len(apiKeyAccountIDs(ctx)) > 0 {
+		accounts, err := s.listModelCatalogAccounts(ctx, groupID)
+		if err != nil {
+			return []string{}
+		}
+		accounts = filterAPIKeyGroupAccounts(ctx, accounts)
+		if len(accounts) == 0 {
+			return []string{}
+		}
+		return availableModelsFromAccounts(accounts, groupID, platform)
+	}
 	cacheKey := modelsListCacheKey(groupID, platform)
 	s.modelCatalogMu.RLock()
 	generation := s.modelsListGeneration
@@ -1914,7 +1926,8 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 	}
 
 	cacheKey := compositeModelOwnershipCacheKey(groupID, model)
-	if s.modelsListCache != nil {
+	useCache := s.modelsListCache != nil && len(apiKeyAccountIDs(ctx)) == 0
+	if useCache {
 		if cached, found := s.modelsListCache.Get(cacheKey); found {
 			if ownership, ok := cached.(CompositeModelOwnership); ok {
 				return cloneCompositeModelOwnership(ownership), nil
@@ -1927,6 +1940,9 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 	accounts, err := s.accountRepo.ListModelAvailabilityCandidates(ctx, &groupID, compositeOwnershipQueryPlatforms(), false)
 	if err != nil {
 		return CompositeModelOwnership{}, err
+	}
+	if !useCache {
+		accounts = filterAPIKeyGroupAccounts(ctx, accounts)
 	}
 
 	strongPlatforms := make(map[string]struct{})
@@ -1976,7 +1992,7 @@ func (s *GatewayService) resolveCompositeModelOwnership(ctx context.Context, gro
 			ownership.CandidatePlatforms = normalizeCompositeCandidatePlatforms(candidates)
 		}
 	}
-	if s.modelsListCache != nil {
+	if useCache {
 		s.modelsListCache.Set(cacheKey, cloneCompositeModelOwnership(ownership), s.modelsListCacheTTL)
 	}
 	return ownership, nil

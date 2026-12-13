@@ -97,6 +97,17 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 	if target, ok := c.Get("security_penalty.original_group_id"); ok && target != nil {
 		return key, nil
 	}
+	// This capability comes only from the owner-authenticated panel's stored
+	// task, never from an HTTP header. Keep async lookups on their original
+	// authorized group instead of selecting a new cheapest group without a model.
+	if groupID, _, ok := service.VideoTaskOwnerRoute(c.Request.Context(), key); ok && groupID != nil {
+		pinned, pinErr := keys.PinAPIKeyGroup(c.Request.Context(), key, *groupID)
+		if pinErr != nil {
+			AbortWithError(c, http.StatusForbidden, "VIDEO_TASK_GROUP_UNAVAILABLE", "Video task group is unavailable")
+			return nil, pinErr
+		}
+		return pinned, nil
+	}
 	if !key.UsesRequestGroupSelection() || isMultiGroupBillingInfoRequest(c, key) || IsGatewayUsagePath(c.Request.URL.Path) || isAsyncImageTaskRead(c.Request.Method, c.Request.URL.Path) {
 		return key, nil
 	}
@@ -140,7 +151,15 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 		return nil, infraerrors.ServiceUnavailable("security_penalty_unavailable", "请求权限检查暂时不可用")
 	}
 	canRecoverBalance := false
-	if checkBilling && key.User != nil && groupBalanceNeedsRecovery(key.User.Balance, cfg) {
+	var needsRecovery bool
+	if checkBilling && key.User != nil {
+		balance, readErr := keys.GroupSelectionBalance(c.Request.Context(), key)
+		if readErr != nil {
+			return nil, infraerrors.ServiceUnavailable("BILLING_SERVICE_ERROR", "Balance unavailable")
+		}
+		needsRecovery = groupBalanceNeedsRecovery(balance, cfg)
+	}
+	if needsRecovery {
 		canRecoverBalance, err = keys.CanRecoverAutoCreditAdmission(c.Request.Context(), key)
 		if err != nil {
 			return nil, infraerrors.ServiceUnavailable("AUTO_CREDIT_UNAVAILABLE", "Credit authorization unavailable")
@@ -202,7 +221,7 @@ func selectAPIKeyRequestGroup(c *gin.Context, keys *service.APIKeyService, subsc
 		}
 		// Report balance only after this group passes every request policy.
 		// A forbidden model/client must not become a misleading top-up prompt.
-		if checkBilling && !group.IsSubscriptionType() && groupBalanceNeedsRecovery(candidate.User.Balance, cfg) && !canRecoverBalance {
+		if checkBilling && !group.IsSubscriptionType() && needsRecovery && !canRecoverBalance {
 			balanceDenied = true
 			return false
 		}

@@ -13,7 +13,7 @@ const openAIGPT61SolSubscriptionLongContextThreshold = 500_000
 // openAISubscriptionLongContextExempt 按实际上游凭据、最终发送模型和输入 token
 // 判断是否豁免官方模型价卡的长上下文附加费。
 //
-// OpenAI 订阅凭据（OAuth、Setup Token）上的 GPT-6.2 和 Terra 不收取该附加费。
+// OpenAI 订阅凭据（OAuth、Setup Token）上的 GPT-6.3、GPT-6.2 和 Terra 不收取该附加费。
 // GPT-6.1 Sol 仅在计入长上下文判断的输入 token 不超过 500,000 时豁免；
 // 超过 500,000 时沿用价卡倍率（输入 ×2、输出 ×1.5，缓存侧与价卡一致）。
 // API Key 仍按各模型价卡的阶梯；其它平台和 upstream 透传不豁免。
@@ -33,7 +33,7 @@ func openAISubscriptionLongContextExempt(account *Account, result *OpenAIForward
 		model = result.Model
 	}
 	// GPT-6.2 and Terra follow the upstream subscription exemption; keep the fork's Sol 500k boundary.
-	if openai.GPT62ModelID(model) != "" || openai.IsGPT61TerraModelSpelling(model) {
+	if openai.GPT63ModelID(model) != "" || openai.GPT62ModelID(model) != "" || openai.IsGPT61TerraModelSpelling(model) {
 		return true
 	}
 	if !openai.IsGPT61SolModelSpelling(model) {
