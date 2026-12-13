@@ -56,7 +56,7 @@ export function readPelicanSizeMessage(event: MessageEvent, source: Window | nul
 
 // This function is serialized into srcdoc. It must remain self-contained: no imports,
 // module constants, parent DOM access, or network calls are available inside the sandbox.
-export function installPelicanMeasurement(target: Window & typeof globalThis, channel: string, viewport: PelicanArtworkSize, limit: number) {
+export function installPelicanMeasurement(target: Window & typeof globalThis, channel: string, viewport: PelicanArtworkSize, limit: number, thumbnail = false) {
   const doc = target.document
   let disposed = false
   let timer = 0
@@ -72,6 +72,46 @@ export function installPelicanMeasurement(target: Window & typeof globalThis, ch
   let mutationObserver: MutationObserver | undefined
   const timers: number[] = []
   const observed = new WeakSet<Element>()
+
+  // Only the thumbnail's own Window is affected. Let script-drawn artwork paint
+  // before freezing it; the dialog always gets a fresh, unrestricted timeline.
+  function limitThumbnail(win: Window) {
+    const handles = new Set<number>()
+    const frames = new Set<number>()
+    let frozen = false
+    for (const key of ['setTimeout', 'setInterval'] as const) {
+      const scheduleTimer = win[key].bind(win)
+      win[key] = (handler, delay, ...args) => {
+        if (frozen) return 0
+        const id = scheduleTimer(handler, delay, ...args)
+        handles.add(id)
+        return id
+      }
+    }
+    if (win.requestAnimationFrame) {
+      const requestFrame = win.requestAnimationFrame.bind(win)
+      win.requestAnimationFrame = (callback) => {
+        if (frozen) return 0
+        const id = requestFrame(callback)
+        frames.add(id)
+        return id
+      }
+    }
+    return () => {
+      frozen = true
+      handles.forEach(id => win.clearTimeout(id)) // Timeouts and intervals share an ID pool.
+      frames.forEach(id => win.cancelAnimationFrame(id))
+      handles.clear()
+      frames.clear()
+      doc.querySelectorAll('svg').forEach(svg => svg.pauseAnimations?.())
+      for (const animation of doc.getAnimations?.() ?? []) {
+        try { animation.pause() } catch { animation.cancel() }
+      }
+      doc.querySelectorAll('audio, video').forEach(media => (media as HTMLMediaElement).pause())
+    }
+  }
+
+  const freeze = thumbnail ? limitThumbnail(target) : null
 
   // Resolve viewport lengths against the logical canvas, including keyframes
   // and styles added later. The iframe viewport itself always remains this size.
@@ -184,6 +224,16 @@ export function installPelicanMeasurement(target: Window & typeof globalThis, ch
     // height:100% document while the measurement zoom settles.
     root.style.setProperty('width', `${width}px`, 'important')
     root.style.setProperty('height', `${height}px`, 'important')
+    if (freeze) {
+      // A card needs initial and final bounds, not an observer per animated shape.
+      measure()
+      timers.push(target.setTimeout(() => {
+        freeze()
+        measure()
+        stop()
+      }, 350))
+      return
+    }
     if (target.ResizeObserver) resizeObserver = new target.ResizeObserver(schedule)
     if (target.MutationObserver) {
       mutationObserver = new target.MutationObserver(schedule)
@@ -214,14 +264,14 @@ export function installPelicanMeasurement(target: Window & typeof globalThis, ch
   return stop
 }
 
-export function createPelicanPreviewDocument(html: string, channel: string, nonce = ''): string {
+export function createPelicanPreviewDocument(html: string, channel: string, nonce = '', thumbnail = false): string {
   const extractedHtml = extractPelicanHtml(html)
   if (!extractedHtml) return ''
   const protectedHtml = authorizePelicanInlineScripts(extractedHtml, nonce)
   const viewport = getPelicanViewport(protectedHtml)
   const safeChannel = channel.replace(/[^a-zA-Z0-9_-]/g, '')
   const nonceAttribute = /^[A-Za-z0-9+/_=-]+$/.test(nonce) ? ` nonce="${nonce}"` : ''
-  const script = `<script data-pelican-preview="${safeChannel}"${nonceAttribute}>(${installPelicanMeasurement.toString()})(window,${JSON.stringify(safeChannel)},${JSON.stringify(viewport)},${MAX_DIMENSION});<\/script>`
+  const script = `<script data-pelican-preview="${safeChannel}"${nonceAttribute}>(${installPelicanMeasurement.toString()})(window,${JSON.stringify(safeChannel)},${JSON.stringify(viewport)},${MAX_DIMENSION},${JSON.stringify(thumbnail)});<\/script>`
   // The extraction helper always puts its restrictive CSP first. Keep instrumentation
   // after that CSP and before authored scripts, then wait for DOMContentLoaded.
   const endOfCsp = protectedHtml.indexOf('>', protectedHtml.indexOf('<meta')) + 1

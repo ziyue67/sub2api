@@ -41,12 +41,12 @@ let channel = ''
 let updates = 0
 let observer: ResizeObserver | undefined
 
-watch(() => props.html, (html) => {
+watch([() => props.html, () => props.interactive], ([html, interactive]) => {
   channel = createPelicanPreviewChannel()
   updates = 0
   viewport.value = getPelicanViewport(html)
   artwork.value = { ...viewport.value }
-  srcdoc.value = createPelicanPreviewDocument(html, channel, readPelicanPreviewNonce())
+  srcdoc.value = createPelicanPreviewDocument(html, channel, readPelicanPreviewNonce(), !interactive)
 }, { immediate: true })
 
 const fitted = computed(() => fitPelicanArtwork(artwork.value, available.value, props.mode))
