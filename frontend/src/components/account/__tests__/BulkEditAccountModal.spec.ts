@@ -666,7 +666,7 @@ describe('BulkEditAccountModal', () => {
     const wrapper = mountModal({
       selectedPlatforms: ['anthropic'],
       selectedTypes: ['apikey']
-    })
+    }, { autoConfirm: false })
 
     await wrapper.get('#bulk-edit-model-restriction-enabled').setValue(true)
     await wrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
@@ -677,6 +677,11 @@ describe('BulkEditAccountModal', () => {
       .find(dialog => dialog.props('confirmText') === 'admin.accounts.batchUpstream.clearConfirm')!
     expect(confirmation.props('show')).toBe(true)
     confirmation.vm.$emit('confirm')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).not.toHaveBeenCalled()
+    const submit = getBulkUpdateConfirm(wrapper)
+    expect(submit.props('show')).toBe(true)
+    submit.vm.$emit('confirm')
     await flushPromises()
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledTimes(1)
     expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {

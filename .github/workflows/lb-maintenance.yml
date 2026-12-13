@@ -55,7 +55,11 @@ jobs:
             pnpm -C "$RUNNER_TEMP/lb-before/frontend" install --frozen-lockfile
           fi
           cd "$RUNNER_TEMP/lb-before/frontend"
-          node "$GITHUB_WORKSPACE/.github/scripts/lb-maintenance-capture.mjs" before "$RUNNER_TEMP/lb-evidence" "$BASE_SHA"
+          if test -f src/views/admin/LoadBalancerView.vue; then
+            node "$GITHUB_WORKSPACE/.github/scripts/lb-maintenance-capture.mjs" before "$RUNNER_TEMP/lb-evidence" "$BASE_SHA"
+          else
+            echo "Baseline predates the load balancer panel; capturing candidate only."
+          fi
           cd "$GITHUB_WORKSPACE/frontend"
           node ../.github/scripts/lb-maintenance-capture.mjs after "$RUNNER_TEMP/lb-evidence" "$HEAD_SHA"
       - uses: actions/upload-artifact@v7

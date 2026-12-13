@@ -736,6 +736,7 @@ func TestGPT63PricingAcrossTiersCacheTTLAndLongContext(t *testing.T) {
 						lcInput.DisableModelLongContextPricing = openAISubscriptionLongContextExempt(
 							&Account{Platform: PlatformOpenAI, Type: kind},
 							&OpenAIForwardResult{Model: "public", UpstreamModel: billedModel},
+							lcInput.Tokens,
 						)
 						cost, err := svc.CalculateCostUnified(lcInput)
 						require.NoError(t, err)
