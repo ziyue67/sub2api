@@ -331,7 +331,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 		countdown = result.Countdown
 	}
 	response.Success(c, SendVerifyCodeResponse{
-		Message:   "If this email can be registered, a verification code will be sent shortly.",
+		Message:   "Please check your inbox for the next steps.",
 		Countdown: countdown,
 	})
 }

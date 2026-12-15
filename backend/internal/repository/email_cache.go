@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -78,6 +79,27 @@ func passwordResetSentAtKey(email string) string {
 
 type emailCache struct {
 	rdb *redis.Client
+}
+
+// A single mailbox budget across workers and replicas. Rejected retries do not extend the window.
+var reserveRegistrationMail = redis.NewScript(`
+local now = tonumber(redis.call('TIME')[1])
+local last = tonumber(redis.call('HGET', KEYS[1], 'last') or '0')
+local count = tonumber(redis.call('HGET', KEYS[1], ARGV[1]) or '0')
+if now - last < 60 or count >= tonumber(ARGV[2]) then return 0 end
+redis.call('HSET', KEYS[1], 'last', now, ARGV[1], count + 1)
+if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], 86400) end
+return 1
+`)
+
+func (c *emailCache) ReserveRegistrationMail(ctx context.Context, email string, existing bool) (bool, error) {
+	key := fmt.Sprintf("registration_mail:%x", sha256.Sum256([]byte(strings.ToLower(strings.TrimSpace(email)))))
+	kind, limit := "code", 10
+	if existing {
+		kind, limit = "reminder", 3
+	}
+	n, err := reserveRegistrationMail.Run(ctx, c.rdb, []string{key}, kind, limit).Int()
+	return n == 1, err
 }
 
 func NewEmailCache(rdb *redis.Client) service.EmailCache {
