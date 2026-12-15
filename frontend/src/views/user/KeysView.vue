@@ -585,7 +585,14 @@
           />
         </div>
 
-        <KeyGroupRoutingEditor v-if="showCreateModal || showEditModal" v-model="formData.group_routing" :legacy="legacyRoutingPreview" :groups="groupOptions" />
+        <KeyGroupRoutingEditor
+          v-if="showCreateModal || showEditModal"
+          v-model="formData.group_routing"
+          :creating="showCreateModal"
+          :loading="groupPricingLoading"
+          :legacy="legacyRoutingPreview"
+          :groups="groupOptions"
+        />
 
         <!-- Custom Key Section (only for create) -->
         <div v-if="!showEditModal" class="space-y-3">
