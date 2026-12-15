@@ -328,6 +328,8 @@ export default {
     clickToResend: 'Click to resend code',
     resendCode: 'Resend verification code',
     sendCodeDesc: "We'll send a verification code to",
+    checkSignupInbox: 'Check your inbox:',
+    signupMailHint: 'New here? Enter the code from your email. Already registered? Sign in instead. Check your spam folder or try again later if nothing arrives.',
     codeSentSuccess: 'Verification code sent! Please check your inbox.',
     verifying: 'Verifying...',
     verifyAndCreate: 'Verify & Create Account',

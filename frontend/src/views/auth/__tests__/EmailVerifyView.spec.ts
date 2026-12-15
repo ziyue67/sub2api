@@ -140,6 +140,7 @@ describe('EmailVerifyView', () => {
 
   it('acquires a fresh Tencent proof for each resend action', async () => {
     getPublicSettingsMock.mockResolvedValue({
+      password_reset_enabled: true,
       turnstile_enabled: false,
       turnstile_site_key: '',
       tencent_captcha_enabled: true,
@@ -182,6 +183,9 @@ describe('EmailVerifyView', () => {
     const resendButton = () => wrapper.findAll('button').find((button) =>
       button.text().includes('auth.clickToResend')
     )!
+    expect(wrapper.get('[role="status"]').text()).toContain('auth.signupMailHint')
+    expect(wrapper.get('[role="status"]').text()).toContain('auth.signIn')
+    expect(wrapper.get('[role="status"]').text()).toContain('auth.forgotPassword')
 
     await resendButton().trigger('click')
     await flushPromises()

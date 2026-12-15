@@ -7,7 +7,7 @@
           {{ t('auth.verifyYourEmail') }}
         </h2>
         <p class="mt-2 text-sm text-gray-500 dark:text-dark-400">
-          {{ t('auth.sendCodeDesc') }}
+          {{ t(ordinarySignup ? 'auth.checkSignupInbox' : 'auth.sendCodeDesc') }}
           <span class="font-medium text-gray-700 dark:text-gray-300">{{ email }}</span>
         </p>
       </div>
@@ -54,15 +54,20 @@
         <!-- Code Status -->
         <div
           v-if="codeSent"
+          role="status"
           class="rounded-xl border border-green-200 bg-green-50 p-4 dark:border-green-800/50 dark:bg-green-900/20"
         >
           <div class="flex items-start gap-3">
             <div class="flex-shrink-0">
               <Icon name="checkCircle" size="md" class="text-green-500" />
             </div>
-            <p class="text-sm text-green-700 dark:text-green-400">
-              {{ t('auth.codeSentSuccess') }}
-            </p>
+            <div class="min-w-0 text-sm text-green-700 dark:text-green-400">
+              <p>{{ t(ordinarySignup ? 'auth.signupMailHint' : 'auth.codeSentSuccess') }}</p>
+              <div v-if="ordinarySignup" class="mt-2 flex flex-wrap gap-x-5 gap-y-2 font-medium">
+                <button type="button" class="underline underline-offset-2" @click="leaveSignup('/login')">{{ t('auth.signIn') }}</button>
+                <button v-if="canResetPassword" type="button" class="underline underline-offset-2" @click="leaveSignup('/forgot-password')">{{ t('auth.forgotPassword') }}</button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -271,6 +276,13 @@ const aliyunCaptchaSceneId = ref<string>('')
 const aliyunCaptchaPrefix = ref<string>('')
 const aliyunCaptchaRegion = ref<string>('cn')
 const siteName = ref<string>('Sub2API')
+const canResetPassword = ref(false)
+const ordinarySignup = computed(() => !isPendingOAuthFlow() && !pendingAuthToken.value.trim())
+
+function leaveSignup(path: '/login' | '/forgot-password') {
+  sessionStorage.removeItem('register_data')
+  void router.push(path)
+}
 const registrationEmailSuffixWhitelist = ref<string[]>([])
 // 域名限量注册开关：开启时非白名单域名可注册 1 个账户（由后端判定），前端不做白名单预检。
 const emailDomainQuotaEnabled = ref<boolean>(false)
@@ -363,6 +375,7 @@ onMounted(async () => {
   // Load public settings
   try {
     const settings = await getPublicSettings()
+    canResetPassword.value = settings.password_reset_enabled === true && !settings.backend_mode_enabled
     turnstileEnabled.value = settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
     tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true

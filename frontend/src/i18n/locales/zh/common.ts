@@ -327,6 +327,8 @@ export default {
     clickToResend: '点击重新发送验证码',
     resendCode: '重新发送验证码',
     sendCodeDesc: '我们将发送验证码到',
+    checkSignupInbox: '请查收邮件：',
+    signupMailHint: '新用户请填写邮件中的验证码。已有账号请直接登录。没收到邮件？请检查垃圾邮件或稍后重发。',
     codeSentSuccess: '验证码已发送！请查收您的邮箱。',
     verifying: '验证中...',
     verifyAndCreate: '验证并创建账户',
