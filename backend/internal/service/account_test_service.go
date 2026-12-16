@@ -406,6 +406,10 @@ func shouldUseStandardAnthropicAPIKeyProbe(account *Account) bool {
 	if account == nil || account.Type != AccountTypeAPIKey {
 		return false
 	}
+	// Explicit account compatibility settings take precedence over the default probe.
+	if account.IsAnthropicStripClaudeCodeIdentityEnabled() || account.IsAnthropicMimicClaudeCodeEnabled() {
+		return false
+	}
 	return isOfficialAnthropicAPIBaseURL(account.GetBaseURL())
 }
 
