@@ -145,7 +145,8 @@ func QuotaPlatform(ctx context.Context, apiKey *APIKey) string {
 }
 
 func (p *postUsageBillingParams) shouldDeductAPIKeyQuota() bool {
-	return p.Cost.ActualCost > 0 && p.APIKey.Quota > 0 && p.APIKeyService != nil
+	// Managed keys retain cumulative spend when an app later sets a cap.
+	return p.Cost.ActualCost > 0 && (p.APIKey.Quota > 0 || strings.HasPrefix(p.APIKey.Key, "app:")) && p.APIKeyService != nil
 }
 
 func (p *postUsageBillingParams) shouldUpdateRateLimits() bool {
@@ -696,6 +697,10 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 		return context.Background(), func() {}
 	}
 	if !stream {
+		// 非流式默认随客户端取消；入口显式开启后台等待时改为解绑，并用其专属上限。
+		if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil {
+			return pkghttputil.DetachUpstreamContext(ctx, drain.Timeout), func() {}
+		}
 		return ctx, func() {}
 	}
 	base := pkghttputil.DetachUpstreamContext(ctx)
@@ -1026,6 +1031,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	if upstreamTotalCost == nil {
 		statsTotalCost = cost.TotalCost
+	}
+
+	if subscription == nil && result.ImageCount == 0 && result.AudioUsage == nil && result.SearchCount == 0 && result.CacheStorageTokenHours == 0 && !result.ProbePenaltyEligible && s.resolver != nil {
+		multiplier = applyUsageDiscount(ctx, s.usageLogRepo, s.cfg, apiKey, user, account, pricingAt, cost, multiplier, func() bool { return s.resolveChannelPricing(ctx, billingModel, apiKey) != nil })
 	}
 
 	// Freeze the penalty before building the deduplicated ledger command. Raw

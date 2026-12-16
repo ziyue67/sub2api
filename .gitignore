@@ -170,6 +170,7 @@ docs/*
 !docs/moego-json-batching.md
 !docs/admin-api-keys.md
 !docs/mcp.md
+!docs/oauth-app-integration.md
 !docs/PAYMENT.md
 !docs/PAYMENT_CN.md
 !docs/easypay-confirmation-recovery.md
