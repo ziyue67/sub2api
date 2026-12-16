@@ -153,11 +153,11 @@
                   :key="idx"
                   class="whitespace-nowrap text-xs leading-5"
                 >
-                  <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500" :title="tierHint(m)">{{ tierLabel(iv) }}</span>
-                  {{ paidPerMillion(iv.input_price, period) }}
+                  <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500" :title="tierHint(m)">{{ tierLabel(iv) }}&nbsp;</span>
+                  <PlazaPriceEquation :value="iv.input_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" />
                 </div>
               </template>
-              <template v-else>{{ paidPerMillion(m.pricing?.input_price, period) }}</template>
+              <template v-else><PlazaPriceEquation :value="m.pricing?.input_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /></template>
             </td>
             <td class="pz-cell px-3 py-2.5 align-middle font-mono font-semibold text-gray-900 dark:text-gray-50">
               <template v-if="tokenIntervals(m).length">
@@ -167,10 +167,10 @@
                   class="whitespace-nowrap text-xs leading-5"
                   :title="tierHint(m)"
                 >
-                  {{ paidPerMillion(iv.output_price, period) }}
+                  <PlazaPriceEquation :value="iv.output_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" />
                 </div>
               </template>
-              <template v-else>{{ paidPerMillion(m.pricing?.output_price, period) }}</template>
+              <template v-else><PlazaPriceEquation :value="m.pricing?.output_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /></template>
             </td>
             <td class="pz-cell px-3 py-2.5 align-middle">
               <template v-if="hasTierCachePricing(tokenIntervals(m))">
@@ -182,16 +182,14 @@
                 >
                   <template v-if="iv.cache_write_price != null || iv.cache_write_1h_price != null || iv.cache_write_12h_price != null || iv.cache_read_price != null">
                     <span class="font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheWriteShort') }}</span>
-                    {{ paidPerMillion(iv.cache_write_price, period) }}
+                    <PlazaPriceEquation :value="iv.cache_write_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" />
                     <template v-if="iv.cache_write_1h_price != null"
-                      ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (1h </span>{{ paidPerMillion(iv.cache_write_1h_price, period)
-                      }}<span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
+                      ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (1h </span><PlazaPriceEquation :value="iv.cache_write_1h_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /><span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
                     ><template v-if="iv.cache_write_12h_price != null"
-                      ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (12h </span>{{ paidPerMillion(iv.cache_write_12h_price, period)
-                      }}<span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
+                      ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (12h </span><PlazaPriceEquation :value="iv.cache_write_12h_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /><span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
                     >
                     <span class="ml-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheReadShort') }}</span>
-                    {{ paidPerMillion(iv.cache_read_price, period) }}
+                    <PlazaPriceEquation :value="iv.cache_read_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" />
                   </template>
                   <span v-else class="text-gray-400 dark:text-dark-500">-</span>
                 </div>
@@ -202,18 +200,15 @@
               >
                 <div>
                   <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheWrite') }}</span>
-                  {{ paidPerMillion(m.pricing?.cache_write_price, period)
-                  }}<template v-if="m.pricing?.cache_write_1h_price != null"
-                    ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (1h </span>{{ paidPerMillion(m.pricing.cache_write_1h_price, period)
-                    }}<span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
+                  <PlazaPriceEquation :value="m.pricing?.cache_write_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /><template v-if="m.pricing?.cache_write_1h_price != null"
+                    ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (1h </span><PlazaPriceEquation :value="m.pricing.cache_write_1h_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /><span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
                   ><template v-if="m.pricing?.cache_write_12h_price != null"
-                    ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (12h </span>{{ paidPerMillion(m.pricing.cache_write_12h_price, period)
-                    }}<span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
+                    ><span class="font-sans font-normal text-gray-400 dark:text-dark-500"> (12h </span><PlazaPriceEquation :value="m.pricing.cache_write_12h_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" /><span class="font-sans font-normal text-gray-400 dark:text-dark-500">)</span></template
                   >
                 </div>
                 <div>
                   <span class="mr-1 font-sans font-normal text-gray-400 dark:text-dark-500">{{ t('modelPlaza.table.cacheRead') }}</span>
-                  {{ paidPerMillion(m.pricing?.cache_read_price, period) }}
+                  <PlazaPriceEquation :value="m.pricing?.cache_read_price" :rate="period ? periodRate(period) : effectiveRate" :scale="PER_MILLION" :display="priceDisplay" />
                 </div>
               </div>
               <span v-else class="text-gray-400 dark:text-dark-500">-</span>
@@ -233,13 +228,12 @@
                   class="inline-flex items-center gap-1 rounded-md bg-gray-100 px-2 py-0.5 font-mono text-xs text-gray-800 dark:bg-dark-700/60 dark:text-gray-200"
                 >
                   <span class="font-sans text-gray-400 dark:text-dark-500">{{ tierLabel(iv) }}</span>
-                  {{ paidRequestPrice(m, iv.per_request_price)
-                  }}<span class="font-sans text-gray-400 dark:text-dark-500">{{ perUnitSuffix(m) }}</span>
+                  <PlazaPriceEquation :value="iv.per_request_price" :rate="requestRate(m)" :scale="1" :display="priceDisplay" /><span class="font-sans text-gray-400 dark:text-dark-500">{{ perUnitSuffix(m) }}</span>
                 </span>
               </div>
               <template v-else-if="m.pricing?.per_request_price != null">
                 <span class="font-mono font-semibold text-gray-900 dark:text-gray-50">
-                  {{ paidRequestPrice(m, m.pricing.per_request_price) }}
+                  <PlazaPriceEquation :value="m.pricing.per_request_price" :rate="requestRate(m)" :scale="1" :display="priceDisplay" />
                 </span>
                 <span class="ml-1 text-xs text-gray-400 dark:text-dark-500">{{ perUnitSuffix(m) }}</span>
               </template>
@@ -358,6 +352,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { resolveIntervalPrices } from '@/utils/pricing'
 import { plazaPriceMultipliers, type PlazaPriceMultiplier } from '@/utils/plazaPriceMultipliers'
 import { formatPlazaPrice, plazaOfficialCurrency, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
+import PlazaPriceEquation from './PlazaPriceEquation.vue'
 import { platformAccentColor, platformBadgeLightClass, platformLabel } from '@/utils/platformColors'
 import {
   BILLING_MODE_TOKEN,
@@ -487,12 +482,6 @@ function periodRate(period: PlazaTimePricingPeriod): number {
   return Math.round(effectiveRate.value * period.multiplier * 1000) / 1000
 }
 
-/** 实付价 = 渠道单价 × 生效倍率(时段行再乘时段倍率),按 $/1M token 展示。 */
-function paidPerMillion(value: number | null | undefined, period: PlazaTimePricingPeriod | null = null): string {
-  if (value == null) return '-'
-  const rate = period ? periodRate(period) : effectiveRate.value
-  return formatPlazaPrice(value * rate, PER_MILLION, 'credit', props.priceDisplay)
-}
 
 /** 图片和视频分别使用对应的独立倍率开关。 */
 function usesIndependentMediaRate(m: PlazaModel): boolean {
@@ -510,11 +499,6 @@ function requestRate(m: PlazaModel): number {
     : effectiveRate.value
 }
 
-/** 非 token 单价乘该行生效倍率，不换算为每百万 token。 */
-function paidRequestPrice(m: PlazaModel, value: number | null | undefined): string {
-  if (value == null) return '-'
-  return formatPlazaPrice(value * requestRate(m), 1, 'credit', props.priceDisplay)
-}
 
 /** 官方参考价不乘倍率。 */
 function official(m: PlazaModel, value: number | null | undefined): string {

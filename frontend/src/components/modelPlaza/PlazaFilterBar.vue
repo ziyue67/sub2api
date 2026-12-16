@@ -1,7 +1,7 @@
 <template>
   <div class="space-y-5 p-1">
     <!-- 一级:平台 -->
-    <div class="flex items-start gap-2">
+    <div class="flex flex-wrap items-start gap-2 [&>button]:max-w-full [&>button]:[overflow-wrap:anywhere]">
       <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.platformLabel') }}
       </span>
@@ -20,8 +20,13 @@
       </button>
     </div>
 
+    <details>
+      <summary class="cursor-pointer py-2 text-sm font-medium text-gray-700 dark:text-dark-200">
+        {{ t('modelPlaza.filters.groupLabel') }} · {{ t('modelPlaza.filters.rateLabel') }}
+        <span class="ml-2 text-primary-600">{{ groups.find(g => g.id === groupId)?.name }} {{ rate === 'all' ? '' : rate + '×' }}</span>
+      </summary>
     <!-- 二级:分组(按所属平台着色,当前组合下无结果的置灰) -->
-    <div class="flex items-start gap-2">
+    <div class="flex flex-wrap items-start gap-2 [&>button]:max-w-full [&>button]:[overflow-wrap:anywhere]">
       <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.groupLabel') }}
       </span>
@@ -48,7 +53,7 @@
     </div>
 
     <!-- 三级:倍率(当前组合下不存在的置灰) -->
-    <div class="flex items-start gap-2">
+    <div class="flex flex-wrap items-start gap-2 [&>button]:max-w-full [&>button]:[overflow-wrap:anywhere]">
       <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.filters.rateLabel') }}
       </span>
@@ -73,6 +78,7 @@
       </button>
     </div>
 
+    </details>
     <!-- 四级:模型名搜索(纯前端过滤) -->
     <div class="flex flex-wrap items-start gap-2">
       <span class="min-w-[4.5rem] w-auto shrink-0 whitespace-nowrap pt-2 text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-dark-500">

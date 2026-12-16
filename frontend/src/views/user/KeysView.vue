@@ -1854,7 +1854,8 @@ const loadUsageStats = async (
 const groupPricingLoading = ref(false)
 let groupPricingGeneration = 0
 
-const loadGroupPricing = async () => {
+// A plaza link may suggest a group, never authorize it or change an existing key.
+const loadGroupPricing = async (plazaGroup?: string) => {
   const generation = ++groupPricingGeneration
   groupPricingLoading.value = true
   try {
@@ -1866,6 +1867,19 @@ const loadGroupPricing = async () => {
     // Apply both together so a failed refresh cannot mix new defaults with old overrides.
     groups.value = availableGroups
     userGroupRates.value = rates
+    if (plazaGroup && !showCreateModal.value && !showEditModal.value) {
+      const group = availableGroups.find(item => String(item.id) === plazaGroup)
+      if (!group) {
+        appStore.showError(t('modelPlaza.catalog.unavailable'))
+        return
+      }
+      formData.value.group_id = group.id
+      formData.value.group_routing = {
+        strategy: 'lowest_rate', failover: false,
+        routes: [{ group_id: group.id, priority: 1, weight: 1, enabled: true, cooldown_seconds: 0 }]
+      }
+      showCreateModal.value = true
+    }
   } catch (error) {
     if (disposed || generation !== groupPricingGeneration) return
     console.error('Failed to load group pricing:', error)
@@ -2387,7 +2401,15 @@ onMounted(() => {
   if (returnToConnect) showCreateModal.value = true
   loadSavedColumns()
   loadApiKeys()
-  loadGroupPricing()
+  const requestedGroup = connectRoute?.query.plazaGroup
+  if (!returnToConnect && typeof requestedGroup === 'string' && requestedGroup) {
+    const query = { ...connectRoute.query }
+    delete query.plazaGroup
+    void connectRouter.replace({ query })
+    void loadGroupPricing(requestedGroup)
+  } else {
+    void loadGroupPricing()
+  }
   loadPublicSettings()
   document.addEventListener('click', closeGroupSelector)
   document.addEventListener('visibilitychange', handleConcurrencyVisibility)

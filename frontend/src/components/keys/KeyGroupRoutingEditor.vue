@@ -187,6 +187,10 @@ const addOptions = computed(() => {
     : matches
 })
 
+if (props.creating && current.value.routes.length === 1) {
+  alignDraftProvider(current.value.routes[0].group_id)
+}
+
 watch(availableProviders, available => {
   if (providerFilter.value !== '' && (!providerFilter.value || !available.has(providerFilter.value))) {
     providerFilter.value = props.creating ? KEY_GROUP_PROVIDERS.find(provider => available.has(provider)) : ''

@@ -204,7 +204,7 @@ func RegisterUserRoutes(
 		}
 
 		// 模型广场：展示所有活跃分组中可调度账号已同步的模型。
-		authenticated.GET("/model-square", h.ModelSquare.List)
+		authenticated.GET("/model-square", h.ModelPlaza.LegacySquare)
 		// Video history is session-owned metadata, with bounded reads and no
 		// generation or billing action exposed through the panel.
 		videos := authenticated.Group("/video-tasks")
