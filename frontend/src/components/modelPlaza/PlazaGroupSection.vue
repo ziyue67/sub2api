@@ -49,6 +49,7 @@
         <Icon name="infoCircle" size="xs" class="h-3 w-3" />
         {{ longContextNote }}
       </p>
+      <PlazaKeyLink v-if="!hideAction" class="mt-2 w-fit" :group-id="group.id" :signed-in="signedIn" />
     </header>
 
     <!-- 模型价格表:整行(含 hover 底色/分区底色)顶到卡片边缘,左右留白由表格首列/末列的 padding 提供 -->
@@ -78,6 +79,7 @@
 import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
+import PlazaKeyLink from './PlazaKeyLink.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
@@ -88,6 +90,8 @@ import { hasPeakRate, formatPeakRateWindow, serverTimezoneLabel } from '@/utils/
 import { useAppStore } from '@/stores/app'
 
 const props = defineProps<{
+  signedIn?: boolean
+  hideAction?: boolean
   group: ModelPlazaGroup
   priceDisplay?: PlazaPriceDisplay
 }>()

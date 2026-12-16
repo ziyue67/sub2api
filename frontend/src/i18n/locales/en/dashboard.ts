@@ -889,7 +889,14 @@ export default {
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
     title: 'Model Plaza',
-    description: 'Browse available models and pricing by group',
+    description: 'Compare availability and prices by model or group',
+    catalog: {
+      model: 'By model', group: 'By group', summary: '{models} models · {groups} groups',
+      groups: '{count} groups', copy: 'Copy model ID', timed: 'Time-based', tiered: 'Tiered',
+      base: 'Standard base rate', million: 'per 1M tokens', input: 'Input', output: 'Output',
+      detail: 'Pricing details', close: 'Hide details', create: 'Create key', login: 'Sign in to create',
+      unavailable: 'This group is no longer available. Choose another group.'
+    },
     loading: 'Loading...',
     empty: 'No groups to display',
     loadFailed: 'Failed to load model plaza',
@@ -907,7 +914,7 @@ export default {
       groupLabel: 'Group',
       rateLabel: 'Rate',
       modelLabel: 'Model',
-      searchPlaceholder: 'Search models',
+      searchPlaceholder: 'Search models, groups or notes',
       all: 'All'
     },
     badges: {

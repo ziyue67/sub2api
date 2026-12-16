@@ -106,7 +106,7 @@
             <!-- Normal item (no children) -->
             <div v-else class="relative">
               <router-link
-                :to="item.path"
+                :to="sidebarTarget(item.path)"
                 class="sidebar-link mb-1"
                 :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
                 :title="sidebarCollapsed ? item.label : undefined"
@@ -158,7 +158,7 @@
           <router-link
             v-for="item in personalNavItems"
             :key="item.path"
-            :to="item.path"
+            :to="sidebarTarget(item.path)"
             class="sidebar-link mb-1"
             :class="{ 'sidebar-link-active': isActive(item.path), 'sidebar-link-collapsed': sidebarCollapsed }"
             :title="sidebarCollapsed ? item.label : undefined"
@@ -187,7 +187,7 @@
           <router-link
             v-for="item in section.items"
             :key="item.path"
-            :to="item.path"
+            :to="sidebarTarget(item.path)"
             :aria-current="isActive(item.path) ? 'page' : undefined"
             :aria-label="sidebarCollapsed ? item.label : undefined"
             class="sidebar-link mb-1"
@@ -805,6 +805,7 @@ const ChevronDownIcon = {
 // Public-settings flags go through the registry in utils/featureFlags.ts,
 // which handles the opt-in vs opt-out fallback when settings haven't loaded
 // yet. Admin-only flags (not in public settings) stay inline below.
+const flagModelPlaza = makeSidebarFlag(FeatureFlags.modelPlaza)
 const flagChannelMonitor = makeSidebarFlag(FeatureFlags.channelMonitor)
 const flagPayment = makeSidebarFlag(FeatureFlags.payment)
 const flagAvailableChannels = makeSidebarFlag(FeatureFlags.availableChannels)
@@ -862,7 +863,7 @@ function buildSelfNavSections(withDashboard: boolean): NavSection[] {
       label: t('nav.customerTools'),
       items: [
         ...(hasRoute('/connect') ? [{ path: '/connect', label: t('nav.customerConnect'), icon: ChannelIcon }] : []),
-        ...(hasRoute('/model-square') ? [{ path: '/model-square', label: '模型广场', icon: ChannelIcon }] : []),
+        ...(hasRoute('/model-plaza') ? [{ path: '/model-plaza', label: t('nav.modelPlaza'), icon: ChannelIcon, featureFlag: flagModelPlaza }] : []),
         ...(hasRoute('/canvas') ? [{ path: '/canvas', label: '绘图工作站', icon: BatchImageIcon }] : []),
         ...(hasRoute('/image-history') ? [{ path: '/image-history', label: t('imageArchive.customerTitle'), icon: GalleryIcon }] : []),
         ...(hasRoute('/leaderboard') ? [{ path: '/leaderboard', label: '总排行榜', icon: ChartIcon }] : []),
@@ -951,7 +952,7 @@ const customMenuItemsForAdmin = computed(() => {
 const adminNavItems = computed((): NavItem[] => {
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
-    { path: '/model-square', label: '模型广场', icon: ChannelIcon },
+    { path: '/model-plaza', label: t('nav.modelPlaza'), icon: ChannelIcon, featureFlag: flagModelPlaza },
     { path: '/admin/ops', label: t('nav.ops'), icon: OpsMonitoringIcon, featureFlag: flagOpsMonitoring },
     { path: '/admin/users', label: t('nav.users'), icon: UsersIcon, hideInSimpleMode: true },
     { path: '/admin/groups', label: t('nav.groups'), icon: FolderIcon },
@@ -1128,6 +1129,10 @@ function navBadgeText(item: NavItem): string {
   return count > 99 ? '99+' : String(count)
 }
 
+function sidebarTarget(path: string) {
+  return path === '/model-plaza' ? { path, query: { embedded: '1' } } : path
+}
+
 function isActive(path: string): boolean {
   return route.path === path || route.path.startsWith(path + '/')
 }
@@ -1162,7 +1167,7 @@ function handleGroupClick(item: NavItem) {
   }
   // Push to path and ensure expanded
   if (route.path !== item.path) {
-    router.push(item.path)
+    router.push(sidebarTarget(item.path))
   }
   groupExpandOverrides.value.set(item.path, true)
 }

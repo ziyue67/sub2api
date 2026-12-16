@@ -894,7 +894,14 @@ export default {
   // Model Plaza (public group/model pricing showcase)
   modelPlaza: {
     title: '模型广场',
-    description: '按分组浏览可用模型与价格',
+    description: '按模型或分组查看可用线路与价格',
+    catalog: {
+      model: '按模型', group: '按分组', summary: '{models} 个模型 · {groups} 个分组',
+      groups: '{count} 个分组', copy: '复制模型名', timed: '分时', tiered: '阶梯',
+      base: '标准时段基础价', million: '每百万 Token', input: '输入', output: '输出',
+      detail: '计费详情', close: '收起详情', create: '创建密钥', login: '登录创建密钥',
+      unavailable: '该分组已不可用，请重新选择'
+    },
     loading: '加载中...',
     empty: '暂无可展示的分组',
     loadFailed: '加载模型广场失败',
@@ -912,7 +919,7 @@ export default {
       groupLabel: '分组',
       rateLabel: '倍率',
       modelLabel: '模型',
-      searchPlaceholder: '搜索模型名称',
+      searchPlaceholder: '搜索模型、分组名称或备注',
       all: '全部'
     },
     badges: {

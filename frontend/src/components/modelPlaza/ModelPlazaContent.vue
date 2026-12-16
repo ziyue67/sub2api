@@ -58,9 +58,23 @@
         @update:search="searchQuery = $event"
       />
 
-      <!-- 分组分节的模型清单(默认按生效倍率升序) -->
-      <div v-if="filteredGroups.length > 0" class="space-y-5">
-        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" :price-display="priceDisplay" />
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="inline-flex gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-800">
+          <button v-for="item in modes" :key="item" type="button" :aria-pressed="mode === item"
+            class="flex min-h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium"
+            :class="mode === item ? 'bg-white text-primary-600 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'text-gray-500 dark:text-dark-300'"
+            @click="mode = item">
+            <Icon :name="item === 'model' ? 'grid' : 'folder'" size="sm" />
+            {{ t('modelPlaza.catalog.' + item) }}
+          </button>
+        </div>
+        <span class="text-xs text-gray-500 dark:text-dark-300" aria-live="polite">
+          {{ t('modelPlaza.catalog.summary', { models: models.length, groups: filteredGroups.length }) }}
+        </span>
+      </div>
+      <PlazaModelList v-if="mode === 'model' && models.length" :models="models" :price-display="priceDisplay" :signed-in="isAuthenticated" />
+      <div v-else-if="filteredGroups.length > 0 && (mode === 'group' || !models.length)" class="space-y-5">
+        <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" :price-display="priceDisplay" :signed-in="isAuthenticated" />
       </div>
       <div
         v-else
@@ -79,6 +93,8 @@ import { marked } from 'marked'
 import DOMPurify from 'dompurify'
 import Icon from '@/components/icons/Icon.vue'
 import PlazaFilterBar from './PlazaFilterBar.vue'
+import { collectModels } from './catalog'
+import PlazaModelList from './PlazaModelList.vue'
 import PlazaGroupSection from './PlazaGroupSection.vue'
 import type { ModelPlazaGroup, ModelPlazaResponse } from '@/api/modelPlaza'
 import { useAuthStore } from '@/stores/auth'
@@ -104,6 +120,8 @@ const priceDisplay = computed<PlazaPriceDisplay | undefined>(() => {
 })
 const exchangeRateLabel = computed(() => priceDisplay.value?.usdToCny.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }))
 
+const mode = ref<'model' | 'group'>('model')
+const modes = ['model', 'group'] as const
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')
 const selectedRate = ref<number | 'all'>('all')
@@ -158,11 +176,13 @@ const filteredGroups = computed(() => {
   if (selectedRate.value !== 'all') {
     groups = groups.filter((g) => effectiveRate(g) === selectedRate.value)
   }
-  // 模型名搜索:分组内只留命中的模型,整组无命中则隐藏该分组。
+
   const q = searchQuery.value.trim().toLowerCase()
   if (q) {
     groups = groups
-      .map((g) => ({ ...g, models: g.models.filter((m) => m.name.toLowerCase().includes(q)) }))
+      .map(g => [g.name, g.description].some(field => field?.toLowerCase().includes(q))
+        ? g
+        : { ...g, models: g.models.filter(m => m.name.toLowerCase().includes(q)) })
       .filter((g) => g.models.length > 0)
   }
   // 专属倍率会改变生效值,不能只依赖后端按默认倍率的排序。
@@ -170,6 +190,7 @@ const filteredGroups = computed(() => {
     (a, b) => effectiveRate(a) - effectiveRate(b) || a.name.localeCompare(b.name)
   )
 })
+const models = computed(() => collectModels(filteredGroups.value))
 </script>
 
 <style scoped>

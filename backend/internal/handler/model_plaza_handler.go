@@ -112,6 +112,16 @@ type modelPlazaResponse struct {
 // Get 返回模型广场数据。
 // GET /api/v1/model-plaza
 func (h *ModelPlazaHandler) Get(c *gin.Context) {
+	h.serveCatalog(c, false)
+}
+
+// LegacySquare preserves the old list shape without a second catalog query.
+func (h *ModelPlazaHandler) LegacySquare(c *gin.Context) {
+	h.serveCatalog(c, true)
+}
+
+func (h *ModelPlazaHandler) serveCatalog(c *gin.Context, legacy bool) {
+	c.Header("Cache-Control", "private, no-store")
 	if h.settingService == nil {
 		response.NotFound(c, "Model plaza is not enabled")
 		return
@@ -183,6 +193,10 @@ func (h *ModelPlazaHandler) Get(c *gin.Context) {
 				}
 			}
 		}
+	}
+	if legacy {
+		response.Success(c, legacySquareEntries(out))
+		return
 	}
 	response.Success(c, modelPlazaResponse{
 		Description:  rt.Description,
