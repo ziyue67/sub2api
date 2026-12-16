@@ -8,7 +8,8 @@ import "context"
 // Non-streaming requests retain their original cancellation and deadline.
 func newClaudeStreamUpstreamContext(ctx context.Context, stream bool) (upstream context.Context, accepted func(), release context.CancelFunc) {
 	if !stream {
-		return ctx, func() {}, func() {}
+		upstream, cancel := detachStreamUpstreamContext(ctx, false)
+		return upstream, func() {}, cancel
 	}
 	upstream, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	stopCancellation := context.AfterFunc(ctx, cancel)

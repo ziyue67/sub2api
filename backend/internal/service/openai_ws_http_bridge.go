@@ -19,6 +19,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
@@ -306,6 +307,28 @@ type openAIWSToolCallReplayCollector struct {
 	disabled   bool
 	overflow   bool
 	finalItems []json.RawMessage
+	hasVideo   bool
+}
+
+func (c *openAIWSToolCallReplayCollector) videoReplayItem(item gjson.Result) gjson.Result {
+	// Video replay requires the entire output in order, including encrypted
+	// reasoning. A client read can omit execution in the response, but the
+	// replayed input must specify it. Only patch our copy of the item.
+	if isCodexVideoCallItemType(item.Get("type").String()) {
+		c.hasVideo = true
+		return normalizeVideoReplayItem(item)
+	}
+	return item
+}
+
+func normalizeVideoReplayItem(item gjson.Result) gjson.Result {
+	if item.Get("type").String() == "video_read_call" && item.Get("execution").Type == gjson.Null &&
+		item.Get("video_id").String() != "" && item.Get("file_id").String() == "" {
+		if raw, err := sjson.Set(item.Raw, "execution", "client"); err == nil {
+			return gjson.Parse(raw)
+		}
+	}
+	return item
 }
 
 func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []byte) {
@@ -319,6 +342,7 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 			// account-failover sequence keeps its delivered-item deduplication.
 			c.finalItems = nil
 			output.ForEach(func(_, item gjson.Result) bool {
+				item = c.videoReplayItem(item)
 				raw := item.Raw
 				if c.reserve != nil && !c.reserve(len(raw)+responsesWSBridgeHistoryItemOverhead) {
 					c.overflow = true
@@ -336,8 +360,9 @@ func (c *openAIWSToolCallReplayCollector) AddEvent(eventType string, message []b
 		}
 	}
 	forEachOpenAIWSReplayOutputItem(eventType, message, func(item gjson.Result) bool {
+		item = c.videoReplayItem(item)
 		c.all.addItem(item)
-		if !c.all.overflow {
+		if !c.hasVideo && !c.all.overflow {
 			c.addItem(item)
 		}
 		c.overflow = c.overflow || c.all.overflow
@@ -366,6 +391,9 @@ func forEachOpenAIWSReplayOutputItem(eventType string, message []byte, add func(
 
 // Items and AllItems return independent slice headers with immutable item bytes.
 func (c *openAIWSToolCallReplayCollector) Items() []json.RawMessage {
+	if c.hasVideo {
+		return c.AllItems()
+	}
 	return slices.Clone(c.items)
 }
 

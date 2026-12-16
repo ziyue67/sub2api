@@ -49,7 +49,9 @@ func (h *GatewayHandler) prepareNonStreamDisconnectDrain(c *gin.Context, reqLog 
 	if drain == nil {
 		return c.Request.Context(), nil, func() {}
 	}
-	c.Request = c.Request.WithContext(drainCtx)
+	// Inner user/key slot wrappers also need the handler-owned drain marker.
+	ttl := time.Duration(h.cfg.Gateway.ConcurrencySlotTTLMinutes) * time.Minute
+	c.Request = c.Request.WithContext(service.WithDrainingSlotTTL(drainCtx, ttl))
 	slotCtx, cancelSlot := context.WithCancel(context.WithoutCancel(drainCtx))
 	tracker := &nonStreamDrainTracker{drain: drain, reqLog: reqLog}
 	return slotCtx, tracker, func() {
