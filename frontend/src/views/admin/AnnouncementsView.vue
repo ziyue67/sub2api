@@ -103,6 +103,7 @@
           <template #cell-targeting="{ row }">
             <span class="text-sm text-gray-600 dark:text-gray-300">
               {{ targetingSummary(row.targeting) }}
+              <span v-if="row.targeting?.public" class="badge badge-primary">{{ displayLabel('public') }}</span>
             </span>
           </template>
 
@@ -220,7 +221,7 @@
           </label>
           <div>
             <label class="input-label">{{ t('admin.announcements.ticker.priority') }}</label>
-            <input v-model.number="form.priority" type="number" min="0" max="100" step="1" class="input" :disabled="!form.ticker_enabled" />
+            <input v-model.number="form.priority" type="number" min="0" max="100" step="1" class="input" :disabled="!form.ticker_enabled && !display.pages.length" />
             <p class="input-hint">{{ t('admin.announcements.ticker.priorityHint') }}</p>
           </div>
         </div>
@@ -238,7 +239,33 @@
           </div>
         </div>
 
+        <fieldset class="space-y-3">
+          <legend class="input-label">{{ displayLabel('title') }}</legend>
+          <div class="flex flex-wrap gap-4 text-sm">
+            <label><input v-model="dashboard" type="checkbox" /> {{ displayLabel('dashboard') }}</label>
+            <label v-for="page in ['home', 'login', 'register']" :key="page">
+              <input v-model="display.pages" type="checkbox" :value="page" :disabled="!!form.targeting.any_of?.length" />
+              {{ displayLabel(page) }}
+            </label>
+          </div>
+          <template v-if="display.pages.length">
+            <p class="text-xs text-amber-700 dark:text-amber-300">{{ displayLabel('warningText') }}</p>
+            <div class="grid gap-3 sm:grid-cols-2">
+              <label>{{ displayLabel('mode') }}
+                <select v-model="display.mode" class="input">
+                  <option v-for="mode in ['banner','ticker','popup','silent']" :key="mode" :value="mode">{{ displayLabel(mode) }}</option>
+                </select>
+              </label>
+              <label>{{ displayLabel('tone') }}
+                <select v-model="display.tone" class="input">
+                  <option v-for="tone in ['info','success','warning','error']" :key="tone" :value="tone">{{ displayLabel(tone) }}</option>
+                </select>
+              </label>
+            </div>
+          </template>
+        </fieldset>
         <AnnouncementTargetingEditor
+          v-if="!display.pages.length"
           v-model="form.targeting"
           :groups="subscriptionGroups"
         />
@@ -290,7 +317,7 @@ import { useAppStore } from '@/stores/app'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { adminAPI } from '@/api/admin'
 import { formatDateTime, formatDateTimeLocalInput, parseDateTimeLocalInput } from '@/utils/format'
-import type { AdminGroup, Announcement, AnnouncementTargeting } from '@/types'
+import type { AdminGroup, Announcement, AnnouncementTargeting, PublicDisplay } from '@/types'
 import type { Column } from '@/components/common/types'
 
 import AppLayout from '@/components/layout/AppLayout.vue'
@@ -367,7 +394,21 @@ const statusLabel = (status: string) => {
   return status
 }
 
+const displayLabel = (key: string) => t('admin.announcements.display.' + key)
+const dashboard = ref(true)
+const display = reactive<PublicDisplay>({ pages: [], mode: 'banner', tone: 'info' })
+function resetDisplay(p?: PublicDisplay) {
+  dashboard.value = !p?.public_only
+  display.pages = [...(p?.pages ?? [])]
+  display.mode = p?.mode ?? 'banner'
+  display.tone = p?.tone ?? 'info'
+}
+
 const targetingSummary = (targeting: AnnouncementTargeting) => {
+  if (targeting?.public) {
+    const pages = targeting.public.public_only ? targeting.public.pages : ['dashboard', ...targeting.public.pages]
+    return pages.map(displayLabel).join(' / ')
+  }
   const anyOf = targeting?.any_of ?? []
   if (!anyOf || anyOf.length === 0) return t('admin.announcements.targetingSummaryAll')
   if (onlyTargetsSpecificUsers(targeting)) {
@@ -493,6 +534,7 @@ function resetForm() {
   form.starts_at_str = ''
   form.ends_at_str = ''
   form.targeting = { any_of: [] }
+  resetDisplay()
 }
 
 function fillFormFromAnnouncement(a: Announcement) {
@@ -507,7 +549,8 @@ function fillFormFromAnnouncement(a: Announcement) {
   form.starts_at_str = a.starts_at ? formatDateTimeLocalInput(Math.floor(new Date(a.starts_at).getTime() / 1000)) : ''
   form.ends_at_str = a.ends_at ? formatDateTimeLocalInput(Math.floor(new Date(a.ends_at).getTime() / 1000)) : ''
 
-  form.targeting = a.targeting ?? { any_of: [] }
+  form.targeting = { any_of: a.targeting?.any_of ?? [] }
+  resetDisplay(a.targeting?.public)
 }
 
 function openCreateDialog() {
@@ -579,6 +622,13 @@ function buildUpdatePayload(original: Announcement) {
 async function handleSave() {
   // Frontend validation for targeting (to avoid ANNOUNCEMENT_INVALID_TARGET)
   const anyOf = form.targeting?.any_of ?? []
+  if ((!dashboard.value && !display.pages.length) || (display.pages.length && anyOf.length)) {
+    appStore.showError(displayLabel('invalid'))
+    return
+  }
+  form.targeting = display.pages.length
+    ? { public: { ...display, public_only: !dashboard.value } }
+    : { any_of: anyOf }
   if (anyOf.length > 50) {
     appStore.showError(t('admin.announcements.failedToCreate'))
     return
