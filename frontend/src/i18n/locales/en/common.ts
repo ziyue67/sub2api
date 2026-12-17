@@ -1,5 +1,6 @@
 export default {
   common: {
+    bulletin: { title: 'Notices', next: 'Next notice', info: 'News', success: 'Restored', warning: 'Maintenance', error: 'Incident' },
     retry: 'Retry',
     nativeCNPlatformsHint: 'MiMo, Doubao and Hunyuan support API keys and custom Chat Completions URLs. Change an existing account platform in the editor; model mappings are retained. Review the target groups.',
     qwenPlatformHint: 'Qwen uses OpenAI-compatible APIs with separate platform statistics. Existing OpenAI accounts and groups are not migrated automatically.',

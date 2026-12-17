@@ -1,6 +1,7 @@
 <template>
   <!-- Custom Home Content: Full Page Mode -->
   <div v-if="hasHomeContent" class="min-h-screen">
+    <PublicAnnouncements page="home" />
     <!-- iframe mode -->
     <iframe
       v-if="isHomeContentUrl"
@@ -66,6 +67,7 @@
         </div>
       </nav>
     </header>
+    <PublicAnnouncements page="home" />
 
     <main class="flex min-w-0 flex-1 items-center justify-center px-4 py-16 sm:px-6">
       <div class="min-w-0 max-w-2xl text-center">
@@ -198,6 +200,7 @@
         </div>
       </nav>
     </header>
+    <PublicAnnouncements page="home" />
 
     <!-- Main Content -->
     <main class="relative z-10 flex-1 px-6 py-16">
@@ -494,6 +497,7 @@
 </template>
 
 <script setup lang="ts">
+import PublicAnnouncements from '@/components/common/PublicAnnouncements.vue'
 import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore, useAppStore } from '@/stores'

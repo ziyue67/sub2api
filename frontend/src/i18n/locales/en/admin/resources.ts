@@ -459,6 +459,13 @@ export default {
         lte: '≤',
         eq: '='
       },
+      display: {
+        title: 'Placement', home: 'Home', login: 'Login', register: 'Register', dashboard: 'Dashboard',
+        public: 'Public', warningText: 'Anyone can read the full notice without signing in. Public notices cannot be targeted.',
+        invalid: 'Choose at least one page. Targeted notices are dashboard-only.',
+        mode: 'Public display', tone: 'Category', banner: 'Banner', ticker: 'Carousel', popup: 'Popup (daily)', silent: 'List only',
+        info: 'News', success: 'Restored', warning: 'Maintenance', error: 'Incident', notices: 'Notices', next: 'Next', previous: 'Previous'
+      },
       targetingSummaryAll: 'All users',
       targetingSummaryCustom: 'Custom ({groups} groups)',
       targetingSummaryUsers: 'Specific users ({count})',

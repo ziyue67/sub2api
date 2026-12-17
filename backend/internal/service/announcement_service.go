@@ -246,6 +246,38 @@ func (s *AnnouncementService) List(ctx context.Context, params pagination.Pagina
 	return s.announcementRepo.List(ctx, params, filters)
 }
 
+// PublicAnnouncement deliberately omits targeting, read status and audit fields.
+type PublicAnnouncement struct {
+	ID      int64      `json:"id"`
+	Title   string     `json:"title"`
+	Content string     `json:"content"`
+	Pages   []string   `json:"pages"`
+	Mode    string     `json:"mode"`
+	Tone    string     `json:"tone"`
+	Version int64      `json:"version"`
+	EndsAt  *time.Time `json:"ends_at,omitempty"`
+}
+
+func (s *AnnouncementService) ListPublic(ctx context.Context) ([]PublicAnnouncement, error) {
+	now := time.Now()
+	items, err := s.announcementRepo.ListActive(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]PublicAnnouncement, 0)
+	for _, a := range items {
+		p := a.Targeting.Public
+		if !a.IsActiveAt(now) || len(a.Targeting.AnyOf) != 0 || !p.Valid() {
+			continue
+		}
+		out = append(out, PublicAnnouncement{
+			ID: a.ID, Title: a.Title, Content: a.Content, Pages: p.Pages,
+			Mode: p.Mode, Tone: p.Tone, Version: a.UpdatedAt.UnixMilli(), EndsAt: a.EndsAt,
+		})
+	}
+	return out, nil
+}
+
 func (s *AnnouncementService) ListForUser(ctx context.Context, userID int64, unreadOnly bool) ([]UserAnnouncement, error) {
 	user, err := s.userRepo.GetByID(ctx, userID)
 	if err != nil {

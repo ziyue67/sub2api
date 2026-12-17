@@ -456,6 +456,13 @@ export default {
         lte: '≤',
         eq: '='
       },
+      display: {
+        title: '展示位置', home: '首页', login: '登录页', register: '注册页', dashboard: '控制台',
+        public: '访客可见', warningText: '访客无需登录即可查看全文。公开公告不能限制用户范围。',
+        invalid: '请至少选择一个展示位置。定向公告只能在控制台展示。',
+        mode: '公开展示方式', tone: '公告类型', banner: '横幅', ticker: '轮播', popup: '弹窗（每天一次）', silent: '仅公告列表',
+        info: '通知', success: '恢复', warning: '维护', error: '故障', notices: '公告', next: '下一条', previous: '上一条'
+      },
       targetingSummaryAll: '全部用户',
       targetingSummaryCustom: '自定义（{groups} 组）',
       targetingSummaryUsers: '指定用户（{count} 人）',

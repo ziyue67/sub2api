@@ -1,5 +1,6 @@
 <template>
   <AuthLayout>
+    <PublicAnnouncements page="register" />
     <div class="space-y-6">
       <!-- Title -->
       <div class="text-center">
@@ -369,6 +370,7 @@
 </template>
 
 <script setup lang="ts">
+import PublicAnnouncements from '@/components/common/PublicAnnouncements.vue'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { appAuthorizationRedirect } from '@/utils/embedded-url'

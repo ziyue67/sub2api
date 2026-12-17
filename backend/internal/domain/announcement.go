@@ -43,8 +43,30 @@ var (
 )
 
 type AnnouncementTargeting struct {
+	// Nil preserves the original, authenticated-only audience.
+	Public *AnnouncementPublicDisplay `json:"public,omitempty"`
 	// AnyOf 表示 OR：任意一个条件组满足即可展示。
 	AnyOf []AnnouncementConditionGroup `json:"any_of,omitempty"`
+}
+
+type AnnouncementPublicDisplay struct {
+	Pages      []string `json:"pages"`
+	Mode       string   `json:"mode"`
+	Tone       string   `json:"tone"`
+	PublicOnly bool     `json:"public_only,omitempty"`
+}
+
+func (p *AnnouncementPublicDisplay) Valid() bool {
+	if p == nil || len(p.Pages) == 0 || len(p.Pages) > 3 {
+		return false
+	}
+	for i, page := range p.Pages {
+		if !slices.Contains([]string{"home", "login", "register"}, page) || slices.Contains(p.Pages[:i], page) {
+			return false
+		}
+	}
+	return slices.Contains([]string{"banner", "ticker", "popup", "silent"}, p.Mode) &&
+		slices.Contains([]string{"info", "success", "warning", "error"}, p.Tone)
 }
 
 type AnnouncementConditionGroup struct {
@@ -73,6 +95,9 @@ type AnnouncementCondition struct {
 }
 
 func (t AnnouncementTargeting) Matches(userID int64, balance float64, activeSubscriptionGroupIDs map[int64]struct{}) bool {
+	if t.Public != nil && t.Public.PublicOnly {
+		return false
+	}
 	// 空规则：展示给所有用户
 	if len(t.AnyOf) == 0 {
 		return true
@@ -146,6 +171,12 @@ func (c AnnouncementCondition) Matches(userID int64, balance float64, activeSubs
 
 func (t AnnouncementTargeting) NormalizeAndValidate() (AnnouncementTargeting, error) {
 	normalized := AnnouncementTargeting{AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf))}
+	if t.Public != nil {
+		if len(t.AnyOf) != 0 || !t.Public.Valid() {
+			return AnnouncementTargeting{}, ErrAnnouncementInvalidTarget
+		}
+		normalized.Public = t.Public
+	}
 
 	// 允许空 targeting（展示给所有用户）
 	if len(t.AnyOf) == 0 {

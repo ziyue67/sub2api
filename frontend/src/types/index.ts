@@ -404,7 +404,16 @@ export interface AnnouncementConditionGroup {
   all_of?: AnnouncementCondition[]
 }
 
+export type AnnouncementPage = 'home' | 'login' | 'register'
+export interface PublicDisplay {
+  pages: AnnouncementPage[]
+  mode: 'banner' | 'ticker' | 'popup' | 'silent'
+  tone: 'info' | 'success' | 'warning' | 'error'
+  public_only?: boolean
+}
+
 export interface AnnouncementTargeting {
+  public?: PublicDisplay
   any_of?: AnnouncementConditionGroup[]
 }
 

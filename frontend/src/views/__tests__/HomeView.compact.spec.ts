@@ -3,6 +3,8 @@ import { mount, RouterLinkStub } from '@vue/test-utils'
 
 import HomeView from '../HomeView.vue'
 
+vi.mock('@/api/client', () => ({ apiClient: { get: async () => ({ data: [] }) } }))
+
 const { appStore, authStore } = vi.hoisted(() => ({
   appStore: {
     cachedPublicSettings: {} as Record<string, unknown>,
