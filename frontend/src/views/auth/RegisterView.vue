@@ -373,7 +373,7 @@
 import PublicAnnouncements from '@/components/common/PublicAnnouncements.vue'
 import { computed, ref, reactive, onMounted, onUnmounted, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { appAuthorizationRedirect } from '@/utils/embedded-url'
+import { registrationRedirect } from '@/utils/embedded-url'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
@@ -416,7 +416,7 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 
 const router = useRouter()
 const route = useRoute()
-const appRedirect = computed(() => appAuthorizationRedirect(route.query?.redirect))
+const appRedirect = computed(() => registrationRedirect(route.query?.redirect))
 const authStore = useAuthStore()
 const lotteryVisitLoading = ref(false)
 const lotteryInviteNotice = ref(''), lotteryInviteName = ref('')

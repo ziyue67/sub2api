@@ -123,7 +123,6 @@ FRONTEND_CRITICAL_VITEST := \
 	src/components/admin/operations/__tests__/SmartOpsNav.spec.ts \
 	src/components/layout/__tests__/AppSidebar.spec.ts \
 	src/components/layout/__tests__/CustomerNavigation.spec.ts \
-	src/components/layout/__tests__/CustomerSidebarSummary.spec.ts \
 	src/components/layout/__tests__/AppHeader.spec.ts \
 	src/components/account/__tests__/CreateAccountModal.autoBPS.spec.ts \
 	src/components/account/__tests__/EditAccountModal.autoBPS.spec.ts \
@@ -191,6 +190,7 @@ FRONTEND_CRITICAL_VITEST := \
 	src/views/auth/__tests__/LinuxDoCallbackView.spec.ts \
 	src/views/auth/__tests__/WechatCallbackView.spec.ts \
 	src/views/user/__tests__/PaymentView.spec.ts \
+	src/views/user/__tests__/CatfkRechargeView.spec.ts \
 	src/views/user/__tests__/PaymentResultView.spec.ts \
 	src/views/admin/orders/__tests__/AdminOrdersView.recoveryReview.spec.ts \
 	src/views/user/__tests__/ChannelStatusView.mode.spec.ts \

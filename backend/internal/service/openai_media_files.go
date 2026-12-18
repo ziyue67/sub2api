@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/tidwall/gjson"
 )
 
@@ -31,15 +32,18 @@ func (a *Account) supportsOpenAIFiles() bool {
 		a.SupportsOpenAIEndpointCapability(OpenAIEndpointCapabilityResponses)
 }
 
+// Use the same type list for the negative probe and the decoded block check.
+var openAIMediaFileTypes = []string{"input_audio", "input_video_reference", "video_read_call", "video_metadata_call"}
+
 // Unlike input_file/image, these new Responses parts can only reference
 // uploads made by this user via Files. Inspect message, tool and replay items.
 func openAIMediaFileIDs(body []byte) []string {
-	if !deepseekMayHaveFileID(body) {
+	if !deepseekMayHaveFileID(body, openAIMediaFileTypes...) {
 		return nil
 	}
 	var ids []string
 	visit := func(part gjson.Result) {
-		if deepseekFileBlockType(part, "input_audio", "input_video_reference", "video_read_call", "video_metadata_call") {
+		if deepseekFileBlockType(part, openAIMediaFileTypes...) {
 			eachFileField(part, "file_id", func(id gjson.Result) {
 				if id.Type != gjson.Null {
 					ids = append(ids, id.Str)
@@ -65,6 +69,9 @@ func openAIMediaFileIDs(body []byte) []string {
 }
 
 func (s *OpenAIGatewayService) BindOpenAIMediaFiles(ctx context.Context, userID int64, body []byte) (context.Context, error) {
+	if openaivideo.HasBridgeFileReference(body) {
+		return ctx, invalidFileRequest("Staged video requires non-streaming POST /v1/responses")
+	}
 	ids := openAIMediaFileIDs(body)
 	if len(ids) == 0 {
 		return ctx, nil
@@ -77,6 +84,9 @@ func (s *OpenAIGatewayService) BindOpenAIMediaFiles(ctx context.Context, userID 
 }
 
 func (s *OpenAIGatewayService) CheckOpenAIMediaFiles(ctx context.Context, key *APIKey, account *Account, body []byte) error {
+	if openaivideo.HasBridgeFileReference(body) {
+		return invalidFileRequest("Staged video requires non-streaming POST /v1/responses")
+	}
 	ids := openAIMediaFileIDs(body)
 	if len(ids) == 0 {
 		return nil

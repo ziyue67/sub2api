@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unsafe"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/openaivideo"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -120,6 +121,28 @@ func hostedWebSearchInflightEstimate(model string, body []byte) service.Inflight
 	return req
 }
 
+// videoReadInflightEstimate 为服务端多轮 video_read 循环估算在途预留输入（最多 5 轮 + 16 MiB 抽帧预算）。
+// Codex OAuth 转换在每轮转发前都会剥离客户端传入的 max_output_tokens，因此忽略客户端输出上限，统一按配置的默认输出估算。
+func videoReadInflightEstimate(model string, body []byte) service.InflightEstimateRequest {
+	var serviceTier, reasoningEffort string
+	if len(body) > 0 {
+		serviceTier = gjson.GetBytes(body, "service_tier").String()
+		if effort := service.CanonicalRequestedReasoningEffort(body, model); effort != nil {
+			reasoningEffort = *effort
+		}
+	}
+	return service.InflightEstimateRequest{
+		Model:              model,
+		BodyBytes:          len(body),
+		MaxTokens:          0,
+		Kind:               service.InflightEstimateToken,
+		Turns:              openaivideo.MaxInferenceTurns,
+		ExtraTurnBodyBytes: openaivideo.DefaultMaxTurnFrameBytes,
+		ServiceTier:        serviceTier,
+		ReasoningEffort:    reasoningEffort,
+	}
+}
+
 func inflightNoop() {}
 
 // reserveInflightBalance 在 CheckBillingEligibility 之后为余额模式请求登记在途预留。
@@ -144,8 +167,27 @@ func reserveInflightBalance(
 	if err != nil {
 		return inflightNoop, err
 	}
+	// Only a pinned HTTP subscription with no alternate balance route can
+	// bound personal liability at zero. Estimates (including Redis caps) and
+	// multi-turn WebSockets are never proof of a personal spending ceiling.
+	if lease := service.TeamRequestFromContext(ctx); lease.Personal() && req.Kind == service.InflightEstimateToken && personalSubscriptionOnly(apiKey, subscription) {
+		if err := lease.ReservePersonalCharge(ctx, apiKey.UserID, 0); err != nil {
+			done()
+			return inflightNoop, err
+		}
+	}
 	c.Request = c.Request.WithContext(ctx)
 	return done, nil
+}
+
+func personalSubscriptionOnly(key *service.APIKey, sub *service.UserSubscription) bool {
+	if key == nil || key.TeamID != nil || key.AgentPricing != nil || sub == nil || sub.ID <= 0 ||
+		key.UserID != sub.UserID || key.Group == nil || !key.Group.IsSubscriptionType() ||
+		key.Group.ID != sub.GroupID || key.Group.FallbackGroupID != nil || key.Group.FallbackGroupIDOnInvalidRequest != nil {
+		return false
+	}
+	ids := key.ConfiguredGroupIDs()
+	return len(ids) == 1 && ids[0] == sub.GroupID
 }
 
 // reserveInflightBalanceCtx 同 reserveInflightBalance，但返回携带预留句柄的新 context

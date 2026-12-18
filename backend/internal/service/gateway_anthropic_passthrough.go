@@ -92,6 +92,24 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		c.Set("anthropic_passthrough", true)
 		c.Set("anthropic_payload_passthrough", true)
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	readCtx := req.Context()
+	var disconnect context.CancelFunc
+	if !input.RequestStream && NonStreamDisconnectDrainFromContext(ctx) != nil {
+		// A failed client write can precede Request.Context cancellation. Either
+		// signal starts the same bounded drain; neither starts another POST.
+		clientCtx, notify := context.WithCancel(readCtx)
+		defer notify()
+		disconnect = notify
+		base, release := detachStreamUpstreamContext(clientCtx, false)
+		defer release()
+		attempt, cancel := pkghttputil.NewUpstreamAttemptContext(base, pkghttputil.DefaultUpstreamDrainTimeout)
+		defer cancel()
+		readCtx = attempt
+		req = req.WithContext(readCtx)
+	}
 	resp, err := s.httpUpstream.DoWithTLS(req, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 	s.rateLimitService.observeQualityResponse(req.Context(), account, resp, err)
 	if err != nil {
@@ -118,10 +136,15 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		return nil, errors.New("anthropic passthrough: empty response")
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// 会话拒答封禁是确定性会话级拒绝：记录屏蔽并返回清晰错误，
+	// 不原样透传后让旧 session 反复打上游。
+	if s.interceptAnthropicRefusalSessionBlocked(ctx, c, account, resp, input.Body) {
+		return nil, ErrAnthropicRefusalSessionBlocked
+	}
 	if input.Parsed != nil && input.Parsed.OnUpstreamAccepted != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		input.Parsed.OnUpstreamAccepted()
 	}
-	observed, relayErr := s.relayAnthropicPayload(ctx, resp, c, account, input.RequestStream, input.StartTime)
+	observed, relayErr := s.relayAnthropicPayloadWithDrain(readCtx, ctx, disconnect, resp, c, account, input.RequestStream, input.StartTime)
 	result := &ForwardResult{
 		RequestID: resp.Header.Get("x-request-id"), UpstreamHeaders: resp.Header,
 		Usage: *observed.usage, UsageUnavailable: observed.usageUnavailable,
@@ -135,7 +158,8 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		FirstTokenMs: observed.firstTokenMs, ClientDisconnect: observed.clientDisconnect,
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Error responses are already delivered verbatim and cannot become success usage.
+		// Error responses cannot become success usage, including after disconnect.
+		SetOpsUpstreamError(c, resp.StatusCode, "", "")
 		scheduleOllamaCloudUsageActivity(s.deferredService, account)
 		return result, fmt.Errorf("anthropic passthrough upstream status %d", resp.StatusCode)
 	}
@@ -320,6 +344,7 @@ func parseSSEUsagePassthrough(data string, usage *ClaudeUsage) {
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
 		if deltaUsage.Exists() {
+			usage.observeCompactionUsage(deltaUsage)
 			if v := deltaUsage.Get("input_tokens").Int(); v > 0 {
 				usage.InputTokens = int(v)
 			}
@@ -425,6 +450,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		}
 	}
 	normalizeAnthropicCompatiblePromptUsage(usageNode, usage)
+	usage.observeCompactionUsage(usageNode)
 	return usage
 }
 

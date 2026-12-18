@@ -33,6 +33,9 @@
       ".github/ci/go_tests.py",
       ".github/ci/go-test-weights.json"
     ],
+    "offline-controller": [
+      "deploy/lb-controller/**"
+    ],
     "integration-test": [
       "backend/**",
       ".github/scripts/ci-ubuntu-mirrors.sh",

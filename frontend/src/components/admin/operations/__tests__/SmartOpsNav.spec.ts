@@ -15,7 +15,7 @@ vi.mock('@/stores/auth', () => ({ useAuthStore: () => authFixture.store }))
 
 const smartOpsPaths = ['/admin/lottery', '/admin/auto-config', '/admin/priority-scheduling',
   '/admin/qqbot/overview', '/admin/channel-config', '/admin/account-quality', '/admin/controlled-experiments', '/admin/token-guard-v2', '/admin/pelican-tests', '/admin/group-cache-tests']
-const adminTabs = ['/admin/ai-ops', '/admin/usage-discount', '/admin/load-balancer', '/admin/collaboration']
+const adminTabs = ['/admin/ai-ops', '/admin/usage-discount', '/admin/load-balancer', '/admin/collaboration', '/admin/oauth-apps']
 
 async function mountAt(path: string) {
   const router = createRouter({
@@ -41,6 +41,25 @@ describe('SmartOpsNav', () => {
     const wrapper = await mountAt('/admin/lottery')
     expect(hrefs(wrapper)).toContain('/admin/lottery')
     expect(wrapper.find('[aria-current="page"]').text()).toBe('lottery.adminTitle')
+  })
+
+  it('keeps the current tab visible when the list changes on a narrow screen', async () => {
+    const wrapper = await mountAt('/admin/oauth-apps/')
+    const strip = wrapper.get('nav').element
+    const tab = wrapper.get('a[aria-current="page"]').element
+    expect(tab.getAttribute('href')).toBe('/admin/oauth-apps')
+    Object.defineProperties(strip, { clientWidth: { value: 320 }, scrollWidth: { value: 1200 } })
+    strip.getBoundingClientRect = () => new DOMRect(20, 0, 320, 44)
+    tab.getBoundingClientRect = () => new DOMRect(720, 0, 100, 36)
+    useAdminSettingsStore().setRequestCaptureEnabledLocal(true)
+    await nextTick()
+    expect(strip.scrollLeft).toBeGreaterThan(0)
+    const left = strip.scrollLeft
+    tab.getBoundingClientRect = () => new DOMRect(130, 0, 100, 36)
+    useAdminSettingsStore().setRequestCaptureEnabledLocal(false)
+    await nextTick()
+    expect(strip.scrollLeft).toBe(left)
+    wrapper.unmount()
   })
 
   it('keeps credential operations and hides request capture while the feature is off', async () => {

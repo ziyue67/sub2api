@@ -799,6 +799,8 @@ func (r *AccountSelectionResult) ProfitGateActive() bool {
 type ClaudeUsage struct {
 	CacheCreation5mPresent     bool `json:"-"`
 	CacheCreation1hPresent     bool `json:"-"`
+	compaction                 *anthropicCompactionUsage
+	compactionTopPending       bool
 	antiDistillationCacheKnown bool
 	antiDistillationCacheRead  int
 	antiDistillationInvalid    bool

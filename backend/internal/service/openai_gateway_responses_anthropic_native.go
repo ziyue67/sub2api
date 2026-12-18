@@ -169,8 +169,9 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 	var finalResp *apicompat.AnthropicResponse
 	var usage ClaudeUsage
 	resultWithUsage := func() *OpenAIForwardResult {
+		billingUsage, billingSteps, compactionTop := claudeUsageForOpenAIBilling(&usage)
 		result := &OpenAIForwardResult{RequestID: requestID, UpstreamHeaders: resp.Header,
-			Usage: claudeUsageToOpenAIUsage(&usage), WebSearchCalls: usage.WebSearchRequests, UsageUnavailable: !streamStatus.usageSeen, Model: originalModel, BillingModel: billingModel,
+			Usage: billingUsage, TurnUsages: billingSteps, anthropicCompactionTop: compactionTop, WebSearchCalls: usage.WebSearchRequests, UsageUnavailable: !streamStatus.usageSeen, Model: originalModel, BillingModel: billingModel,
 			UpstreamModel: upstreamModel, UpstreamEndpoint: "/v1/messages", ReasoningEffort: reasoningEffort,
 			Stream: false, ClientDisconnect: streamStatus.clientDisconnected, Duration: time.Since(startTime)}
 		applyObservedUpstreamResponseModel(c, result)
@@ -197,7 +198,7 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 			}
 			return resultWithUsage(), writeNativeAnthropicSemanticFailure(c, []byte(payload), originalModel)
 		}
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
 		if event.Type == "message_stop" {
 			continue
 		}
@@ -273,10 +274,11 @@ func (s *OpenAIGatewayService) handleResponsesBufferedFromNativeAnthropic(
 		c.JSON(http.StatusOK, responsesResp)
 	}
 
+	billingUsage, billingSteps, compactionTop := claudeUsageForOpenAIBilling(&usage)
 	result := &OpenAIForwardResult{
-		RequestID:        requestID,
-		UpstreamHeaders:  resp.Header,
-		Usage:            claudeUsageToOpenAIUsage(&usage),
+		RequestID:       requestID,
+		UpstreamHeaders: resp.Header,
+		Usage:           billingUsage, TurnUsages: billingSteps, anthropicCompactionTop: compactionTop,
 		WebSearchCalls:   usage.WebSearchRequests,
 		UsageUnavailable: !streamStatus.usageSeen,
 		Model:            originalModel,
@@ -330,16 +332,16 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 
 	var usage ClaudeUsage
 	var firstTokenMs *int
-	firstChunk := true
 
 	streamStatus := newAnthropicCompatStream(s.cfg, c, resp, "native anthropic adapter", requestID)
 	defer streamStatus.stop()
 
 	resultWithUsage := func() *OpenAIForwardResult {
+		billingUsage, billingSteps, compactionTop := claudeUsageForOpenAIBilling(&usage)
 		result := &OpenAIForwardResult{
-			RequestID:        requestID,
-			UpstreamHeaders:  resp.Header,
-			Usage:            claudeUsageToOpenAIUsage(&usage),
+			RequestID:       requestID,
+			UpstreamHeaders: resp.Header,
+			Usage:           billingUsage, TurnUsages: billingSteps, anthropicCompactionTop: compactionTop,
 			WebSearchCalls:   usage.WebSearchRequests,
 			UsageUnavailable: !streamStatus.usageSeen,
 			Model:            originalModel,
@@ -360,11 +362,6 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 	// WithoutCancel 且 http.Client 无整体 Timeout，无此界限则 scanner.Scan()
 	// 永久阻塞（见 anthropic native pump 文件注释）。
 	processAnthropicEvent := func(event *apicompat.AnthropicStreamEvent) {
-		if firstChunk {
-			firstChunk = false
-			ms := int(time.Since(startTime).Milliseconds())
-			firstTokenMs = &ms
-		}
 
 		if event.Type == "message_delta" && event.Usage != nil {
 			mergeAnthropicUsage(&usage, *event.Usage)
@@ -427,7 +424,11 @@ func (s *OpenAIGatewayService) handleResponsesStreamingFromNativeAnthropic(
 			}
 			return resultWithUsage(), writeNativeAnthropicSemanticFailure(c, []byte(payload), originalModel)
 		}
-		streamStatus.observe(&event, payload)
+		streamStatus.observeWithUsage(&event, payload, &usage)
+		if firstTokenMs == nil && (streamStatus.sawMessageStart || streamStatus.semanticContent) {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
 		if event.Type == "message_stop" {
 			continue
 		}

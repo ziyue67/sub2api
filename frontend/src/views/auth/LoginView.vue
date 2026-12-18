@@ -232,7 +232,7 @@
 import PublicAnnouncements from '@/components/common/PublicAnnouncements.vue'
 import { computed, ref, reactive, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { appAuthorizationRedirect } from '@/utils/embedded-url'
+import { registrationRedirect } from '@/utils/embedded-url'
 import { useI18n } from 'vue-i18n'
 import { AuthLayout } from '@/components/layout'
 import LinuxDoOAuthSection from '@/components/auth/LinuxDoOAuthSection.vue'
@@ -268,7 +268,7 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 // ==================== Router & Stores ====================
 
 const router = useRouter()
-const appRedirect = computed(() => appAuthorizationRedirect(router.currentRoute?.value?.query?.redirect))
+const appRedirect = computed(() => registrationRedirect(router.currentRoute?.value?.query?.redirect))
 const authStore = useAuthStore()
 const appStore = useAppStore()
 

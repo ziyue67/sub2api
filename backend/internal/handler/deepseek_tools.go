@@ -173,6 +173,9 @@ func (h *OpenAIGatewayHandler) DeepseekTools(c *gin.Context, endpoint string) {
 	}
 	apiKey, _ := middleware2.GetAPIKeyFromContext(c)
 	subject, _ := middleware2.GetAuthSubjectFromContext(c)
+	if h.handleStagedVideoFileRoute(c, endpoint) {
+		return
+	}
 	write, writeSlotError := h.deepseekToolsErrorWriters(c, endpoint)
 	reqLog := requestLogger(c, "handler.openai_gateway.deepseek_tools", zap.String("endpoint", endpoint))
 	anthropicFiles := strings.HasPrefix(endpoint, "files_") && service.IsDeepseekFilesAnthropicRequest(c)
@@ -223,6 +226,11 @@ func (h *OpenAIGatewayHandler) DeepseekTools(c *gin.Context, endpoint string) {
 		write(c, int(e.Code), e.Reason, e.Message)
 		return
 	}
+	// A dedicated OAuth-only group may use standard multipart uploads as-is.
+	// Native Files and DeepSeek keep ownership in mixed groups by default.
+	if platform == service.PlatformOpenAI && endpoint == "files_create" && h.maybeStageVideoUpload(c, apiKey, body) {
+		return
+	}
 	request, err := h.gatewayService.PrepareDeepseekToolsRequest(c.Request.Context(), c, apiKey.UserID, endpoint, body, c.GetHeader("Content-Type"))
 	if err != nil {
 		e := infraerrors.FromError(err)
@@ -263,6 +271,9 @@ func (h *OpenAIGatewayHandler) DeepseekTools(c *gin.Context, endpoint string) {
 	}
 
 	ctx := request.SchedulingContext(c.Request.Context(), apiKey)
+	if platform == service.PlatformOpenAI && endpoint == "files_create" {
+		ctx = h.gatewayService.WithOpenAIFileUpload(ctx)
+	}
 	failed := map[int64]struct{}{}
 	var last *service.UpstreamFailoverError
 	for switches := 0; switches <= h.maxAccountSwitches; switches++ {

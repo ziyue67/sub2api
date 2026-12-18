@@ -545,6 +545,11 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// 8. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, upstreamMsg, completeErrorBody := s.readOpenAIUpstreamErrorWithCompleteness(resp)
+		if completeErrorBody {
+			if failure := s.observeMediaRejection(ctx, c, account, responsesBody, resp.StatusCode, resp.Header, respBody, true); failure != nil {
+				return nil, failure
+			}
+		}
 		if !agentIdentityTaskRecoveryWasTried(ctx) && s.isAgentIdentityAccount(ctx, account) && isAgentIdentityTaskInvalidHTTPResponse(resp.StatusCode, respBody) {
 			expectedTaskID := account.GetCredential("task_id")
 			if err := s.recoverAgentIdentityTask(ctx, account, expectedTaskID); err != nil {
@@ -1010,6 +1015,16 @@ func (s *OpenAIGatewayService) newOpenAICompatBufferedReadFailoverError(
 	return failoverErr
 }
 
+// An assistant role starts the upstream clock, but cannot commit delivery.
+func openAIChatChunkStartsTTFT(chunk apicompat.ChatCompletionsChunk) bool {
+	for _, choice := range chunk.Choices {
+		if choice.Delta.Role != "" {
+			return true
+		}
+	}
+	return openAIChatChunkHasOutput(chunk)
+}
+
 // openAIChatChunkHasOutput excludes role, finish and usage metadata. Tool
 // identity is useful output too: once emitted, replay could duplicate a call.
 func openAIChatChunkHasOutput(chunk apicompat.ChatCompletionsChunk) bool {
@@ -1228,6 +1243,10 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 			return true
 		}
 
+		if firstTokenMs == nil && openAIResponseStartsThinking(event.Type) {
+			ms := int(time.Since(startTime).Milliseconds())
+			firstTokenMs = &ms
+		}
 		chunks := apicompat.ResponsesEventToChatChunks(&event, state)
 		if firstTokenMs == nil {
 			for _, chunk := range chunks {

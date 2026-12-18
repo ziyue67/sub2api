@@ -246,10 +246,36 @@ func isBareUpstreamRequestFailedBody(respBody []byte) bool {
 	return strings.Contains(msg, "upstream request failed")
 }
 
+// isNoAvailableAccountsBody 识别中转型上游在自身号池无可用账号时回的 400：
+// 错误信息含 "No available accounts"。这是明确的账号池级故障而非请求参数错误，
+// 同一份请求换一个账号通常能成功；若按 400 直接透传，下游也无法兜底重试。
+// 因此该类 400 无条件触发 failover，不依赖 gateway.failover_on_400 开关。
+// 只匹配结构化错误信息字段，避免回显的请求内容误触发；纯文本响应才扫全文。
+// IsNoAvailableAccountsBody 是 isNoAvailableAccountsBody 的导出版本，供 handler
+// 在 failover 耗尽时把最终响应映射为 503 而非透传上游 400。
+func IsNoAvailableAccountsBody(respBody []byte) bool {
+	return isNoAvailableAccountsBody(respBody)
+}
+
+func isNoAvailableAccountsBody(respBody []byte) bool {
+	if len(respBody) == 0 {
+		return false
+	}
+	match := func(v string) bool {
+		return strings.Contains(strings.ToLower(v), "no available accounts")
+	}
+	for _, path := range []string{"error.message", "response.error.message", "message"} {
+		if match(gjson.GetBytes(respBody, path).String()) {
+			return true
+		}
+	}
+	return !gjson.ValidBytes(respBody) && match(string(respBody))
+}
+
 func (s *GatewayService) shouldFailoverOn400(respBody []byte) bool {
 	// 只对"可能是兼容性差异导致"的 400 允许切换，避免无意义重试。
 	// 默认保守：无法识别则不切换。
-	if isBareUpstreamRequestFailedBody(respBody) {
+	if isBareUpstreamRequestFailedBody(respBody) || isNoAvailableAccountsBody(respBody) {
 		return true
 	}
 	msg := strings.ToLower(strings.TrimSpace(extractUpstreamErrorMessage(respBody)))
@@ -825,7 +851,7 @@ func (u *ClaudeUsage) hasObservedTokens() bool {
 	if u == nil {
 		return false
 	}
-	return u.InputTokens > 0 || u.OutputTokens > 0 ||
+	return u.compaction != nil || u.InputTokens > 0 || u.OutputTokens > 0 ||
 		u.CacheCreationInputTokens > 0 || u.CacheReadInputTokens > 0 ||
 		u.CacheCreation5mTokens > 0 || u.CacheCreation1hTokens > 0 ||
 		u.ImageOutputTokens > 0 || u.WebSearchRequests > 0
@@ -1132,7 +1158,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 		if !known {
 			return []string{strings.Join(lines, "\n") + "\n\n"}, "", false, nil, nil
 		}
-		status.observe(&decoded, dataLine)
+		status.observeWithUsage(&decoded, dataLine, usage)
 		if decoded.Type == "error" {
 			return nil, dataLine, false, nil, &sseStreamErrorEventError{RawData: dataLine}
 		}
@@ -1435,7 +1461,7 @@ func (s *GatewayService) handleStreamingResponse(ctx context.Context, resp *http
 			return err
 		}
 		if data != "" {
-			if firstTokenMs == nil && status.semanticContent {
+			if firstTokenMs == nil && (status.sawMessageStart || status.semanticContent) {
 				ms := int(time.Since(startTime).Milliseconds())
 				firstTokenMs = &ms
 			}
@@ -1645,6 +1671,9 @@ func (s *GatewayService) parseSSEUsage(data string, usage *ClaudeUsage) {
 		return
 	}
 
+	if event["type"] == "message_delta" {
+		usage.observeCompactionUsage(gjson.Get(data, "usage"))
+	}
 	if patch := s.extractSSEUsagePatch(event); patch != nil {
 		mergeSSEUsagePatch(usage, patch)
 	}
@@ -1989,6 +2018,13 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 		}
 	}
 
+	if IsForceCacheBilling(ctx) && response.Usage.InputTokens > 0 {
+		body, err = classifyAnthropicResponseInputAsCacheRead(body, &response.Usage)
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// 如果有模型映射，替换响应中的model字段
 	if originalModel != mappedModel {
 		body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
@@ -2009,6 +2045,7 @@ func (s *GatewayService) handleNonStreamingResponse(ctx context.Context, resp *h
 	// 写入响应
 	c.Data(resp.StatusCode, contentType, body)
 
+	rawUsage.observeCompactionUsage(gjson.GetBytes(body, "usage"))
 	return &rawUsage, nil
 }
 

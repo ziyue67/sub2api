@@ -74,6 +74,26 @@ export function resolveCcSwitchImportConfig(
         endpoint: withoutTrailingSlashes(baseUrl.trim()),
         model: OPENAI_CC_SWITCH_CODEX_MODEL
       }
+    case 'composite':
+      // Composite keys serve /v1/messages, /v1/responses and /v1beta, so the
+      // client chosen in the import dialog decides the CC Switch app.
+      if (clientType === 'gemini') {
+        return {
+          app: 'gemini',
+          endpoint: baseUrl
+        }
+      }
+      if (clientType === 'codex-http' || clientType === 'codex-websocket') {
+        return {
+          app: 'codex',
+          endpoint: withoutTrailingSlashes(baseUrl),
+          model: OPENAI_CC_SWITCH_CODEX_MODEL
+        }
+      }
+      return {
+        app: 'claude',
+        endpoint: baseUrl
+      }
     case 'gemini':
       return {
         app: 'gemini',
@@ -122,6 +142,13 @@ export function buildCcSwitchImportDeeplink(input: CcSwitchImportDeeplinkInput):
     const transport = input.clientType === 'codex-http' || input.clientType === 'codex-websocket'
       ? `supports_websockets = ${input.clientType === 'codex-websocket'}\n`
       : ''
+    // Embed TOML rather than a query parameter: service_tier is a root setting.
+    // CC Switch v4.0.25 still drops this field from imported TOML; its
+    // deeplink/codex_link.rs whitelist uses ROW_TOP_FIELDS + CODEX_EXCLUSIVE_TOP.
+    // Authenticate with the provider's own bearer token. requires_openai_auth makes
+    // Codex take credentials from its OpenAI login store: a ChatGPT login sends a
+    // ChatGPT token, and a missing stored key skips the model_catalog_url fetch,
+    // leaving the model picker empty. CC Switch refills this value with apiKey.
     const model = escapeTomlBasicString(config.model ?? OPENAI_CC_SWITCH_CODEX_MODEL)
     const toml = `model_provider = "sub2api"
 model = "${model}"

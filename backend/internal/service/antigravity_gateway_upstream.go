@@ -14,6 +14,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // ForwardUpstream 使用 base_url + /v1/messages + 双 header 认证透传上游 Claude 请求
@@ -343,6 +344,9 @@ func (s *AntigravityGatewayService) extractSSEUsage(line string, usage *ClaudeUs
 		}
 	} else {
 		u, _ = event["usage"].(map[string]any)
+		if eventType == "message_delta" {
+			usage.observeCompactionUsage(gjson.Get(dataStr, "usage"))
+		}
 	}
 	if u == nil {
 		return
@@ -379,6 +383,7 @@ func (s *AntigravityGatewayService) extractClaudeUsage(body []byte) *ClaudeUsage
 		return usage
 	}
 	if u, ok := resp["usage"].(map[string]any); ok {
+		usage.observeCompactionUsage(gjson.GetBytes(body, "usage"))
 		if v, ok := u["input_tokens"].(float64); ok {
 			usage.InputTokens = int(v)
 		}
