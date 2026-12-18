@@ -268,6 +268,21 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 
+	// 会话拒答封禁屏蔽：上游已封禁该会话时本地直接拒绝，
+	// 不选号、不打上游，避免旧 session 重试反复产生上游费用。
+	h.gatewayService.BindAnthropicRefusalSession(c.Request.Context(), c, originalDecodedPayload)
+	rejectBlockedSession := func() bool {
+		if h.gatewayService.FindAnthropicRefusalSessionBlocked(c.Request.Context(), apiKey.ID, c, originalDecodedPayload) == "" {
+			return false
+		}
+		reqLog.Info("gateway.anthropic_refusal_session_blocked_local_reject", zap.String("model", reqModel))
+		service.WriteAnthropicRefusalSessionBlocked(c)
+		return true
+	}
+	if rejectBlockedSession() {
+		return
+	}
+
 	// Track if we've started streaming (for error handling)
 	streamStarted := false
 
@@ -395,6 +410,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	if platform == service.PlatformGemini {
 		fs := NewFailoverState(h.maxAccountSwitchesGemini, hasBoundSession)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 
 		// 单账号分组首次 503 就不设模型限流标记，避免设 29s 限流导致后续请求连续快速失败；
 		// 是否单账号分组在 antigravity 账号遇到 503 或模型限流预检查时才判定。
@@ -669,7 +685,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 			// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 			// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-			forceCacheBilling := fs.ForceCacheBilling
+			forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 			service.ConfirmGroupRouteServed(c.Request.Context(), apiKey)
 			quotaPlatform := service.QuotaPlatform(c.Request.Context(), apiKey)
 			sessionID := service.ExtractClientSessionID(c)
@@ -765,6 +781,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 	for {
 		fs := NewFailoverState(h.maxAccountSwitches, hasBoundSession)
+		fs.SetBoundAccountID(sessionBoundAccountID)
 		var lastPolicyFailure compositePoolAttemptPolicyFailure
 		retryWithFallback := false
 		retryWithGroupRoute := false
@@ -1177,6 +1194,15 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			// 注入回调到 ParsedRequest：使用外层 wrapper 以便提前清理 AfterFunc
 			attemptParsedReq.OnUpstreamAccepted = queueRelease
 			// ===== 用户消息串行队列 END =====
+			if rejectBlockedSession() {
+				if queueRelease != nil {
+					queueRelease()
+				}
+				if accountReleaseFunc != nil {
+					accountReleaseFunc()
+				}
+				return
+			}
 
 			attemptChannelMapping := schedChannelMapping
 			if isPoolAttempt {
@@ -1216,7 +1242,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if fs.SwitchCount > 0 {
 				requestCtx = service.WithAccountSwitchCount(requestCtx, fs.SwitchCount, h.metadataBridgeEnabled())
 			}
-			if fs.ForceCacheBilling {
+			if fs.ForceCacheBillingFor(account.ID) {
 				requestCtx = service.WithForceCacheBilling(requestCtx)
 			}
 			// 池请求的 attempt 局部 ctx 携带选中平台（不写回 c.Request）：forward 内的
@@ -1356,14 +1382,10 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 			if service.IsUpstreamModerationDenied(err) {
 				return
 			}
-			if delegated {
-				h.recordDelegatedCyberPolicyIfMarked(c, currentAPIKey, account, currentSubscription, reqModel, err != nil, attemptBody, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
-			}
 
 			// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
 			// 错误路径共用：后者若不入账，上游已计量的请求会完全漏记漏计费（#5148）。
 			submitForwardUsage := func(result *service.ForwardResult) {
-				logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 				if delegatedResult != nil {
 					quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
 					if isPoolAttempt {
@@ -1392,24 +1414,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 				}
 
 				h.apiKeyService.ObserveClaudeGroupAntiDistillationUsage(c.Request.Context(), currentAPIKey, account, result, err, body)
-				if delegatedResult != nil {
-					quotaPlatform := service.QuotaPlatform(c.Request.Context(), currentAPIKey)
-					if isPoolAttempt {
-						quotaPlatform = service.QuotaPlatform(attemptPolicy.AttemptCtx, currentAPIKey)
-					}
-					h.submitDelegatedOpenAIUsage(c, delegatedOpenAIUsage{
-						Result:             delegatedResult,
-						APIKey:             currentAPIKey,
-						Account:            account,
-						Subscription:       currentSubscription,
-						QuotaPlatform:      quotaPlatform,
-						PricingAt:          pricingAt,
-						RequestPayloadHash: service.HashUsageRequestPayload(attemptBody),
-						ChannelUsageFields: clientRequestedUsageFields(c, billingChannelMapping, reqModel, delegatedResult.UpstreamModel),
-						LogComponent:       "handler.gateway.messages",
-					})
-					return
-				}
+				logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 				// 捕获请求信息（用于异步记录，避免在 goroutine 中访问 gin.Context）
 				userAgent := c.GetHeader("User-Agent")
 				clientIP := ip.GetClientIP(c)
@@ -1433,7 +1438,7 @@ func (h *GatewayHandler) Messages(c *gin.Context) {
 
 				// 使用量记录通过有界 worker 池提交，避免请求热路径创建无界 goroutine。
 				// ForceCacheBilling 提前拍成标量，避免 worker 闭包保活 failover 状态里的响应体。
-				forceCacheBilling := fs.ForceCacheBilling
+				forceCacheBilling := fs.ForceCacheBillingFor(account.ID)
 				if err == nil {
 					service.ConfirmGroupRouteServed(c.Request.Context(), currentAPIKey)
 				}
@@ -2495,6 +2500,13 @@ func (h *GatewayHandler) handleConcurrencyError(c *gin.Context, err error, slotT
 func (h *GatewayHandler) handleFailoverExhausted(c *gin.Context, failoverErr *service.UpstreamFailoverError, platform string, streamStarted bool) {
 	statusCode := failoverErr.StatusCode
 	responseBody := failoverErr.ResponseBody
+	// 上游无可用账号以 400 返回、且所有候选都已耗尽时，最终返回 503
+	// api_error，绝不把上游 400 透传给客户（下游按 400 不会兜底重试）。
+	if statusCode == http.StatusBadRequest && service.IsNoAvailableAccountsBody(responseBody) {
+		service.SetOpsUpstreamError(c, statusCode, service.ExtractUpstreamErrorMessage(responseBody), "")
+		h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
+		return
+	}
 	if service.IsOpenAISilentRefusalErrorBody(responseBody) {
 		service.SetOpsUpstreamError(c, statusCode, service.OpenAISilentRefusalClientMessage(), "")
 		h.handleStreamingAwareError(c, http.StatusBadGateway, "upstream_error", service.OpenAISilentRefusalClientMessage(), streamStarted)
@@ -3182,6 +3194,10 @@ func (h *GatewayHandler) maybeLogCompatibilityFallbackMetrics(reqLog *zap.Logger
 }
 
 func (h *GatewayHandler) submitUsageRecordTask(parent context.Context, task service.UsageRecordTask) {
+	if service.TeamRequestFromContext(parent).Personal() {
+		h.submitMandatoryUsageRecordTask(parent, task)
+		return
+	}
 	if task == nil {
 		return
 	}

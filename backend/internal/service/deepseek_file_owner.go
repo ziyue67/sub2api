@@ -81,14 +81,23 @@ func deepseekFileBlockType(block gjson.Result, types ...string) bool {
 	return matches
 }
 
-// A negative result only rules out file_id keys; it is not JSON validation or
-// ownership evidence. Fall back on any escape (including malformed JSON) so
-// escaped keys retain the existing parser's semantics. Check every ASCII case
-// variant without allocating a lowercase copy of a potentially large body.
-func deepseekMayHaveFileID(body []byte) bool {
-	if bytes.IndexByte(body, '\\') >= 0 {
+// Only rule out references. A possible match still needs the full traversal and
+// ownership checks. Ordinary escaped tool output cannot hide file_id or the
+// optional, case-sensitive ASCII block types. Escaped letters and '_' can.
+func deepseekMayHaveFileID(body []byte, blockTypes ...string) bool {
+	if JSONMayEscapePlainASCII(body) {
 		return true
 	}
+	if !containsLiteralFileID(body) {
+		return false
+	}
+	return len(blockTypes) == 0 || slices.ContainsFunc(blockTypes, func(kind string) bool {
+		return bytes.Contains(body, []byte(kind))
+	})
+}
+
+// Match every ASCII case variant without lowercasing the whole body.
+func containsLiteralFileID(body []byte) bool {
 	for offset := 0; offset < len(body); {
 		i := bytes.IndexByte(body[offset:], '_')
 		if i < 0 {
@@ -211,9 +220,10 @@ func lookupDeepseekFileBinding(ctx context.Context, cache GatewayCache, userID i
 type deepseekFileAccountKey struct{}
 
 type deepseekReferences struct {
-	userID  int64
-	ids     []string
-	binding deepseekFileBinding
+	userID                int64
+	ids                   []string
+	binding               deepseekFileBinding
+	legacyMaxOutputTokens int
 }
 type deepseekReferencesKey struct{}
 
@@ -278,9 +288,14 @@ func (s *OpenAIGatewayService) PrepareDeepseekFileIngress(ctx context.Context, p
 	}
 	view := parseRawJSONView(body)
 	fileView := view
+	var legacyMaxOutputTokens int
 	if protocol == APIProtocolResponses && hasTopLevelJSONViewField(view, "messages") {
 		if len(deepseekFileIDsFromView(view, APIProtocolChatCompletions)) > 0 {
-			normalized, _, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
+			var originalMaxOutputTokens int
+			normalized, _, err := normalizeResponsesLegacyIngress(body, legacyResponsesIngressOptions{
+				minOutputTokens:         configuredMinOutputTokens(s.cfg),
+				originalMaxOutputTokens: &originalMaxOutputTokens,
+			})
 			if err != nil {
 				return ctx, body, invalidFileRequest("Invalid legacy Responses file input")
 			}
@@ -292,6 +307,7 @@ func (s *OpenAIGatewayService) PrepareDeepseekFileIngress(ctx context.Context, p
 			}
 			if !hasDeepSeekCatalog(body) && !deepSeekChatWebHistory(body) {
 				body = normalized
+				legacyMaxOutputTokens = originalMaxOutputTokens
 			}
 		}
 	}
@@ -302,7 +318,7 @@ func (s *OpenAIGatewayService) PrepareDeepseekFileIngress(ctx context.Context, p
 	if len(ids) == 0 {
 		return ctx, body, nil
 	}
-	ref := deepseekReferences{userID: userID, ids: ids}
+	ref := deepseekReferences{userID: userID, ids: ids, legacyMaxOutputTokens: legacyMaxOutputTokens}
 	if platform == PlatformDeepseek {
 		var err error
 		ref.binding, err = lookupDeepseekFileBinding(ctx, s.cache, userID, ids)

@@ -1663,7 +1663,8 @@ func TestProxyOpenAIWSHTTPBridgeTurnDisconnectedBeforeOutputDoesNotFailOver(t *t
 			for _, message := range writes {
 				require.JSONEq(t, `{"type":"keepalive"}`, string(message))
 			}
-			require.Nil(t, result.FirstTokenMs)
+			require.NotNil(t, result.FirstTokenMs, "the drained attempt received response.created")
+			require.Nil(t, result.FirstActualContentMs, "neither created nor a heartbeat carries model content")
 			if tc.wantTerminal {
 				require.NoError(t, err)
 				require.Equal(t, "response.failed", result.UpstreamTerminalEvent)

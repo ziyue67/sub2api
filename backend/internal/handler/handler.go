@@ -67,6 +67,7 @@ type Handlers struct {
 	UsageRecords     *UsageRecordsHandler
 	VideoTask        *VideoTaskHandler
 	Redeem           *RedeemHandler
+	Catfk            *CatfkHandler
 	Subscription     *SubscriptionHandler
 	Announcement     *AnnouncementHandler
 	ChannelMonitor   *ChannelMonitorUserHandler

@@ -16,7 +16,6 @@ package service
 // 关闭 resp.Body 解除阻塞的读并结束排水。
 
 import (
-	"bufio"
 	"errors"
 	"io"
 	"time"
@@ -49,7 +48,11 @@ type anthropicNativeLinePump struct {
 }
 
 // newAnthropicNativeLinePump 启动泵 goroutine；调用方 defer pump.stop()。
-func newAnthropicNativeLinePump(scanner *bufio.Scanner, interval time.Duration, configs ...*config.Config) *anthropicNativeLinePump {
+func newAnthropicNativeLinePump(scanner interface {
+	Scan() bool
+	Text() string
+	Err() error
+}, interval time.Duration, configs ...*config.Config) *anthropicNativeLinePump {
 	var cfg *config.Config
 	if len(configs) > 0 {
 		cfg = configs[0]
@@ -66,13 +69,14 @@ func newAnthropicNativeLinePump(scanner *bufio.Scanner, interval time.Duration, 
 	go func() {
 		defer close(p.events)
 		for scanner.Scan() {
-			if !p.queueBudget.acquire(len(scanner.Bytes()), p.done) {
+			line := scanner.Text()
+			if !p.queueBudget.acquire(len(line), p.done) {
 				return
 			}
 			select {
-			case p.events <- anthropicNativeLineEvent{line: scanner.Text()}:
+			case p.events <- anthropicNativeLineEvent{line: line}:
 			case <-p.done:
-				p.queueBudget.release(len(scanner.Bytes()))
+				p.queueBudget.release(len(line))
 				return
 			}
 		}

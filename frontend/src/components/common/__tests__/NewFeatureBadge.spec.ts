@@ -23,6 +23,8 @@ describe('NewFeatureBadge', () => {
 
 
   it.each([
+    ['Codex video reads', NEW_FEATURE_NOTICES.codexVideoReadBridge],
+    ['Codex video audio', NEW_FEATURE_NOTICES.codexVideoReadAudio],
     ['company teams and white label subsites', NEW_FEATURE_NOTICES.companyCollaboration],
     ["Ollama Cloud", NEW_FEATURE_NOTICES.ollamaCloudPlatform],
     ["Composite account pool", NEW_FEATURE_NOTICES.compositeAccountPool],
@@ -44,6 +46,7 @@ describe('NewFeatureBadge', () => {
     ['usageUsernameColumn', NEW_FEATURE_NOTICES.usageUsernameColumn],
     ['managementMCP', NEW_FEATURE_NOTICES.managementMCP],
     ['OAuth applications', NEW_FEATURE_NOTICES.oauthApplications],
+    ['OAuth application icons', NEW_FEATURE_NOTICES.oauthAppIcons],
     ['imageSafetyRecords', NEW_FEATURE_NOTICES.imageSafetyRecords],
     ['API key multi-group site policy', NEW_FEATURE_NOTICES.apiKeyMultiGroupPolicy],
     ['admin key full access', NEW_FEATURE_NOTICES.adminKeyFullAccess],
@@ -76,6 +79,7 @@ describe('NewFeatureBadge', () => {
     ['account balance notification', NEW_FEATURE_NOTICES.accountOpsBalanceNotification],
     ['OpenAI cache write TTL', NEW_FEATURE_NOTICES.openaiCacheWriteTTL12h],
     ['model whitelist sync', NEW_FEATURE_NOTICES.modelWhitelistAutoSync],
+    ['native Catfk recharge', NEW_FEATURE_NOTICES.catfkRecharge],
     ['EasyPay refund code', NEW_FEATURE_NOTICES.easyPayRefundSuccessCode],
     ['payment provider fees', NEW_FEATURE_NOTICES.paymentProviderFees],
     ['settings save dock', NEW_FEATURE_NOTICES.settingsSaveDock],
@@ -100,11 +104,17 @@ describe('NewFeatureBadge', () => {
     ['400 encrypted history recovery', NEW_FEATURE_NOTICES.openai400OmitEncryptedHistory],
     ['managed IP whitelist', NEW_FEATURE_NOTICES.ipRiskManagedWhitelist],
     ['IP access records tab', NEW_FEATURE_NOTICES.ipRiskAccessRecords],
+    ['team workspace', NEW_FEATURE_NOTICES.teamWorkspace],
+    ['team member policy', NEW_FEATURE_NOTICES.teamMemberPolicy],
+    ['team access requests', NEW_FEATURE_NOTICES.teamRequests],
+    ['team activity', NEW_FEATURE_NOTICES.teamActivity],
+    ['team reporting', NEW_FEATURE_NOTICES.teamReports],
   ])('keeps %s dismissal shared and persistent across feature announcements', async (_feature, noticeId) => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useNewFeatureNoticeStore()
-    const oldId = NEW_FEATURE_NOTICES.vipAutoCredit
+    const oldId = noticeId === NEW_FEATURE_NOTICES.oauthAppIcons
+      ? NEW_FEATURE_NOTICES.oauthApplications : NEW_FEATURE_NOTICES.vipAutoCredit
     store.dismiss(41, oldId)
     const i18n = createI18n({ legacy: false, locale: 'zh', messages: { zh: zhCommon } })
     const badge = () => mount(NewFeatureBadge, {

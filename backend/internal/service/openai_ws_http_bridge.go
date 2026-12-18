@@ -682,6 +682,9 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			body = liteBody
 		}
 	}
+	if body, err = compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account, body); err != nil {
+		return nil, fmt.Errorf("normalize http bridge additional_tools ids: %w", err)
+	}
 
 	// store=false cannot carry a provider-side response pointer over HTTP.
 	// The ingress has reconstructed this same bridge's history; retain an immutable
@@ -869,9 +872,14 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 			break
 		}
 
-		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
+		respBody, readErr := io.ReadAll(io.LimitReader(resp.Body, openAIWSHTTPBridgeErrorBodyLimitBytes))
 		_ = resp.Body.Close()
 		markOpenAICyberPolicyEvent(c, respBody, resp.StatusCode, nil)
+		if readErr == nil && len(respBody) < openAIWSHTTPBridgeErrorBodyLimitBytes {
+			if failure := s.observeMediaRejection(ctx, c, account, body, resp.StatusCode, resp.Header, respBody, turn == 1 && !strictSession && !preserveAgentHistory); failure != nil && failure.ShouldRetryNextAccount() {
+				return nil, failure
+			}
+		}
 		if resp.StatusCode == http.StatusBadRequest &&
 			extractUpstreamErrorCode(respBody) == openAIWSFallbackReasonInvalidEncryptedContent {
 			s.markOpenAIWSInvalidEncryptedContentLineageFromPayload(
@@ -1457,4 +1465,23 @@ func resolveGrokWSUpstreamModel(account *Account, body []byte, originalModel str
 func (s *OpenAIGatewayService) openAIWSHTTPBridgeThresholdBytes() int64 {
 	threshold, _ := s.openAIWSHTTPBridgeThreshold(nil)
 	return threshold
+}
+
+// compactOpenAIWSHTTPBridgeAdditionalToolsIDs gives a WebSocket frame that the
+// HTTP bridge forwards upstream over HTTP the same additional_tools id
+// compaction an OAuth HTTP request gets in
+// normalizeOpenAIResponsesCompatibilityBodyWithOptions. WebSocket frames keep
+// the client's ids; once bridged, the frame is an HTTP request again.
+func compactOpenAIWSHTTPBridgeAdditionalToolsIDs(account *Account, body []byte) ([]byte, error) {
+	if account == nil || !account.IsOpenAI() || !account.IsOpenAIOAuthLike() {
+		return body, nil
+	}
+	next, changed, err := normalizeCodexAdditionalToolsIDsBody(body)
+	if err != nil {
+		return body, err
+	}
+	if !changed {
+		return body, nil
+	}
+	return next, nil
 }

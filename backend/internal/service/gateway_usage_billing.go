@@ -12,6 +12,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/shopspring/decimal"
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
@@ -626,26 +627,34 @@ func notifyBalanceLow(ctx context.Context, p *postUsageBillingParams, deps *bill
 		return
 	}
 
-	oldBalance := resolveOldBalance(p, result)
+	oldBalance, newBalance := resolveBalanceTransition(p, result)
 	slog.Debug("notifyBalanceLow: calling CheckBalanceAfterDeduction",
 		"user_id", p.User.ID,
 		"old_balance", oldBalance,
+		"new_balance", newBalance,
 		"cost", p.Cost.ActualCost,
 		"notify_enabled", p.User.BalanceNotifyEnabled,
 		"threshold", p.User.BalanceNotifyThreshold,
 		"result_has_new_balance", result != nil && result.NewBalance != nil,
 	)
-	deps.balanceNotifyService.CheckBalanceAfterDeductionWithKey(ctx, p.User, oldBalance, p.Cost.ActualCost, p.DeductionKey)
+	deps.balanceNotifyService.checkBalanceTransitionWithKey(ctx, p.User, oldBalance, newBalance, p.DeductionKey)
 }
 
-// resolveOldBalance returns the pre-deduction balance.
-// Prefers the DB transaction result (newBalance + cost) over snapshot.
-func resolveOldBalance(p *postUsageBillingParams, result *UsageBillingApplyResult) float64 {
+// resolveBalanceTransition returns the balance before and after this deduction.
+// With the DB transaction result, the new balance is the committed value and the
+// old balance adds back the same 8-decimal quantized amount the transaction
+// deducted (UsageBillingCommand.Normalize), in decimal, so old - new equals the
+// real deduction. Re-deriving either side from the unquantized float cost can
+// put a balance that actually crossed the threshold on the wrong side of it.
+func resolveBalanceTransition(p *postUsageBillingParams, result *UsageBillingApplyResult) (oldBalance, newBalance float64) {
 	if result != nil && result.NewBalance != nil {
-		return *result.NewBalance + p.Cost.ActualCost
+		newBalance = *result.NewBalance
+		deducted := decimal.NewFromFloat(QuantizeUsageBillingAmount(p.Cost.ActualCost))
+		oldBalance, _ = decimal.NewFromFloat(newBalance).Add(deducted).Round(UsageBillingMonetaryScale).Float64()
+		return oldBalance, newBalance
 	}
 	// Legacy fallback: snapshot balance from request context
-	return p.User.Balance
+	return p.User.Balance, p.User.Balance - p.Cost.ActualCost
 }
 
 // notifyAccountQuota sends account quota threshold notification after increment.
@@ -698,13 +707,20 @@ func detachStreamUpstreamContext(ctx context.Context, stream bool) (context.Cont
 	}
 	if !stream {
 		// 非流式默认随客户端取消；入口显式开启后台等待时改为解绑，并用其专属上限。
-		if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil {
-			return pkghttputil.DetachUpstreamContext(ctx, drain.Timeout), func() {}
-		}
-		return ctx, func() {}
+		return withNonStreamUpstreamDrain(ctx, stream), func() {}
 	}
-	base := pkghttputil.DetachUpstreamContext(ctx)
-	return detachAPIKeyUpstreamContext(base)
+	base, release := detachAPIKeyUpstreamContext(ctx)
+	return pkghttputil.WithUpstreamDrain(base, ctx), release
+}
+
+func withNonStreamUpstreamDrain(ctx context.Context, stream bool) context.Context {
+	if !stream {
+		if drain := NonStreamDisconnectDrainFromContext(ctx); drain != nil && ctx.Err() == nil {
+			base, _ := detachAPIKeyUpstreamContext(ctx)
+			return pkghttputil.WithUpstreamDrain(base, ctx, drain.Timeout)
+		}
+	}
+	return ctx
 }
 
 func detachUpstreamContext(ctx context.Context, drainTimeout ...time.Duration) (context.Context, context.CancelFunc) {
@@ -714,8 +730,8 @@ func detachUpstreamContext(ctx context.Context, drainTimeout ...time.Duration) (
 	if panel, _ := ctx.Value(videoTaskReadContextKey{}).(bool); panel {
 		return ctx, func() {}
 	}
-	base := pkghttputil.DetachUpstreamContext(ctx, drainTimeout...)
-	return detachAPIKeyUpstreamContext(base)
+	base, release := detachAPIKeyUpstreamContext(ctx)
+	return pkghttputil.WithUpstreamDrain(base, ctx, drainTimeout...), release
 }
 
 // billingDeps 扣费逻辑依赖的服务（由各 gateway service 提供）
@@ -936,6 +952,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		quotaPlatform = usagePlatformForRequest(ctx, account, apiKey, input.QuotaPlatform)
 	}
 	ctx = usagePricingContext(ctx, apiKey, quotaPlatform)
+	result.Usage.useCompactionBillingTop()
 	ApplyForwardImageBillingResolution(result)
 	logServiceTierBillingDowngrade("service.gateway", account, result.RequestID, ApplyForwardServiceTierBillingResolution(result))
 
@@ -957,7 +974,10 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	cacheTTLOverridden := false
 	if overrideTarget, ok := s.resolveCacheTTLUsageOverrideTarget(ctx, account); ok {
 		applyCacheTTLOverride(&result.Usage, overrideTarget)
-		cacheTTLOverridden = (result.Usage.CacheCreation5mTokens + result.Usage.CacheCreation1hTokens) > 0
+		cacheTTLOverridden = result.Usage.applyCompactionCacheTTLPolicy(func(step *ClaudeUsage) bool {
+			applyCacheTTLOverride(step, overrideTarget)
+			return step.CacheCreationInputTokens > 0
+		}) || (result.Usage.CacheCreation5mTokens+result.Usage.CacheCreation1hTokens) > 0
 	} else if account.IsCacheTTLBillingFromRequestEnabled() {
 		// 上游强制改写 TTL 时，按客户端请求的档位计费；未显式请求 1h 一律按 5m。
 		requestedTTL := result.RequestedCacheTTL
@@ -965,6 +985,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 			requestedTTL = cacheTTLTarget5m
 		}
 		cacheTTLOverridden = reclassifyCacheCreationByRequestedTTL(&result.Usage, requestedTTL)
+		cacheTTLOverridden = result.Usage.applyCompactionCacheTTLPolicy(func(step *ClaudeUsage) bool {
+			return reclassifyCacheCreationByRequestedTTL(step, requestedTTL)
+		}) || cacheTTLOverridden
 	}
 
 	// Keep candidate fallback, response-model selection and Free Fast on one policy snapshot.
@@ -1041,8 +1064,9 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// token components and account procurement costs remain unchanged.
 	if result.ProbePenaltyEligible && account.ProbePenaltyMinimum() > 0 {
 		outputPrice := 0.0
-		if cost != nil && result.Usage.OutputTokens > 0 {
-			outputPrice = cost.OutputCost / float64(result.Usage.OutputTokens) * multiplier * costModelBillingMultiplier(cost)
+		billedOutputTokens := result.Usage.compactionBillingTotals().OutputTokens
+		if cost != nil && billedOutputTokens > 0 {
+			outputPrice = cost.OutputCost / float64(billedOutputTokens) * multiplier * costModelBillingMultiplier(cost)
 		} else if cost != nil {
 			one := *result
 			one.Usage.OutputTokens = 1
@@ -1050,7 +1074,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 				outputPrice = quote.OutputCost * multiplier * costModelBillingMultiplier(quote)
 			}
 		}
-		penalty, err := calculateProbePenalty(cost, account.ProbePenaltyMinimum(), outputPrice, result.Usage.OutputTokens)
+		penalty, err := calculateProbePenalty(cost, account.ProbePenaltyMinimum(), outputPrice, billedOutputTokens)
 		if err != nil {
 			return err
 		}
@@ -1083,11 +1107,11 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	// 计算账号统计定价费用（使用最终上游模型匹配自定义规则）。纯存储费不是一次模型请求，
 	// 账号统计成本回落 total_cost（官方存储价）。
 	if apiKey.GroupID != nil && !isCacheStorageOnlyResult(result) {
-		applyAccountStatsCost(ctx, usageLog, s.channelService, s.billingService,
+		applyAccountStatsCostWithTurns(ctx, usageLog, s.channelService, s.billingService,
 			account.ID, *apiKey.GroupID, result.UpstreamModel, result.Model,
 			// Anthropic's input_tokens excludes cache_read and cache_creation (billed separately);
 			// OpenAI gateway uses actualInputTokens which also excludes cache_read for the same reason.
-			statsUsage.billingUsageTokens(),
+			statsUsage.compactionBillingTotals(), openAIUsagesForAnthropicBillingSteps(statsUsage.compactionBillingSteps()),
 			cost.TotalCost-cacheStorageCost, pricingAt,
 			accountStatsLongContextPricingEnabled(nil), result.upstreamPriceFactor(),
 		)
@@ -1653,7 +1677,8 @@ func (s *GatewayService) calculateTokenCost(
 	multiplier float64,
 	pricingAt time.Time,
 ) *CostBreakdown {
-	tokens := result.Usage.billingUsageTokens()
+	usage := result.Usage
+	usage.useCompactionBillingTop()
 
 	var resolved *ResolvedPricing
 	if s.resolver != nil && apiKey.Group != nil {
@@ -1661,18 +1686,19 @@ func (s *GatewayService) calculateTokenCost(
 		resolved = s.resolver.Resolve(ctx, PricingInput{Model: billingModel, GroupID: &gid, Group: apiKey.Group})
 	}
 
-	cost, err := s.billingService.CalculateTokenCostForRequest(TokenCostRequest{
+	req := TokenCostRequest{
 		Ctx:             ctx,
 		Model:           billingModel,
 		Group:           apiKey.Group,
-		Tokens:          tokens,
+		Tokens:          usage.billingUsageTokens(),
 		RateMultiplier:  multiplier,
 		PricingAt:       pricingAt,
 		ServiceTier:     optionalStringValue(result.ServiceTier),
 		ReasoningEffort: optionalStringValue(result.ReasoningEffort),
 		Resolver:        s.resolver,
 		Resolved:        resolved,
-	})
+	}
+	cost, err := s.billingService.calculateAnthropicStepCosts(req, usage)
 	if err != nil {
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
 		return &CostBreakdown{ActualCost: 0}
@@ -1711,6 +1737,10 @@ func (s *GatewayService) buildRecordUsageLog(
 			"selected_response_model", strings.TrimSpace(result.UpstreamResponseModel),
 		)
 	}
+	loggedUsage := result.Usage
+	if loggedUsage.compaction != nil {
+		loggedUsage.setBillingTokenBuckets(loggedUsage.compactionBillingTotals())
+	}
 	usageLog := &UsageLog{
 		Platform:                 usagePlatformForRequest(ctx, account, apiKey, input.QuotaPlatform),
 		UserID:                   user.ID,
@@ -1728,13 +1758,13 @@ func (s *GatewayService) buildRecordUsageLog(
 		RequestedReasoningEffort: coalesceRequestedReasoningEffort(result.RequestedReasoningEffort, result.ReasoningEffort),
 		InboundEndpoint:          optionalTrimmedStringPtr(input.InboundEndpoint),
 		UpstreamEndpoint:         optionalTrimmedStringPtr(input.UpstreamEndpoint),
-		InputTokens:              result.Usage.InputTokens,
-		OutputTokens:             result.Usage.OutputTokens,
-		CacheCreationTokens:      result.Usage.CacheCreationInputTokens,
-		CacheReadTokens:          result.Usage.CacheReadInputTokens,
-		CacheCreation5mTokens:    result.Usage.CacheCreation5mTokens,
-		CacheCreation1hTokens:    result.Usage.CacheCreation1hTokens,
-		ImageOutputTokens:        result.Usage.ImageOutputTokens,
+		InputTokens:              loggedUsage.InputTokens,
+		OutputTokens:             loggedUsage.OutputTokens,
+		CacheCreationTokens:      loggedUsage.CacheCreationInputTokens,
+		CacheReadTokens:          loggedUsage.CacheReadInputTokens,
+		CacheCreation5mTokens:    loggedUsage.CacheCreation5mTokens,
+		CacheCreation1hTokens:    loggedUsage.CacheCreation1hTokens,
+		ImageOutputTokens:        loggedUsage.ImageOutputTokens,
 		RateMultiplier:           multiplier,
 		AccountRateMultiplier:    &accountRateMultiplier,
 		BillingType:              billingType,

@@ -198,6 +198,7 @@
   <UsageCleanupDialog
     v-if="!props.observerMode && cleanupUsesCalendarDates"
     :show="cleanupDialogVisible"
+    :model-options="modelNameOptions"
     :filters="filters"
     :start-date="startDate"
     :end-date="endDate"

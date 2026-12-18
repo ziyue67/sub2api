@@ -318,7 +318,7 @@ func (s *OpenAIGatewayService) OpenAIImageSizeTierUnsupported(
 		if requestedModel != "" && !accounts[i].IsModelSupported(requestedModel) {
 			continue
 		}
-		if !accountSupportsOpenAICapabilities(ctx, &accounts[i], requiredCapability, requiredImageCapability) {
+		if !accountSupportsOpenAICapabilitiesForRequest(ctx, &accounts[i], requestedModel, requiredCapability, requiredImageCapability) {
 			continue
 		}
 		hasModelSupport = true

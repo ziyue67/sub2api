@@ -244,6 +244,44 @@ matches the catalog. Approved retired names require a root-owned
 cannot undo a database migration. Debian-family enrolled nodes can install
 missing PyYAML, psycopg2 and redis-cli distribution packages during worker sync.
 
+Rolling upgrades run an all-node schema preview before preparing artifacts. The
+root-owned inventory defaults `migration_write_enabled` to false; an
+administrator must explicitly enable it before migration writes are accepted.
+With it enabled, a bundled controller advertising `supports_inline_migration_preview`
+can apply pending migrations under standing site authorization: omit both
+`preview_id` and `apply_migrations` from a rolling or force upgrade. Explicit
+`apply_migrations: false` never authorizes a write. A `preview_id` binds the task
+to that completed all-node preview rather than opting into automatic writes.
+With writes disabled, inspect the target on all nodes first. A still-clean plan
+allows a read-only upgrade of any selected nodes; a pending or changed plan
+stops the task before staging or draining. To write a pending plan, enable the
+inventory setting and select every enrolled node. Standalone schema application
+always requires explicit confirmation.
+
+The panel uses controller capabilities, not the application version. With the
+v2.29.6 controller it keeps the explicit rolling-upgrade confirmation for a
+pending plan. That controller cannot accept a clean read-only preview reference;
+update the site controller first instead of granting write access as a workaround.
+Only nodes needing a new binary are drained. The controller applies the
+preview-bound plan on the single full node and verifies the resulting journal and
+guard manifest on every enrolled node before staging application binaries. Unknown
+or altered migration history stops the task without applying migrations. Migration
+application is not undone by application rollback. If verification is interrupted,
+the task requires live reconciliation across all nodes before cleanup or new
+mutations; it never assumes a partially applied migration can be rolled back.
+
+The upgrade page accepts a per-round drain timeout from 10 to 3600 seconds
+(defaulting to the enrolled controller setting). While draining, the current
+node, elapsed time and observed active-request count stay visible across the
+routing, upgrade and task tabs. At timeout, the task remains paused: an operator
+can wait another round, force the current upgrade node through the existing
+service stop, install and recovery checks, or abort and restore traffic. Force can
+interrupt long requests and is only offered for upgrade tasks; standalone drain
+tasks can continue waiting or abort. Decisions are bound to the displayed node
+and timeout round; stale dialogs cannot target a later node. If requests finish
+while a decision is being made, the normal drain wins over a force choice, while
+an explicit abort is honored and traffic is restored.
+
 The normal installer automatically adopts matching sites that already have the
 release-pinned write worker or bundled launcher registered for the installed
 binary. Explicit root enrollment is required for previously read-only sites.

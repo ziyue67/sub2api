@@ -376,10 +376,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 	eventBytes := 0
 
 	scanner := s.newUpstreamSSEScanner(resp.Body)
-	for scanner.Scan() {
-		line := scanner.Text()
-		// Ollama Cloud DeepSeek 出站：在解析成 chunk 之前把 reasoning/thinking 归一化
-		// 成 reasoning_content，让协议转换器看到与官方 DeepSeek 完全一致的形态。
+	handleLine := func(line string) bool {
 		line = applyRawChatCompletionsReasoningCompatSSELine(account, upstreamModel, line)
 		if eventType, ok := extractOpenAISSEEventLine(line); ok && eventType == "error" {
 			stagingEvent = true
@@ -398,7 +395,7 @@ func (s *OpenAIGatewayService) scanCCStream(
 			// Include framing bytes so even empty data lines have a fixed bound.
 			if len(line)+1 > openAIFirstOutputStageMaxBytes-eventBytes {
 				st.Err = errors.New("upstream error event exceeds size limit")
-				return st
+				return true
 			}
 			eventBytes += len(line) + 1
 			if payload, ok := extractOpenAISSEDataLine(line); ok {
@@ -406,33 +403,33 @@ func (s *OpenAIGatewayService) scanCCStream(
 				_ = pendingData.WriteByte('\n')
 			}
 			if line != "" {
-				continue
+				return false
 			}
 			payload = pendingData.String()
 			if gjson.Valid(payload) && gjson.Get(payload, "error").IsObject() {
 				st.SemanticFailure = []byte(payload)
 				st.Err = errors.New("upstream semantic stream failure")
-				return st
+				return true
 			}
 			pendingData.Reset()
 			stagingEvent, eventBytes = false, 0
 			// Invalid/truncated events cannot hide a subsequent read reset.
 			if !gjson.Valid(payload) {
-				continue
+				return false
 			}
 			// Multiline non-error chunks and usage use the same conversion path.
 			isData = true
 		}
 		if !isData {
-			continue
+			return false
 		}
 		payload = strings.TrimSpace(payload)
 		if payload == "" {
-			continue
+			return false
 		}
 		if payload == "[DONE]" {
 			st.SawDone = true
-			break
+			return true
 		}
 		// 观察上游 CC chunk 回显的 model / service_tier（计费以回显为准）。
 		// CC chunk 无 type 字段，按 untyped payload 观察（上游约束：只有终止
@@ -449,28 +446,69 @@ func (s *OpenAIGatewayService) scanCCStream(
 		normalized, err := normalizeMistralChatResponse(account, []byte(payload), true)
 		if err != nil {
 			st.Err = err
-			return st
+			return true
 		}
 		var chunk apicompat.ChatCompletionsChunk
 		if err := json.Unmarshal(normalized, &chunk); err != nil {
 			if account != nil && account.Platform == PlatformMistral {
 				st.Err = errMistralContent
-				return st
+				return true
 			}
 			logger.L().Warn(logPrefix+": failed to parse chat stream chunk",
 				zap.Error(err),
 				zap.String("request_id", requestID),
 			)
-			continue
+			return false
 		}
-		if st.FirstTokenMs == nil && !isOpenAIChatUsageOnlyStreamChunk(payload) && chatChunkStartsResponsesOutput(&chunk) {
+		if st.FirstTokenMs == nil && openAIChatChunkStartsTTFT(chunk) {
 			ms := int(time.Since(startTime).Milliseconds())
 			st.FirstTokenMs = &ms
 		}
 		emit(&chunk)
+		return false
 	}
 
-	if err := scanner.Err(); err != nil {
+	// 读间隔上限：上游返回 200 后挂住 SSE（不发数据也不断连）时结束读取，
+	// 与原生 Responses / Chat 流路径共用 gateway.stream_data_interval_timeout。
+	streamInterval := anthropicNativeStreamInterval(s.cfg)
+	if streamInterval <= 0 {
+		for scanner.Scan() {
+			if handleLine(scanner.Text()) {
+				break
+			}
+		}
+		if st.Err == nil {
+			st.Err = scanner.Err()
+		}
+	} else {
+		pump := newAnthropicNativeLinePump(scanner, streamInterval)
+		defer pump.stop()
+		for {
+			line, rerr := pump.next()
+			if rerr != nil {
+				if !errors.Is(rerr, io.EOF) {
+					st.Err = rerr
+				}
+				break
+			}
+			if handleLine(line) {
+				break
+			}
+		}
+	}
+
+	if errors.Is(st.Err, errAnthropicNativeStreamIdle) {
+		// 关闭上游连接，解除泵 goroutine 阻塞的读并归还连接池位。
+		_ = resp.Body.Close()
+		logger.L().Warn(logPrefix+": data interval timeout",
+			zap.String("request_id", requestID),
+			zap.String("model", upstreamModel),
+			zap.Duration("interval", streamInterval),
+		)
+		if s.rateLimitService != nil && c.Request != nil {
+			s.rateLimitService.HandleStreamTimeout(c.Request.Context(), account, upstreamModel)
+		}
+	} else if err := st.Err; err != nil {
 		if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 			logger.L().Warn(logPrefix+": stream read error",
 				zap.Error(err),

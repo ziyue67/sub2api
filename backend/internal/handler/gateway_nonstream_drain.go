@@ -49,9 +49,11 @@ func (h *GatewayHandler) prepareNonStreamDisconnectDrain(c *gin.Context, reqLog 
 	if drain == nil {
 		return c.Request.Context(), nil, func() {}
 	}
-	// Inner user/key slot wrappers also need the handler-owned drain marker.
-	ttl := time.Duration(h.cfg.Gateway.ConcurrencySlotTTLMinutes) * time.Minute
-	c.Request = c.Request.WithContext(service.WithDrainingSlotTTL(drainCtx, ttl))
+	var slotTTL time.Duration
+	if h.cfg != nil {
+		slotTTL = time.Duration(h.cfg.Gateway.ConcurrencySlotTTLMinutes) * time.Minute
+	}
+	c.Request = c.Request.WithContext(service.WithDrainingSlotTTL(drainCtx, slotTTL))
 	slotCtx, cancelSlot := context.WithCancel(context.WithoutCancel(drainCtx))
 	tracker := &nonStreamDrainTracker{drain: drain, reqLog: reqLog}
 	return slotCtx, tracker, func() {
@@ -78,7 +80,8 @@ func (t *nonStreamDrainTracker) noteForward(account *service.Account, result *se
 	t.account = account
 	t.err = err
 	t.returnedAt = time.Now()
-	if result != nil {
+	if result != nil && !result.UsageIncomplete && !result.UsageUnavailable &&
+		(result.UpstreamHTTPStatus == 0 || (result.UpstreamHTTPStatus >= 200 && result.UpstreamHTTPStatus < 300)) {
 		t.billable = true
 	}
 }

@@ -115,6 +115,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyCompatibilityWithInput(
 		if isAnthropicRequestTooLarge(account, resp) {
 			return handleAnthropicRequestTooLarge(c, resp)
 		}
+		if s.interceptAnthropicRefusalSessionBlocked(ctx, c, account, resp, input.Body) {
+			return nil, ErrAnthropicRefusalSessionBlocked
+		}
 
 		if settleNonStream {
 			break

@@ -216,6 +216,7 @@ issues/
 .reasonix/
 
 !docs/codex-ticket-pinning.md
+!docs/codex-video-read.md
 
 !docs/account-auto-config.md
 

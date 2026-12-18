@@ -12,9 +12,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/openai_compat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
@@ -1173,13 +1175,42 @@ func TestForwardAsChatCompletions_UnknownResponsesSupportFallbackUsesVersionedCh
 	require.Contains(t, rec.Body.String(), `"content":"ok"`)
 }
 
-func TestIsOpenAIChatUsageOnlyStreamChunk(t *testing.T) {
-	t.Parallel()
-
-	require.True(t, isOpenAIChatUsageOnlyStreamChunk(`{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}`))
-	require.False(t, isOpenAIChatUsageOnlyStreamChunk(`{"choices":[{"index":0}],"usage":{"prompt_tokens":1,"completion_tokens":2}}`))
-	require.False(t, isOpenAIChatUsageOnlyStreamChunk(`{"choices":[]}`))
-	require.False(t, isOpenAIChatUsageOnlyStreamChunk(``))
+func TestChatFirstTokenStartsAtFirstChoice(t *testing.T) {
+	for _, raw := range []bool{false, true} {
+		for _, field := range []string{"reasoning_content", "reasoning", "role", "content"} {
+			t.Run(fmt.Sprintf("raw=%t/%s", raw, field), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					body := &semanticEventClockReader{now: start, at: []time.Duration{0, 50 * time.Millisecond, 60 * time.Millisecond, 100 * time.Millisecond, 400 * time.Millisecond, 500 * time.Millisecond}, events: []string{
+						`{"type":"keepalive"}`,
+						`{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":2}}`,
+						`{"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
+						`{"choices":[{"index":0,"delta":{"` + field + `":"assistant"}}]}`,
+						`{"choices":[{"index":0,"delta":{"content":"ok"},"finish_reason":"stop"}]}`,
+						`[DONE]`,
+					}}
+					ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+					ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+					resp := &http.Response{StatusCode: 200, Header: make(http.Header), Body: body}
+					svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig()}
+					account := &Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey}
+					if raw {
+						result, err := svc.streamRawChatCompletions(ctx, resp, account, "model", "model", "model", nil, nil, start, 0)
+						require.NoError(t, err)
+						require.NotNil(t, result.FirstTokenMs)
+						require.Equal(t, 100, *result.FirstTokenMs)
+						require.Equal(t, 2, result.Usage.OutputTokens)
+					} else {
+						scan := svc.scanCCStream(ctx, resp, account, "model", "test", "", start, func(*apicompat.ChatCompletionsChunk) {})
+						require.NoError(t, scan.Err)
+						require.NotNil(t, scan.FirstTokenMs)
+						require.Equal(t, 100, *scan.FirstTokenMs)
+						require.Equal(t, 2, scan.Usage.OutputTokens)
+					}
+				})
+			})
+		}
+	}
 }
 
 func TestEnsureOpenAIChatStreamUsage(t *testing.T) {
@@ -1377,4 +1408,148 @@ func TestStreamRawChatCompletions_FlushesBeforeWaitingForUpstream(t *testing.T) 
 	require.NoError(t, <-writerErr)
 	require.Contains(t, w.Body.String(), `"content":"second"`)
 	require.Contains(t, w.Body.String(), "data: [DONE]")
+}
+
+// 上游 200 后一个字节都不发也不断连：间隔超时后响应头仍未提交，应换号重试。
+func TestForwardAsRawChatCompletions_StreamIdleBeforeOutputTriggersFailover(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_idle_pre"}},
+		Body:       newHangingUpstreamBody(t, ""),
+	}}
+	svc := &OpenAIGatewayService{cfg: ccIdleTimeoutTestConfig(1), httpUpstream: upstream}
+
+	var result *OpenAIForwardResult
+	var err error
+	elapsed := requireReturnsWithin(t, 10*time.Second, func() {
+		result, err = svc.forwardAsRawChatCompletions(context.Background(), c, rawChatCompletionsTestAccount(), body, "")
+	})
+
+	require.GreaterOrEqual(t, elapsed, 900*time.Millisecond, "do not shorten the configured idle interval")
+	require.Nil(t, result)
+	var failoverErr *UpstreamFailoverError
+	require.ErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusBadGateway, failoverErr.StatusCode)
+	require.True(t, failoverErr.ShouldRetryNextAccount())
+	require.False(t, c.Writer.Written(), "换号重试前不得提交 200 响应头")
+	require.Empty(t, rec.Body.String())
+}
+
+// 已向客户端写出内容后上游挂住：不能再 failover，按带类型的上游读错误结束，
+// handler 据此补发 SSE error 帧；已写出的内容与首 token 时延保留。
+func TestForwardAsRawChatCompletions_StreamIdleAfterOutputFailsRequest(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	frames := `data: {"id":"chatcmpl_idle","object":"chat.completion.chunk","model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"content":"half an ans"},"finish_reason":null}]}` + "\n\n"
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_idle_post"}},
+		Body:       newHangingUpstreamBody(t, frames),
+	}}
+	svc := &OpenAIGatewayService{cfg: ccIdleTimeoutTestConfig(1), httpUpstream: upstream}
+
+	var result *OpenAIForwardResult
+	var err error
+	requireReturnsWithin(t, 10*time.Second, func() {
+		result, err = svc.forwardAsRawChatCompletions(context.Background(), c, rawChatCompletionsTestAccount(), body, "")
+	})
+
+	require.Error(t, err)
+	require.ErrorIs(t, err, errAnthropicNativeStreamIdle)
+	var failoverErr *UpstreamFailoverError
+	require.False(t, errors.As(err, &failoverErr), "已写出语义字节后不得再 failover")
+	_, _, ok := OpenAIUpstreamStreamReadErrorDetails(err)
+	require.True(t, ok)
+	require.NotNil(t, result)
+	require.NotNil(t, result.FirstTokenMs)
+	require.Contains(t, rec.Body.String(), `"content":"half an ans"`)
+	require.NotContains(t, rec.Body.String(), "data: [DONE]")
+}
+
+// 终止信号（finish_reason + usage）已到、上游只是不关连接：间隔超时后按正常收流计费。
+func TestForwardAsRawChatCompletions_StreamIdleAfterTerminalChunkKeepsUsage(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"deepseek-v4-pro","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	frames := `data: {"id":"chatcmpl_idle","object":"chat.completion.chunk","model":"deepseek-v4-pro","choices":[{"index":0,"delta":{"content":"done"},"finish_reason":"stop"}]}` + "\n\n" +
+		`data: {"id":"chatcmpl_idle","object":"chat.completion.chunk","model":"deepseek-v4-pro","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":3,"total_tokens":7}}` + "\n\n"
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}, "x-request-id": []string{"rid_idle_terminal"}},
+		Body:       newHangingUpstreamBody(t, frames),
+	}}
+	svc := &OpenAIGatewayService{cfg: ccIdleTimeoutTestConfig(1), httpUpstream: upstream}
+
+	var result *OpenAIForwardResult
+	var err error
+	requireReturnsWithin(t, 10*time.Second, func() {
+		result, err = svc.forwardAsRawChatCompletions(context.Background(), c, rawChatCompletionsTestAccount(), body, "")
+	})
+
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Equal(t, 4, result.Usage.InputTokens)
+	require.Equal(t, 3, result.Usage.OutputTokens)
+	require.Contains(t, rec.Body.String(), `"content":"done"`)
+}
+
+// 启用间隔上限时，数据持续到达的慢流不得被截断，且已到达的事件照常 flush 给客户端。
+func TestForwardAsRawChatCompletions_StreamIdleTimeoutResetsOnData(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	body := []byte(`{"model":"gpt-5.4","messages":[{"role":"user","content":"hello"}],"stream":true}`)
+	w := &flushCountingRecorder{ResponseRecorder: httptest.NewRecorder()}
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+
+	pr, pw := io.Pipe()
+	go func() {
+		defer func() { _ = pw.Close() }()
+		for _, part := range []string{"a", "b", "c", "d"} {
+			if _, err := io.WriteString(pw, rawStreamFlushTestEvent(part)); err != nil {
+				return
+			}
+			time.Sleep(400 * time.Millisecond)
+		}
+		_, _ = io.WriteString(pw, `data: {"id":"chatcmpl_f","object":"chat.completion.chunk","model":"gpt-5.4","choices":[],"usage":{"prompt_tokens":3,"completion_tokens":4,"total_tokens":7}}`+"\n\n"+"data: [DONE]\n\n")
+	}()
+	upstream := &httpUpstreamRecorder{resp: &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       pr,
+	}}
+	svc := &OpenAIGatewayService{cfg: ccIdleTimeoutTestConfig(1), httpUpstream: upstream}
+
+	var result *OpenAIForwardResult
+	var err error
+	requireReturnsWithin(t, 10*time.Second, func() {
+		result, err = svc.forwardAsRawChatCompletions(context.Background(), c, rawChatCompletionsTestAccount(), body, "")
+	})
+
+	require.NoError(t, err)
+	require.Equal(t, 4, result.Usage.OutputTokens)
+	for _, part := range []string{"a", "b", "c", "d"} {
+		require.Contains(t, w.Body.String(), `"content":"`+part+`"`)
+	}
+	require.Contains(t, w.Body.String(), "data: [DONE]")
+	require.GreaterOrEqual(t, w.flushes, 4, "each event must be flushed before waiting for the next upstream read")
 }
