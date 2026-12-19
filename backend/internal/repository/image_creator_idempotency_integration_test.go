@@ -11,10 +11,12 @@ import (
 	"strconv"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/Wei-Shaw/sub2api/migrations"
 	"github.com/google/uuid"
 	"github.com/lib/pq"
 	"github.com/stretchr/testify/require"
@@ -154,4 +156,41 @@ func TestImageCreatorClientRequestIdempotencyAgainstPostgres(t *testing.T) {
 	})
 	_, err = integrationDB.ExecContext(ctx, insert, other.ID, otherKey.ID, expires, input.ClientRequestID)
 	require.NoError(t, err)
+}
+
+func TestImageCreatorClientRequestIndexRetryRebuildsInvalidRemnant(t *testing.T) {
+	ctx := context.Background()
+	var originalOID int64
+	require.NoError(t, integrationDB.QueryRowContext(ctx,
+		"SELECT indexrelid FROM pg_index WHERE indexrelid=$1::regclass", imageCreatorClientRequestUniqueIndex).Scan(&originalOID))
+	// Reproduce the catalog state an interrupted CREATE UNIQUE INDEX
+	// CONCURRENTLY leaves behind in this disposable test database.
+	_, err := integrationDB.ExecContext(ctx, "UPDATE pg_index SET indisvalid=false WHERE indexrelid=$1::oid", originalOID)
+	require.NoError(t, err)
+	invalid, err := indexIsInvalid(ctx, integrationDB, imageCreatorClientRequestUniqueIndex)
+	require.NoError(t, err)
+	require.True(t, invalid)
+	_, err = integrationDB.ExecContext(ctx, "DELETE FROM schema_migrations WHERE filename=$1", imageCreatorClientRequestUniqueMigration)
+	require.NoError(t, err)
+
+	migration, err := migrations.FS.ReadFile(imageCreatorClientRequestUniqueMigration)
+	require.NoError(t, err)
+	require.NoError(t, applyMigrationsFS(ctx, integrationDB, fstest.MapFS{
+		imageCreatorClientRequestUniqueMigration: &fstest.MapFile{Data: migration},
+	}))
+
+	var rebuiltOID int64
+	var valid, unique bool
+	var predicate string
+	require.NoError(t, integrationDB.QueryRowContext(ctx, `
+		SELECT indexrelid, indisvalid, indisunique, pg_get_expr(indpred, indrelid)
+		FROM pg_index WHERE indexrelid=$1::regclass`, imageCreatorClientRequestUniqueIndex).Scan(&rebuiltOID, &valid, &unique, &predicate))
+	require.True(t, valid, "retry must leave a usable index")
+	require.True(t, unique)
+	require.Contains(t, predicate, "client_request_id IS NOT NULL")
+	require.NotEqual(t, originalOID, rebuiltOID, "IF NOT EXISTS must not keep the invalid remnant")
+	var count int
+	require.NoError(t, integrationDB.QueryRowContext(ctx,
+		"SELECT COUNT(*) FROM schema_migrations WHERE filename=$1", imageCreatorClientRequestUniqueMigration).Scan(&count))
+	require.Equal(t, 1, count)
 }
