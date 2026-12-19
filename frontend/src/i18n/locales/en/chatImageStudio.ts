@@ -105,7 +105,9 @@ export default {
       pending: 'Pending',
       running: 'Running',
       succeeded: 'Done',
-      failed: 'Failed'
+      failed: 'Failed',
+      canceled: 'Canceled',
+      unknown: 'Status unconfirmed'
     },
     thinking: 'Thinking...',
     send: 'Send',
@@ -136,5 +138,11 @@ export default {
     requestFailed: 'Request failed',
     requestFailedWithMessage: 'Request failed: {message}',
     generateFailed: 'Image generation failed',
+    generateCanceled: 'Image generation was canceled',
+    statusUnknownHint: 'The task status cannot be confirmed right now. The task may still be running on the server; the server result is final. Check again later.',
+    submitUnknownHint: 'The submission could not be confirmed. Checking again will not create a duplicate task.',
+    submitNotReceived: 'The server did not receive this request; no task was created. You can generate again.',
+    statusUnknownToast: 'Image task status is temporarily unavailable. It has not been marked as failed.',
+    recheckStatus: 'Check again',
     generateSuccess: 'Generated {count} image(s)'
   }

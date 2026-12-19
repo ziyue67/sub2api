@@ -43,5 +43,11 @@ export default {
     loadKeysFailed: 'Failed to load API keys',
     loadTasksFailed: 'Failed to load image tasks',
     generateFailed: 'Image generation failed',
+    generateCanceled: 'Image generation was canceled',
+    statusUnknownTitle: 'Status unconfirmed',
+    statusUnknownHint: 'The task status cannot be confirmed right now. The task may still be running on the server; the server result is final.',
+    submitUnknownHint: 'The submission could not be confirmed. Checking again will not create a duplicate task.',
+    submitNotReceived: 'The server did not receive the previous request; no task was created.',
+    recheckStatus: 'Check again',
     generateSuccess: 'Generated {count} image(s)'
   }

@@ -43,5 +43,11 @@ export default {
     loadKeysFailed: '加载 API 密钥失败',
     loadTasksFailed: '加载图片任务失败',
     generateFailed: '图片生成失败',
+    generateCanceled: '图片生成已取消',
+    statusUnknownTitle: '状态待确认',
+    statusUnknownHint: '暂时无法确认任务状态，任务可能仍在服务端运行，最终以服务端结果为准。',
+    submitUnknownHint: '暂时无法确认提交结果。重新查询不会重复创建任务。',
+    submitNotReceived: '服务端未收到上一次请求，没有创建任务。',
+    recheckStatus: '重新查询',
     generateSuccess: '已生成 {count} 张图片'
   }

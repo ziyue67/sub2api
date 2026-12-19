@@ -18,8 +18,9 @@ import (
 const imageCreatorMaxReferenceUploadBytes int64 = 25 << 20
 
 type imageCreatorService interface {
-	CreateTask(ctx context.Context, userID int64, input service.ImageCreatorCreateTaskInput) (*service.ImageCreatorTask, error)
+	CreateTaskWithReplay(ctx context.Context, userID int64, input service.ImageCreatorCreateTaskInput) (*service.ImageCreatorTask, bool, error)
 	ListTasks(ctx context.Context, userID int64, limit int) ([]service.ImageCreatorTask, error)
+	FindTaskByClientRequestID(ctx context.Context, userID int64, clientRequestID string) (*service.ImageCreatorTask, bool, error)
 	GetTask(ctx context.Context, userID int64, taskID int64) (*service.ImageCreatorTask, error)
 	ListImages(ctx context.Context, userID int64, filters service.ImageCreatorImageListFilters) ([]service.ImageCreatorManagedImage, int, error)
 	DeleteImages(ctx context.Context, userID int64, ids []int64) (int, error)
@@ -98,10 +99,24 @@ type imageCreatorDeleteImagesResponse struct {
 	Deleted int `json:"deleted"`
 }
 
+// imageCreatorIdempotencyKeyHeader carries the client request id of a
+// submission. Requests without it keep the legacy non-idempotent behavior.
+const imageCreatorIdempotencyKeyHeader = "Idempotency-Key"
+
+// imageCreatorClientRequestIDQuery selects the task created for a client
+// request id on GET /tasks, so a client can recover a lost submit response.
+const imageCreatorClientRequestIDQuery = "client_request_id"
+
 func (h *ImageCreatorHandler) CreateTask(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	// Reject a malformed key before reading a possibly large multipart body.
+	clientRequestID, err := service.NormalizeImageCreatorClientRequestID(c.GetHeader(imageCreatorIdempotencyKeyHeader))
+	if err != nil {
+		response.ErrorFrom(c, err)
 		return
 	}
 	input, err := parseImageCreatorCreateTaskInput(c)
@@ -109,10 +124,14 @@ func (h *ImageCreatorHandler) CreateTask(c *gin.Context) {
 		response.BadRequest(c, err.Error())
 		return
 	}
-	task, err := h.svc.CreateTask(c.Request.Context(), subject.UserID, input)
+	input.ClientRequestID = clientRequestID
+	task, replayed, err := h.svc.CreateTaskWithReplay(c.Request.Context(), subject.UserID, input)
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	if replayed {
+		c.Header("X-Idempotency-Replayed", "true")
 	}
 	response.Success(c, task)
 }
@@ -121,6 +140,10 @@ func (h *ImageCreatorHandler) ListTasks(c *gin.Context) {
 	subject, ok := middleware.GetAuthSubjectFromContext(c)
 	if !ok {
 		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	if _, filtered := c.GetQuery(imageCreatorClientRequestIDQuery); filtered {
+		h.listTasksByClientRequestID(c, subject.UserID, c.Query(imageCreatorClientRequestIDQuery))
 		return
 	}
 	limit := 20
@@ -133,6 +156,25 @@ func (h *ImageCreatorHandler) ListTasks(c *gin.Context) {
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
+	}
+	response.Success(c, imageCreatorListResponse{
+		Tasks:  tasks,
+		Images: flattenImageCreatorImages(tasks),
+	})
+}
+
+// listTasksByClientRequestID answers with zero or one task: an empty list means
+// the server holds no task for this key and user, which a client may treat as
+// "the submission never reached the server".
+func (h *ImageCreatorHandler) listTasksByClientRequestID(c *gin.Context, userID int64, clientRequestID string) {
+	task, found, err := h.svc.FindTaskByClientRequestID(c.Request.Context(), userID, clientRequestID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	tasks := make([]service.ImageCreatorTask, 0, 1)
+	if found && task != nil {
+		tasks = append(tasks, *task)
 	}
 	response.Success(c, imageCreatorListResponse{
 		Tasks:  tasks,
