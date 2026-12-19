@@ -84,6 +84,12 @@ describe('submitImageTaskWithRetry', () => {
     expect(submit).toHaveBeenCalledTimes(1)
   })
 
+  it('treats a key conflict as unknown because a task already exists under the key', async () => {
+    const submit = vi.fn().mockRejectedValue({ status: 409, reason: 'IDEMPOTENCY_KEY_CONFLICT', message: 'conflict' })
+    expect((await submitImageTaskWithRetry(submit, { sleep })).kind).toBe('unknown')
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
   it('reports exhausted transient failures as unknown, never as failed', async () => {
     const submit = vi.fn().mockRejectedValue({ status: 503 })
     const outcome = await submitImageTaskWithRetry(submit, { sleep, maxAttempts: 3 })

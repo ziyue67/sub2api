@@ -917,10 +917,10 @@ import {
 import {
   forgetPendingImageTaskRequest,
   forgetPendingImageTaskRequestsForTask,
+  listExpiredPendingImageTaskRequests,
   listPendingImageTaskRequests,
   rememberPendingImageTaskRequest,
   updatePendingImageTaskRequest,
-  type PendingImageTaskRequest,
 } from '@/utils/imageTaskPendingRequests'
 import {
   PROMPT_MARKET_SOURCE_OPTIONS,
@@ -1005,8 +1005,6 @@ const STORAGE_KEY = 'sub2api:chat-image-studio:v1'
 const MAX_SESSIONS = 20
 const MAX_MESSAGES_PER_SESSION = 120
 const SESSION_TITLE_LIMIT = 28
-/** A pending submission younger than this may still be committing on the server. */
-const PENDING_SUBMIT_GRACE_MS = 2 * 60_000
 const maxImageCount = 8
 const minPreviewZoom = 0.25
 const maxPreviewZoom = 4
@@ -2120,13 +2118,11 @@ async function recheckImageMessage(message: StudioMessage): Promise<void> {
     await submitImageRequest(requestKey)
     return
   }
-  // Only this account's recovery records may drive a lookup by key.
-  const record = listPendingImageTaskRequests(currentUserId(), 'studio').find((item) => item.key === requestKey)
-  if (!record) {
-    await loadImageTasks()
-    return
-  }
-  await resolvePendingImageRequest(record, message, [])
+  // A user-initiated lookup by key is always safe: the server only resolves
+  // the signed-in user's own task. Without an active local record the result
+  // can no longer be confirmed automatically, which the copy says.
+  const hasActiveRecord = listPendingImageTaskRequests(currentUserId(), 'studio').some((item) => item.key === requestKey)
+  await resolveImageRequestByKey(requestKey, message, [], hasActiveRecord)
 }
 
 function findMessageById(id: string | null): StudioMessage | null {
@@ -2180,6 +2176,7 @@ async function loadImageTasks(): Promise<void> {
     if (disposed) return
     await syncImageMessagesFromTasks(imageTasks.value)
     if (disposed) return
+    applyExpiredImageRequests()
     const active = imageTasks.value.find(taskIsActive)
     if (active && !generating.value) {
       const activeMessage = findImageMessageByTaskId(active.id)
@@ -2213,19 +2210,40 @@ async function recoverPendingImageRequests(tasks: ImageCreatorTask[]): Promise<v
       forgetPendingImageTaskRequest(ownerId, record.key)
       continue
     }
-    await resolvePendingImageRequest(record, message, tasks)
+    await resolveImageRequestByKey(record.key, message, tasks, true)
   }
 }
 
-async function resolvePendingImageRequest(
-  record: PendingImageTaskRequest,
+/**
+ * Records that expired locally (24 h TTL or the per-user cap) before a
+ * terminal state was confirmed. The message keeps its request key, so the
+ * user can still look it up; the copy says the result can no longer be
+ * confirmed automatically and never claims the server has no task.
+ */
+function applyExpiredImageRequests(): void {
+  const ownerId = currentUserId()
+  for (const record of listExpiredPendingImageTaskRequests(ownerId, 'studio')) {
+    const message = findMessageById(record.messageId ?? null)
+    if (message && message.kind === 'image' && message.requestKey === record.key && !message.taskId) {
+      message.status = 'unknown'
+      message.content = t('chatImageStudio.recoveryExpiredHint')
+      touchMessageSession(message)
+    }
+    // The request key now lives on in the persisted message.
+    forgetPendingImageTaskRequest(ownerId, record.key)
+  }
+}
+
+async function resolveImageRequestByKey(
+  requestKey: string,
   message: StudioMessage,
   knownTasks: ImageCreatorTask[],
+  hasActiveRecord: boolean,
 ): Promise<void> {
-  let task = knownTasks.find((item) => item.client_request_id === record.key) ?? null
+  let task = knownTasks.find((item) => item.client_request_id === requestKey) ?? null
   if (!task) {
     try {
-      task = await findImageTaskByRequestKey(record.key, { signal: viewAbortController.signal })
+      task = await findImageTaskByRequestKey(requestKey, { signal: viewAbortController.signal })
     } catch {
       if (disposed) return
       message.status = 'unknown'
@@ -2236,7 +2254,7 @@ async function resolvePendingImageRequest(
   }
   if (disposed) return
   if (task) {
-    updatePendingImageTaskRequest(record.userId, record.key, { taskId: task.id })
+    updatePendingImageTaskRequest(currentUserId(), requestKey, { taskId: task.id })
     upsertTask(task)
     message.taskId = task.id
     message.status = task.status
@@ -2252,17 +2270,12 @@ async function resolvePendingImageRequest(
     touchMessageSession(message)
     return
   }
-  if (Date.now() - record.createdAt < PENDING_SUBMIT_GRACE_MS) {
-    // The submit may still be committing; stay unconfirmed and let the user
-    // check again.
-    message.status = 'unknown'
-    message.content = t('chatImageStudio.submitUnknownHint')
-  } else {
-    // The submitting page is gone and the server has no task for this key.
-    forgetPendingImageTaskRequest(record.userId, record.key)
-    message.status = 'failed'
-    message.content = t('chatImageStudio.submitNotReceived')
-  }
+  // Not finding the task is not evidence that it does not exist (it may be
+  // committed later): stay unconfirmed and keep the key and the record.
+  message.status = 'unknown'
+  message.content = hasActiveRecord
+    ? t('chatImageStudio.notFoundYetHint')
+    : t('chatImageStudio.recoveryExpiredHint')
   touchMessageSession(message)
 }
 

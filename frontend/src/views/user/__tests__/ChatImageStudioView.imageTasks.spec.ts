@@ -260,6 +260,99 @@ describe('ChatImageStudioView image task state', () => {
     owner.unmount()
   })
 
+  function seedPendingStudioRequest(key: string, recordCreatedAt: number): void {
+    localStorage.setItem(STUDIO_KEY, JSON.stringify({
+      currentSessionId: 's1',
+      sessions: [{
+        id: 's1', title: 't', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        messages: [
+          { id: 'u1', role: 'user', kind: 'text', content: 'prompt', createdAt: new Date().toISOString() },
+          { id: 'a1', role: 'assistant', kind: 'image', content: 'generating', createdAt: new Date().toISOString(), status: 'pending', requestKey: key },
+        ],
+      }],
+    }))
+    localStorage.setItem(`${PENDING_PREFIX}1`, JSON.stringify([
+      { key, userId: 1, surface: 'studio', createdAt: recordCreatedAt, sessionId: 's1', messageId: 'a1' },
+    ]))
+  }
+
+  it('keeps a request that is not found yet unconfirmed past the old two-minute window and attaches it once it appears', async () => {
+    const key = 'img-77777777-7777-4777-8777-777777777777'
+    seedPendingStudioRequest(key, Date.now() - 30 * 60_000)
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(null)
+    const wrapper = await mountView()
+
+    const message = assistantMessages(wrapper)[0]
+    expect(message.text()).toContain('chatImageStudio.status.unknown')
+    expect(message.text()).toContain('chatImageStudio.notFoundYetHint')
+    expect(message.text()).not.toContain('chatImageStudio.status.failed')
+    expect(storedImageMessages()[0]).toMatchObject({ requestKey: key, status: 'unknown' })
+    expect(pendingRecords(1)).toEqual([expect.objectContaining({ key })])
+
+    // The task was committed late: the next lookup by the same key finds it.
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(task(93, 'succeeded', { client_request_id: key, prompt: 'late result' }))
+    await message.get('[data-testid="studio-image-recheck"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.findImageTaskByRequestKey).toHaveBeenLastCalledWith(key, expect.anything())
+    expect(storedImageMessages()[0]).toMatchObject({ requestKey: key, taskId: 93, status: 'succeeded', content: 'late result' })
+    expect(pendingRecords(1)).toEqual([])
+    expect(wrapper.text()).not.toContain('submitNotReceived')
+    expect(mocks.createImageTask).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('marks an expired recovery record as not confirmable without claiming the server has no task', async () => {
+    const key = 'img-88888888-8888-4888-8888-888888888888'
+    seedPendingStudioRequest(key, Date.now() - 25 * 60 * 60_000)
+    const wrapper = await mountView()
+
+    expect(mocks.findImageTaskByRequestKey).not.toHaveBeenCalled()
+    const message = assistantMessages(wrapper)[0]
+    expect(message.text()).toContain('chatImageStudio.recoveryExpiredHint')
+    expect(message.text()).toContain('chatImageStudio.status.unknown')
+    expect(storedImageMessages()[0]).toMatchObject({ requestKey: key, status: 'unknown' })
+
+    // The key remains queryable by the user.
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(null)
+    await message.get('[data-testid="studio-image-recheck"]').trigger('click')
+    await flushPromises()
+    expect(mocks.findImageTaskByRequestKey).toHaveBeenCalledWith(key, expect.anything())
+    expect(assistantMessages(wrapper)[0].text()).toContain('chatImageStudio.recoveryExpiredHint')
+    expect(storedImageMessages()[0].requestKey).toBe(key)
+
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(task(94, 'running', { client_request_id: key }))
+    mocks.getImageTask.mockResolvedValue(task(94, 'succeeded', { client_request_id: key, prompt: 'found later' }))
+    await assistantMessages(wrapper)[0].get('[data-testid="studio-image-recheck"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(storedImageMessages()[0]).toMatchObject({ taskId: 94, status: 'succeeded', content: 'found later' })
+    expect(wrapper.text()).not.toContain('submitNotReceived')
+    wrapper.unmount()
+  })
+
+  it('re-submits an unconfirmed submission with the same key from the re-check button', async () => {
+    mocks.createImageTask
+      .mockRejectedValueOnce({ status: 0, code: 'ECONNABORTED' })
+      .mockRejectedValueOnce({ status: 503 })
+      .mockRejectedValueOnce({ status: 0, code: 'ERR_NETWORK' })
+      .mockImplementationOnce(async (_input, options) => task(95, 'running', { client_request_id: options.idempotencyKey }))
+    mocks.getImageTask.mockResolvedValue(task(95, 'running'))
+    const wrapper = await mountView()
+    await generate(wrapper)
+    await vi.advanceTimersByTimeAsync(30_000)
+    const message = assistantMessages(wrapper)[0]
+    expect(message.text()).toContain('chatImageStudio.submitUnknownHint')
+    expect(message.text()).not.toContain('chatImageStudio.status.failed')
+    const key = mocks.createImageTask.mock.calls[0][1].idempotencyKey
+    expect(pendingRecords(1)).toEqual([expect.objectContaining({ key })])
+
+    await message.get('[data-testid="studio-image-recheck"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.createImageTask).toHaveBeenCalledTimes(4)
+    expect(new Set(mocks.createImageTask.mock.calls.map((call) => call[1].idempotencyKey))).toEqual(new Set([key]))
+    expect(storedImageMessages()[0]).toMatchObject({ taskId: 95, requestKey: key })
+    wrapper.unmount()
+  })
+
   it('retries a lost submit response with the same key instead of creating a second task', async () => {
     mocks.createImageTask
       .mockRejectedValueOnce({ status: 0, code: 'ECONNABORTED', message: 'timeout' })

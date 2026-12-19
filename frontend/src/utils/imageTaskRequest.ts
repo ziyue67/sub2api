@@ -110,7 +110,11 @@ export function imageTaskBackoffDelayMs(failures: number, baseMs: number, maxMs:
 
 export type ImageTaskSubmitOutcome =
   | { kind: 'created'; task: ImageCreatorTask }
-  /** The server rejected the submission: no task exists for this key. */
+  /**
+   * The server answered this submission with a final error, so the key did
+   * not create a task (a key that already holds a task is replayed, never
+   * rejected).
+   */
   | { kind: 'rejected'; error: unknown }
   /** Retries were exhausted or stopped: the task may or may not exist. */
   | { kind: 'unknown'; error: unknown }
@@ -147,6 +151,9 @@ export async function submitImageTaskWithRetry(
     } catch (error) {
       lastError = error
       const kind = classifyImageTaskError(error, 'submit')
+      // A conflict means a task already exists under this key: its state is
+      // unconfirmed, not failed, and the key stays resolvable by lookup.
+      if (errorTag(asApiError(error)) === 'IDEMPOTENCY_KEY_CONFLICT') return { kind: 'unknown', error }
       if (kind === 'definitive') return { kind: 'rejected', error }
       // A first attempt rejected by authentication never reached the handler.
       if (kind === 'auth') return attempt === 1 ? { kind: 'rejected', error } : { kind: 'unknown', error }

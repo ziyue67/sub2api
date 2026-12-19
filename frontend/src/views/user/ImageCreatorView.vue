@@ -173,16 +173,27 @@
             data-testid="image-status-unknown"
           >
             <p class="font-medium">{{ t('imageCreator.statusUnknownTitle') }}</p>
-            <p class="mt-1">{{ statusUnknown.taskId ? t('imageCreator.statusUnknownHint') : t('imageCreator.submitUnknownHint') }}</p>
-            <button
-              type="button"
-              class="btn btn-secondary btn-sm mt-3"
-              :disabled="rechecking"
-              data-testid="image-status-recheck"
-              @click="recheckUnknownTask"
-            >
-              {{ t('imageCreator.recheckStatus') }}
-            </button>
+            <p class="mt-1" data-testid="image-status-unknown-hint">{{ unknownStatusHint(statusUnknown) }}</p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                :disabled="rechecking"
+                data-testid="image-status-recheck"
+                @click="recheckUnknownTask"
+              >
+                {{ t('imageCreator.recheckStatus') }}
+              </button>
+              <button
+                v-if="statusUnknown.reason === 'expired'"
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-testid="image-status-dismiss"
+                @click="dismissExpiredStatus"
+              >
+                {{ t('imageCreator.dismissStatus') }}
+              </button>
+            </div>
           </div>
 
           <div v-if="generating" class="flex min-h-[420px] flex-col items-center justify-center text-center">
@@ -323,6 +334,7 @@ import {
 import {
   forgetPendingImageTaskRequest,
   forgetPendingImageTaskRequestsForTask,
+  listExpiredPendingImageTaskRequests,
   listPendingImageTaskRequests,
   rememberPendingImageTaskRequest,
   updatePendingImageTaskRequest,
@@ -343,6 +355,12 @@ interface GeneratedImage {
 interface ImageCreatorUnknownState {
   taskId?: number
   requestKey?: string
+  /**
+   * Why the submission is unconfirmed: the submit outcome is unknown, a lookup
+   * by key found nothing yet, or the local recovery record expired. None of
+   * these means the server has no task.
+   */
+  reason?: 'unconfirmed' | 'not_found' | 'expired'
 }
 
 interface ImageCreatorSubmission {
@@ -350,9 +368,6 @@ interface ImageCreatorSubmission {
   input: ImageCreatorCreateTaskInput
   ownerId: number | null
 }
-
-/** A pending submission younger than this may still be committing on the server. */
-const PENDING_SUBMIT_GRACE_MS = 2 * 60_000
 
 const { t } = useI18n()
 const appStore = useAppStore()
@@ -705,12 +720,18 @@ async function recoverPendingSubmissions(knownTasks: ImageCreatorTask[]): Promis
       }
       continue
     }
-    if (Date.now() - record.createdAt < PENDING_SUBMIT_GRACE_MS) {
-      statusUnknown.value = { requestKey: record.key }
-    } else {
-      forgetPendingImageTaskRequest(ownerId, record.key)
-      appStore.showWarning(t('imageCreator.submitNotReceived'))
+    // Not found yet is not evidence that no task exists: keep the record and
+    // the key, and let the user check again.
+    statusUnknown.value = { requestKey: record.key, reason: 'not_found' }
+  }
+  for (const record of listExpiredPendingImageTaskRequests(ownerId, 'creator')) {
+    const task = knownTasks.find((item) => item.client_request_id === record.key)
+    if (task) {
+      // The recent task list resolves it after all.
+      if (!taskIsActive(task)) forgetPendingImageTaskRequest(ownerId, record.key)
+      continue
     }
+    if (!statusUnknown.value) statusUnknown.value = { requestKey: record.key, reason: 'expired' }
   }
 }
 
@@ -807,12 +828,9 @@ async function recheckUnknownTask(): Promise<void> {
     const task = await findImageTaskByRequestKey(key, { signal: viewAbortController.signal })
     if (disposed) return
     if (!task) {
-      const record = listPendingImageTaskRequests(currentUserId(), 'creator').find((item) => item.key === key)
-      if (!record || Date.now() - record.createdAt >= PENDING_SUBMIT_GRACE_MS) {
-        forgetPendingImageTaskRequest(currentUserId(), key)
-        statusUnknown.value = null
-        appStore.showWarning(t('imageCreator.submitNotReceived'))
-      }
+      // Still not found: stay unconfirmed and keep the key for later checks.
+      const active = listPendingImageTaskRequests(currentUserId(), 'creator').some((item) => item.key === key)
+      statusUnknown.value = { requestKey: key, reason: active ? 'not_found' : 'expired' }
       return
     }
     if (taskIsActive(task)) {
@@ -826,6 +844,24 @@ async function recheckUnknownTask(): Promise<void> {
   } finally {
     if (!disposed) rechecking.value = false
   }
+}
+
+/**
+ * Explicit user acknowledgement of an expired local recovery record. This is
+ * the only path that drops a record without server evidence.
+ */
+function dismissExpiredStatus(): void {
+  const state = statusUnknown.value
+  if (!state || state.reason !== 'expired') return
+  forgetPendingImageTaskRequest(currentUserId(), state.requestKey)
+  statusUnknown.value = null
+}
+
+function unknownStatusHint(state: ImageCreatorUnknownState): string {
+  if (state.taskId) return t('imageCreator.statusUnknownHint')
+  if (state.reason === 'expired') return t('imageCreator.recoveryExpiredHint')
+  if (state.reason === 'not_found') return t('imageCreator.notFoundYetHint')
+  return t('imageCreator.submitUnknownHint')
 }
 
 function isOpenAIImageKey(key: ApiKey): boolean {

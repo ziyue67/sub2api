@@ -47,7 +47,9 @@ export default {
     statusUnknownTitle: 'Status unconfirmed',
     statusUnknownHint: 'The task status cannot be confirmed right now. The task may still be running on the server; the server result is final.',
     submitUnknownHint: 'The submission could not be confirmed. Checking again will not create a duplicate task.',
-    submitNotReceived: 'The server did not receive the previous request; no task was created.',
+    notFoundYetHint: 'No task is visible for the previous request yet. Its status is still unconfirmed; the server may still be processing it or it may appear later. The request key is kept, and you can check again.',
+    recoveryExpiredHint: 'The local recovery record has expired, so the result of the previous request cannot be confirmed automatically. Check your image history or image manager, or check again.',
+    dismissStatus: 'Dismiss',
     recheckStatus: 'Check again',
     generateSuccess: 'Generated {count} image(s)'
   }

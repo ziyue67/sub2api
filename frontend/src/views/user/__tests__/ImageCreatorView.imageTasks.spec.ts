@@ -185,10 +185,62 @@ describe('ImageCreatorView image task state', () => {
     mocks.findImageTaskByRequestKey.mockResolvedValue(null)
     const owner = await mountView()
     expect(mocks.findImageTaskByRequestKey).toHaveBeenCalledWith(key, expect.anything())
-    // Old enough that the submitting page is gone: the server never got it.
-    expect(mocks.showWarning).toHaveBeenCalledWith('imageCreator.submitNotReceived')
-    expect(pendingRecords(1)).toEqual([])
+    // Not found is not proof that no task exists: the key stays and the state
+    // stays unconfirmed.
+    expect(owner.get('[data-testid="image-status-unknown-hint"]').text()).toBe('imageCreator.notFoundYetHint')
+    expect(pendingRecords(1)).toEqual([expect.objectContaining({ key })])
     owner.unmount()
+  })
+
+  it('recovers a request the server committed after the old two-minute window', async () => {
+    const key = 'img-55555555-5555-4555-8555-555555555555'
+    localStorage.setItem(`${PENDING_PREFIX}1`, JSON.stringify([
+      { key, userId: 1, surface: 'creator', createdAt: Date.now() - 30 * 60_000 },
+    ]))
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(null)
+    const wrapper = await mountView()
+    expect(wrapper.get('[data-testid="image-status-unknown-hint"]').text()).toBe('imageCreator.notFoundYetHint')
+    expect(wrapper.find('[data-testid="image-status-dismiss"]').exists()).toBe(false)
+
+    // The next lookup by the same key finds the late task.
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(task(91, 'running', { client_request_id: key }))
+    mocks.getImageTask.mockResolvedValue(task(91, 'succeeded', { client_request_id: key }))
+    await wrapper.get('[data-testid="image-status-recheck"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mocks.findImageTaskByRequestKey).toHaveBeenLastCalledWith(key, expect.anything())
+    expect(mocks.getImageTask).toHaveBeenCalledWith(91, expect.anything())
+    expect(mocks.showSuccess).toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="image-status-unknown"]').exists()).toBe(false)
+    expect(pendingRecords(1)).toEqual([])
+    expect(wrapper.text()).not.toContain('submitNotReceived')
+    expect(mocks.showWarning.mock.calls.flat().join(' ')).not.toContain('submitNotReceived')
+    wrapper.unmount()
+  })
+
+  it('says an expired recovery record cannot be confirmed automatically and keeps the key queryable', async () => {
+    const key = 'img-66666666-6666-4666-8666-666666666666'
+    localStorage.setItem(`${PENDING_PREFIX}1`, JSON.stringify([
+      { key, userId: 1, surface: 'creator', createdAt: Date.now() - 25 * 60 * 60_000 },
+    ]))
+    const wrapper = await mountView()
+    // No automatic conclusion is drawn from an expired record.
+    expect(mocks.findImageTaskByRequestKey).not.toHaveBeenCalled()
+    expect(wrapper.get('[data-testid="image-status-unknown-hint"]').text()).toBe('imageCreator.recoveryExpiredHint')
+    expect(pendingRecords(1)).toEqual([expect.objectContaining({ key, expiredAt: expect.any(Number) })])
+
+    mocks.findImageTaskByRequestKey.mockResolvedValueOnce(null)
+    await wrapper.get('[data-testid="image-status-recheck"]').trigger('click')
+    await flushPromises()
+    expect(mocks.findImageTaskByRequestKey).toHaveBeenCalledWith(key, expect.anything())
+    expect(wrapper.get('[data-testid="image-status-unknown-hint"]').text()).toBe('imageCreator.recoveryExpiredHint')
+    expect(pendingRecords(1)).toHaveLength(1)
+
+    // Only an explicit acknowledgement drops the expired record.
+    await wrapper.get('[data-testid="image-status-dismiss"]').trigger('click')
+    expect(wrapper.find('[data-testid="image-status-unknown"]').exists()).toBe(false)
+    expect(pendingRecords(1)).toEqual([])
+    expect(wrapper.text()).not.toContain('submitNotReceived')
+    wrapper.unmount()
   })
 
   it('stops observing on unmount without canceling the server task', async () => {

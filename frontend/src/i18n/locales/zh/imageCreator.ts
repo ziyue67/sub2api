@@ -47,7 +47,9 @@ export default {
     statusUnknownTitle: '状态待确认',
     statusUnknownHint: '暂时无法确认任务状态，任务可能仍在服务端运行，最终以服务端结果为准。',
     submitUnknownHint: '暂时无法确认提交结果。重新查询不会重复创建任务。',
-    submitNotReceived: '服务端未收到上一次请求，没有创建任务。',
+    notFoundYetHint: '当前未查到上一次请求对应的任务，状态仍未确认，服务端可能仍在处理或稍后才能查到。请求键已保留，可以重新查询。',
+    recoveryExpiredHint: '本地恢复记录已过期，无法自动确认上一次请求的结果。请到图片历史或图片管理中查看，也可以重新查询。',
+    dismissStatus: '知道了',
     recheckStatus: '重新查询',
     generateSuccess: '已生成 {count} 张图片'
   }
