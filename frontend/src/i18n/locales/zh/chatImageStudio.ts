@@ -105,7 +105,9 @@ export default {
       pending: '排队中',
       running: '生成中',
       succeeded: '已完成',
-      failed: '失败'
+      failed: '失败',
+      canceled: '已取消',
+      unknown: '状态待确认'
     },
     thinking: '正在思考...',
     send: '发送',
@@ -136,5 +138,12 @@ export default {
     requestFailed: '请求失败',
     requestFailedWithMessage: '请求失败：{message}',
     generateFailed: '图片生成失败',
+    generateCanceled: '图片生成已取消',
+    statusUnknownHint: '暂时无法确认任务状态，任务可能仍在服务端运行，最终以服务端结果为准，请稍后重新查询。',
+    submitUnknownHint: '暂时无法确认提交结果。重新查询不会重复创建任务。',
+    notFoundYetHint: '当前未查到该请求对应的任务，状态仍未确认，服务端可能仍在处理或稍后才能查到。请求键已保留，可以重新查询，重新查询不会重复创建任务。',
+    recoveryExpiredHint: '本地恢复记录已过期或不可用，无法自动确认该请求的结果。请到图片库或任务队列查看，也可以重新查询。',
+    statusUnknownToast: '图片任务状态暂时无法获取，尚未判定为失败。',
+    recheckStatus: '重新查询',
     generateSuccess: '已生成 {count} 张图片'
   }

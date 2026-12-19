@@ -18,6 +18,17 @@ type imageCreatorRepository struct {
 	db  *sql.DB
 }
 
+// imageCreatorClientRequestUniqueConstraint is the partial unique index that
+// backs (user_id, client_request_id) idempotency; see migration 433.
+const imageCreatorClientRequestUniqueConstraint = "idx_image_creator_tasks_user_client_request"
+
+// imageCreatorTaskColumns is the column list consumed by scanImageCreatorTask.
+const imageCreatorTaskColumns = `id, user_id, api_key_id, status, model, prompt, size, quality,
+			output_format, background, image_count,
+			reference_image_path, reference_image_mime_type, reference_image_filename,
+			error_message, started_at, completed_at, expires_at, created_at, updated_at,
+			client_request_id, request_fingerprint`
+
 func NewImageCreatorRepository(sqlDB *sql.DB) service.ImageCreatorRepository {
 	return &imageCreatorRepository{sql: sqlDB, db: sqlDB}
 }
@@ -44,7 +55,9 @@ func (r *imageCreatorRepository) CreateTask(ctx context.Context, task *service.I
 			return err
 		}
 		if err := tx.Commit(); err != nil {
-			return err
+			// The row may or may not be durable; callers must not discard
+			// resources the row could already reference.
+			return fmt.Errorf("%w: %v", service.ErrImageCreatorTaskCommitUnknown, err)
 		}
 		committed = true
 		return nil
@@ -56,6 +69,27 @@ func (r *imageCreatorRepository) createTaskWithLimit(ctx context.Context, exec s
 	if _, err := exec.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, task.UserID); err != nil {
 		return err
 	}
+	clientRequestID := strings.TrimSpace(task.ClientRequestID)
+	if clientRequestID != "" {
+		// Every creation for this user holds the advisory lock above, so a
+		// same-key request that committed first is visible here. Check it
+		// before the active-task limit: a retry of an accepted submission must
+		// get the original task, never a limit error.
+		var existingID int64
+		err := scanSingleRow(ctx, exec, `
+			SELECT id FROM image_creator_tasks
+			WHERE user_id = $1 AND client_request_id = $2
+			LIMIT 1
+		`, []any{task.UserID, clientRequestID}, &existingID)
+		if err == nil {
+			return service.ErrImageCreatorClientRequestExists
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	// The reference image is written before this insert so the task becomes
+	// claimable only together with its reference path, in one statement.
 	query := `
 		WITH active AS (
 			SELECT COUNT(*) AS count
@@ -64,9 +98,11 @@ func (r *imageCreatorRepository) createTaskWithLimit(ctx context.Context, exec s
 		)
 		INSERT INTO image_creator_tasks (
 			user_id, api_key_id, status, model, prompt, size, quality,
-			output_format, background, image_count, expires_at
+			output_format, background, image_count, expires_at,
+			reference_image_path, reference_image_mime_type, reference_image_filename,
+			client_request_id, request_fingerprint
 		)
-		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+		SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$15,$16,$17,$18,$19
 		FROM active
 		WHERE active.count < $14
 		RETURNING id, created_at, updated_at
@@ -86,11 +122,24 @@ func (r *imageCreatorRepository) createTaskWithLimit(ctx context.Context, exec s
 		service.ImageCreatorTaskStatusPending,
 		service.ImageCreatorTaskStatusRunning,
 		maxActiveTasks,
+		nullableString(task.ReferenceImagePath),
+		nullableString(task.ReferenceImageMimeType),
+		nullableString(task.ReferenceImageFilename),
+		nullableString(clientRequestID),
+		nullableString(task.RequestFingerprint),
 	}, &task.ID, &task.CreatedAt, &task.UpdatedAt)
+	if isImageCreatorClientRequestUniqueViolation(err) {
+		return service.ErrImageCreatorClientRequestExists
+	}
 	if errors.Is(err, sql.ErrNoRows) || isUniqueConstraintViolation(err) {
 		return service.ErrImageCreatorActiveTaskExists
 	}
 	return err
+}
+
+func isImageCreatorClientRequestUniqueViolation(err error) bool {
+	var pgErr *pq.Error
+	return errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.Constraint == imageCreatorClientRequestUniqueConstraint
 }
 
 func (r *imageCreatorRepository) UpdateTaskReferenceImage(ctx context.Context, taskID int64, path string, mimeType string, filename string) error {
@@ -128,6 +177,27 @@ func (r *imageCreatorRepository) GetTaskForUser(ctx context.Context, userID int6
 	return task, nil
 }
 
+// GetTaskForUserByClientRequestID resolves an idempotency key to the task it
+// created. The lookup is always scoped to the owner, so a key can never reveal
+// or attach another user's task.
+func (r *imageCreatorRepository) GetTaskForUserByClientRequestID(ctx context.Context, userID int64, clientRequestID string) (*service.ImageCreatorTask, error) {
+	clientRequestID = strings.TrimSpace(clientRequestID)
+	if userID <= 0 || clientRequestID == "" {
+		return nil, service.ErrImageCreatorTaskNotFound
+	}
+	task, err := r.getTask(ctx, "user_id = $1 AND client_request_id = $2", []any{userID, clientRequestID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, service.ErrImageCreatorTaskNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := r.attachImages(ctx, task); err != nil {
+		return nil, err
+	}
+	return task, nil
+}
+
 func (r *imageCreatorRepository) CancelTasksForUser(ctx context.Context, userID int64, taskIDs []int64) (int, error) {
 	if userID <= 0 || len(taskIDs) == 0 {
 		return 0, nil
@@ -155,10 +225,7 @@ func (r *imageCreatorRepository) ListTasksForUser(ctx context.Context, userID in
 		limit = 20
 	}
 	query := `
-		SELECT id, user_id, api_key_id, status, model, prompt, size, quality,
-			output_format, background, image_count,
-			reference_image_path, reference_image_mime_type, reference_image_filename,
-			error_message, started_at, completed_at, expires_at, created_at, updated_at
+		SELECT ` + imageCreatorTaskColumns + `
 		FROM image_creator_tasks
 		WHERE user_id = $1
 		ORDER BY created_at DESC, id DESC
@@ -228,7 +295,7 @@ func (r *imageCreatorRepository) ClaimNextPendingTask(ctx context.Context, _ tim
 			tasks.size, tasks.quality, tasks.output_format, tasks.background, tasks.image_count,
 			tasks.reference_image_path, tasks.reference_image_mime_type, tasks.reference_image_filename,
 			tasks.error_message, tasks.started_at, tasks.completed_at, tasks.expires_at,
-			tasks.created_at, tasks.updated_at
+			tasks.created_at, tasks.updated_at, tasks.client_request_id, tasks.request_fingerprint
 	`
 	rowTask, err := r.scanTaskRow(ctx, query, service.ImageCreatorTaskStatusPending, service.ImageCreatorTaskStatusRunning)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -513,10 +580,7 @@ func (r *imageCreatorRepository) DeleteExpiredTasks(ctx context.Context, before 
 		limit = 100
 	}
 	query := `
-		SELECT id, user_id, api_key_id, status, model, prompt, size, quality,
-			output_format, background, image_count,
-			reference_image_path, reference_image_mime_type, reference_image_filename,
-			error_message, started_at, completed_at, expires_at, created_at, updated_at
+		SELECT ` + imageCreatorTaskColumns + `
 		FROM image_creator_tasks
 		WHERE expires_at < $1
 		ORDER BY expires_at ASC, id ASC
@@ -573,10 +637,7 @@ func (r *imageCreatorRepository) FailStaleRunningTasks(ctx context.Context, stal
 
 func (r *imageCreatorRepository) getTask(ctx context.Context, where string, args []any) (*service.ImageCreatorTask, error) {
 	query := fmt.Sprintf(`
-		SELECT id, user_id, api_key_id, status, model, prompt, size, quality,
-			output_format, background, image_count,
-			reference_image_path, reference_image_mime_type, reference_image_filename,
-			error_message, started_at, completed_at, expires_at, created_at, updated_at
+		SELECT `+imageCreatorTaskColumns+`
 		FROM image_creator_tasks
 		WHERE %s
 	`, where)
@@ -642,7 +703,7 @@ type imageCreatorTaskScanner interface {
 
 func scanImageCreatorTask(row imageCreatorTaskScanner) (service.ImageCreatorTask, error) {
 	var task service.ImageCreatorTask
-	var refPath, refMime, refFilename, errMsg sql.NullString
+	var refPath, refMime, refFilename, errMsg, clientRequestID, requestFingerprint sql.NullString
 	var startedAt, completedAt sql.NullTime
 	err := row.Scan(
 		&task.ID,
@@ -665,10 +726,14 @@ func scanImageCreatorTask(row imageCreatorTaskScanner) (service.ImageCreatorTask
 		&task.ExpiresAt,
 		&task.CreatedAt,
 		&task.UpdatedAt,
+		&clientRequestID,
+		&requestFingerprint,
 	)
 	if err != nil {
 		return task, err
 	}
+	task.ClientRequestID = nullStringValue(clientRequestID)
+	task.RequestFingerprint = nullStringValue(requestFingerprint)
 	task.ReferenceImagePath = nullStringValue(refPath)
 	task.ReferenceImageMimeType = nullStringValue(refMime)
 	task.ReferenceImageFilename = nullStringValue(refFilename)

@@ -55,6 +55,8 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 		"Content-Type", "Content-Length", "Accept-Encoding", "X-CSRF-Token", "Authorization",
 		"accept", "origin", "Cache-Control", "X-Requested-With", "X-API-Key", "X-Admin-UI-Request", "X-User-UI-Request", "Anthropic-Version", "X-Image-Usage",
 		"MCP-Protocol-Version", "MCP-Session-Id",
+		// Image creator submissions carry a client request key for idempotent retries.
+		"Idempotency-Key",
 	}
 	// OpenAI Node SDK 会发送 x-stainless-* 请求头，需在 CORS 中显式放行。
 	openAIProperties := []string{

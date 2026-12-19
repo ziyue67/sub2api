@@ -68,6 +68,8 @@ export interface ImageCreatorTask {
   created_at: string
   updated_at: string
   images?: ImageCreatorStoredImage[]
+  /** Idempotency-Key the task was created with (absent for unkeyed submissions). */
+  client_request_id?: string
 }
 
 export interface ImageCreatorTaskListResponse {
@@ -132,10 +134,49 @@ function buildMultipartPayload(input: ImageCreatorCreateTaskInput): FormData {
   return form
 }
 
-export async function createImageTask(input: ImageCreatorCreateTaskInput): Promise<ImageCreatorTask> {
+export interface ImageCreatorRequestOptions {
+  signal?: AbortSignal
+}
+
+export interface ImageCreatorCreateTaskOptions extends ImageCreatorRequestOptions {
+  /** Request key reused for every retry of one user-initiated generation. */
+  idempotencyKey?: string
+  timeoutMs?: number
+}
+
+/**
+ * Submits can carry a reference image of up to 25 MiB; they get a longer
+ * timeout than ordinary API calls. Retries are safe because they reuse the
+ * request key.
+ */
+export const IMAGE_CREATOR_CREATE_TIMEOUT_MS = 120_000
+
+export async function createImageTask(
+  input: ImageCreatorCreateTaskInput,
+  options: ImageCreatorCreateTaskOptions = {},
+): Promise<ImageCreatorTask> {
   const payload = input.referenceImage ? buildMultipartPayload(input) : buildJSONPayload(input)
-  const { data } = await apiClient.post<ImageCreatorTask>('/user/image-creator/tasks', payload)
+  const { data } = await apiClient.post<ImageCreatorTask>('/user/image-creator/tasks', payload, {
+    timeout: options.timeoutMs ?? IMAGE_CREATOR_CREATE_TIMEOUT_MS,
+    signal: options.signal,
+    headers: options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : undefined,
+  })
   return data
+}
+
+/**
+ * Resolves a request key to the task the server created for it, or null when
+ * the server holds no task for this key and the current user.
+ */
+export async function findImageTaskByRequestKey(
+  requestKey: string,
+  options: ImageCreatorRequestOptions = {},
+): Promise<ImageCreatorTask | null> {
+  const { data } = await apiClient.get<ImageCreatorTaskListResponse>('/user/image-creator/tasks', {
+    params: { client_request_id: requestKey },
+    signal: options.signal,
+  })
+  return data.tasks?.find((task) => task.client_request_id === requestKey) ?? null
 }
 
 export async function uploadImageCreatorReference(input: ImageCreatorReferenceUploadInput): Promise<ImageCreatorStoredImage> {
@@ -146,8 +187,10 @@ export async function uploadImageCreatorReference(input: ImageCreatorReferenceUp
   return data
 }
 
-export async function listImageTasks(): Promise<ImageCreatorTaskListResponse> {
-  const { data } = await apiClient.get<ImageCreatorTaskListResponse>('/user/image-creator/tasks')
+export async function listImageTasks(options: ImageCreatorRequestOptions = {}): Promise<ImageCreatorTaskListResponse> {
+  const { data } = await apiClient.get<ImageCreatorTaskListResponse>('/user/image-creator/tasks', {
+    signal: options.signal,
+  })
   return data
 }
 
@@ -165,16 +208,19 @@ export async function deleteManagedImages(ids: number[]): Promise<{ deleted: num
   return data
 }
 
-export async function getImageTask(id: number): Promise<ImageCreatorTask> {
-  const { data } = await apiClient.get<ImageCreatorTask>(`/user/image-creator/tasks/${id}`)
+export async function getImageTask(id: number, options: ImageCreatorRequestOptions = {}): Promise<ImageCreatorTask> {
+  const { data } = await apiClient.get<ImageCreatorTask>(`/user/image-creator/tasks/${id}`, {
+    signal: options.signal,
+  })
   return data
 }
 
-export async function downloadImageFile(url: string): Promise<Blob> {
+export async function downloadImageFile(url: string, options: ImageCreatorRequestOptions = {}): Promise<Blob> {
   const token = localStorage.getItem('auth_token')
   const response = await fetch(url, {
     credentials: 'include',
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+    signal: options.signal,
   })
   if (!response.ok) {
     throw new Error(`Image download failed (${response.status})`)

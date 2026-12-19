@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -65,6 +66,25 @@ var errImageCreatorTaskNotRunnable = errors.New("image creator task is not runna
 
 var ErrImageCreatorActiveTaskExists = errors.New("image creator active task already exists")
 
+// ErrImageCreatorClientRequestExists reports that the user already has a task
+// for the submitted client request id (Idempotency-Key).
+var ErrImageCreatorClientRequestExists = errors.New("image creator client request already exists")
+
+// ErrImageCreatorTaskNotFound is returned by client-request lookups that match
+// no task owned by the user.
+var ErrImageCreatorTaskNotFound = errors.New("image creator task not found")
+
+// ErrImageCreatorTaskCommitUnknown wraps a commit error after which the task row
+// may or may not have been persisted.
+var ErrImageCreatorTaskCommitUnknown = errors.New("image creator task commit outcome unknown")
+
+const (
+	imageCreatorClientRequestIDMinLength = 8
+	imageCreatorClientRequestIDMaxLength = 128
+)
+
+var imageCreatorClientRequestIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]+$`)
+
 var imageCreatorViewCountPattern = regexp.MustCompile(`(?i)([0-9]{1,5})[[:space:]]*(?:个|张|种|幅)?[[:space:]]*(?:不同的?|different[[:space:]]+)?(?:角度|视角|机位|镜头|angles?|views?|perspectives?)`)
 
 var imageCreatorChineseViewCounts = []struct {
@@ -118,6 +138,11 @@ type ImageCreatorTask struct {
 	UpdatedAt              time.Time           `json:"updated_at"`
 	Images                 []ImageCreatorImage `json:"images,omitempty"`
 	Metadata               map[string]any      `json:"metadata,omitempty"`
+	// ClientRequestID is the Idempotency-Key the task was created with. It is
+	// returned to the owner so a client can re-associate a submission whose
+	// response was lost.
+	ClientRequestID    string `json:"client_request_id,omitempty"`
+	RequestFingerprint string `json:"-"`
 }
 
 type ImageCreatorImage struct {
@@ -175,6 +200,9 @@ type ImageCreatorCreateTaskInput struct {
 	ReferenceImage         []byte
 	ReferenceImageMimeType string
 	ReferenceImageFilename string
+	// ClientRequestID is the optional Idempotency-Key. Empty keeps the legacy
+	// behavior of creating a new task for every request.
+	ClientRequestID string
 }
 
 type ImageCreatorReferenceUploadInput struct {
@@ -218,6 +246,7 @@ type ImageCreatorRepository interface {
 	UpdateTaskReferenceImage(ctx context.Context, taskID int64, path string, mimeType string, filename string) error
 	GetTaskByID(ctx context.Context, taskID int64) (*ImageCreatorTask, error)
 	GetTaskForUser(ctx context.Context, userID int64, taskID int64) (*ImageCreatorTask, error)
+	GetTaskForUserByClientRequestID(ctx context.Context, userID int64, clientRequestID string) (*ImageCreatorTask, error)
 	ListTasksForUser(ctx context.Context, userID int64, limit int) ([]ImageCreatorTask, error)
 	CancelTasksForUser(ctx context.Context, userID int64, taskIDs []int64) (int, error)
 	GetImageForUser(ctx context.Context, userID int64, imageID int64) (*ImageCreatorImage, error)
@@ -437,33 +466,60 @@ func (s *ImageCreatorService) Stop() {
 }
 
 func (s *ImageCreatorService) CreateTask(ctx context.Context, userID int64, input ImageCreatorCreateTaskInput) (*ImageCreatorTask, error) {
+	task, _, err := s.CreateTaskWithReplay(ctx, userID, input)
+	return task, err
+}
+
+// CreateTaskWithReplay creates an image task. When input.ClientRequestID is set
+// the call is idempotent per (user, key): a repeated request with the same
+// content returns the original task with replayed=true, and a repeated key with
+// different content fails with IDEMPOTENCY_KEY_CONFLICT. The reference image is
+// stored before the task row is inserted and the row carries its path from the
+// start, so a task never becomes claimable without the reference it was
+// submitted with.
+func (s *ImageCreatorService) CreateTaskWithReplay(ctx context.Context, userID int64, input ImageCreatorCreateTaskInput) (*ImageCreatorTask, bool, error) {
 	if s == nil || s.repo == nil || s.apiKeys == nil {
-		return nil, infraerrors.InternalServer("IMAGE_CREATOR_UNAVAILABLE", "image creator service is unavailable")
+		return nil, false, infraerrors.InternalServer("IMAGE_CREATOR_UNAVAILABLE", "image creator service is unavailable")
 	}
 	if userID <= 0 {
-		return nil, infraerrors.BadRequest("INVALID_USER", "user_id is required")
+		return nil, false, infraerrors.BadRequest("INVALID_USER", "user_id is required")
+	}
+	clientRequestID, err := NormalizeImageCreatorClientRequestID(input.ClientRequestID)
+	if err != nil {
+		return nil, false, err
 	}
 	input = normalizeCreateTaskInput(input)
 	if err := validateImageCreatorSize(input.Size); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if input.APIKeyID <= 0 {
-		return nil, infraerrors.BadRequest("INVALID_API_KEY", "api_key_id is required")
+		return nil, false, infraerrors.BadRequest("INVALID_API_KEY", "api_key_id is required")
 	}
 	if strings.TrimSpace(input.Prompt) == "" {
-		return nil, infraerrors.BadRequest("INVALID_PROMPT", "prompt is required")
+		return nil, false, infraerrors.BadRequest("INVALID_PROMPT", "prompt is required")
 	}
 	if input.Count > maxImageCreatorTaskCount {
-		return nil, infraerrors.BadRequest("INVALID_COUNT", fmt.Sprintf("count must be between 1 and %d", maxImageCreatorTaskCount))
+		return nil, false, infraerrors.BadRequest("INVALID_COUNT", fmt.Sprintf("count must be between 1 and %d", maxImageCreatorTaskCount))
+	}
+
+	fingerprint := ""
+	if clientRequestID != "" {
+		fingerprint = imageCreatorRequestFingerprint(input)
+		// A replay must not depend on mutable state (API key status, active
+		// limit) and must not store another copy of the reference image.
+		existing, err := s.replayTaskForClientRequest(ctx, userID, clientRequestID, fingerprint)
+		if err != nil || existing != nil {
+			return existing, existing != nil, err
+		}
 	}
 
 	apiKey, err := s.apiKeys.GetByID(ctx, input.APIKeyID)
 	if err != nil || apiKey == nil {
-		return nil, infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
+		return nil, false, infraerrors.NotFound("API_KEY_NOT_FOUND", "api key not found")
 	}
 	_, err = validateImageCreatorAPIKeyForUser(apiKey, userID, input.Model)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	maxActiveTasks := defaultImageCreatorActiveTaskLimit
 	if s.membershipService != nil {
@@ -471,37 +527,54 @@ func (s *ImageCreatorService) CreateTask(ctx context.Context, userID int64, inpu
 	}
 
 	task := &ImageCreatorTask{
-		UserID:       userID,
-		APIKeyID:     input.APIKeyID,
-		Status:       ImageCreatorTaskStatusPending,
-		Model:        input.Model,
-		Prompt:       input.Prompt,
-		Size:         input.Size,
-		Quality:      input.Quality,
-		OutputFormat: input.OutputFormat,
-		Background:   input.Background,
-		Count:        input.Count,
-		ExpiresAt:    time.Now().Add(s.retention),
-	}
-	if err := s.repo.CreateTask(ctx, task, maxActiveTasks); err != nil {
-		if errors.Is(err, ErrImageCreatorActiveTaskExists) {
-			return nil, infraerrors.TooManyRequests("IMAGE_CREATOR_TASK_LIMIT_EXCEEDED", fmt.Sprintf("active image generation task limit exceeded (%d)", maxActiveTasks))
-		}
-		return nil, err
+		UserID:             userID,
+		APIKeyID:           input.APIKeyID,
+		Status:             ImageCreatorTaskStatusPending,
+		Model:              input.Model,
+		Prompt:             input.Prompt,
+		Size:               input.Size,
+		Quality:            input.Quality,
+		OutputFormat:       input.OutputFormat,
+		Background:         input.Background,
+		Count:              input.Count,
+		ExpiresAt:          time.Now().Add(s.retention),
+		ClientRequestID:    clientRequestID,
+		RequestFingerprint: fingerprint,
 	}
 	if len(input.ReferenceImage) > 0 {
-		path, err := s.saveReferenceImage(userID, task.ID, input.ReferenceImage, input.ReferenceImageMimeType, input.ReferenceImageFilename)
+		// No row exists yet: a storage failure leaves nothing behind that a
+		// worker could claim.
+		path, err := s.saveReferenceImage(userID, input.ReferenceImage, input.ReferenceImageMimeType, input.ReferenceImageFilename)
 		if err != nil {
-			_ = s.repo.MarkTaskFailed(context.Background(), task.ID, err.Error())
-			return nil, err
+			return nil, false, err
 		}
 		task.ReferenceImagePath = path
 		task.ReferenceImageMimeType = input.ReferenceImageMimeType
 		task.ReferenceImageFilename = input.ReferenceImageFilename
-		if err := s.repo.UpdateTaskReferenceImage(ctx, task.ID, path, input.ReferenceImageMimeType, input.ReferenceImageFilename); err != nil {
-			_ = os.Remove(path)
-			return nil, err
+	}
+	if err := s.repo.CreateTask(ctx, task, maxActiveTasks); err != nil {
+		if errors.Is(err, ErrImageCreatorTaskCommitUnknown) {
+			// The committed row (if any) references this file; an orphan is
+			// reclaimed by storage governance, a missing file would fail the task.
+			logger.L().Warn("image creator task commit outcome unknown", zap.Int64("user_id", userID), zap.Error(err))
+		} else {
+			removeFileQuietly(task.ReferenceImagePath)
 		}
+		if errors.Is(err, ErrImageCreatorClientRequestExists) && clientRequestID != "" {
+			// A concurrent request with the same key won the per-user lock.
+			existing, lookupErr := s.replayTaskForClientRequest(ctx, userID, clientRequestID, fingerprint)
+			if lookupErr != nil {
+				return nil, false, lookupErr
+			}
+			if existing != nil {
+				return existing, true, nil
+			}
+			return nil, false, ErrIdempotencyInProgress
+		}
+		if errors.Is(err, ErrImageCreatorActiveTaskExists) {
+			return nil, false, infraerrors.TooManyRequests("IMAGE_CREATOR_TASK_LIMIT_EXCEEDED", fmt.Sprintf("active image generation task limit exceeded (%d)", maxActiveTasks))
+		}
+		return nil, false, err
 	}
 
 	if !s.disableAsyncOnCreate && s.processOnCreate {
@@ -514,7 +587,115 @@ func (s *ImageCreatorService) CreateTask(ctx context.Context, userID int64, inpu
 			}
 		}()
 	}
-	return task, nil
+	return task, false, nil
+}
+
+// replayTaskForClientRequest returns the existing task for (user, key), nil
+// when none exists, or IDEMPOTENCY_KEY_CONFLICT when the key was used for a
+// different request.
+func (s *ImageCreatorService) replayTaskForClientRequest(ctx context.Context, userID int64, clientRequestID string, fingerprint string) (*ImageCreatorTask, error) {
+	existing, err := s.repo.GetTaskForUserByClientRequestID(ctx, userID, clientRequestID)
+	if errors.Is(err, ErrImageCreatorTaskNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, nil
+	}
+	if existing.RequestFingerprint == "" || existing.RequestFingerprint != fingerprint {
+		return nil, ErrIdempotencyKeyConflict
+	}
+	attachImageURLs(existing)
+	return existing, nil
+}
+
+// FindTaskByClientRequestID lets a client recover the task created for an
+// Idempotency-Key whose response it never received. found=false means the
+// server has no task for this key and user.
+func (s *ImageCreatorService) FindTaskByClientRequestID(ctx context.Context, userID int64, clientRequestID string) (*ImageCreatorTask, bool, error) {
+	if s == nil || s.repo == nil {
+		return nil, false, infraerrors.InternalServer("IMAGE_CREATOR_UNAVAILABLE", "image creator service is unavailable")
+	}
+	if userID <= 0 {
+		return nil, false, infraerrors.BadRequest("INVALID_USER", "user_id is required")
+	}
+	key, err := NormalizeImageCreatorClientRequestID(clientRequestID)
+	if err != nil {
+		return nil, false, err
+	}
+	if key == "" {
+		return nil, false, ErrIdempotencyKeyInvalid
+	}
+	task, err := s.repo.GetTaskForUserByClientRequestID(ctx, userID, key)
+	if errors.Is(err, ErrImageCreatorTaskNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	if task == nil {
+		return nil, false, nil
+	}
+	attachImageURLs(task)
+	return task, true, nil
+}
+
+// NormalizeImageCreatorClientRequestID validates an optional Idempotency-Key for
+// image creator submissions. It applies the shared idempotency key rules and
+// additionally requires 8-128 characters from [A-Za-z0-9._:-], which covers
+// UUIDs and keeps the key safe to echo in query strings and logs.
+func NormalizeImageCreatorClientRequestID(raw string) (string, error) {
+	key, err := NormalizeIdempotencyKey(raw)
+	if err != nil {
+		return "", err
+	}
+	if key == "" {
+		return "", nil
+	}
+	if len(key) < imageCreatorClientRequestIDMinLength || len(key) > imageCreatorClientRequestIDMaxLength || !imageCreatorClientRequestIDPattern.MatchString(key) {
+		return "", ErrIdempotencyKeyInvalid
+	}
+	return key, nil
+}
+
+// imageCreatorRequestFingerprint identifies the normalized submission content.
+// The reference image is identified by its bytes; the client file name is
+// cosmetic and excluded.
+func imageCreatorRequestFingerprint(input ImageCreatorCreateTaskInput) string {
+	referenceSHA256 := ""
+	if len(input.ReferenceImage) > 0 {
+		sum := sha256.Sum256(input.ReferenceImage)
+		referenceSHA256 = hex.EncodeToString(sum[:])
+	}
+	raw, _ := json.Marshal(struct {
+		Version         int    `json:"v"`
+		APIKeyID        int64  `json:"api_key_id"`
+		Model           string `json:"model"`
+		Prompt          string `json:"prompt"`
+		Size            string `json:"size"`
+		Quality         string `json:"quality"`
+		Count           int    `json:"count"`
+		OutputFormat    string `json:"output_format"`
+		Background      string `json:"background"`
+		ReferenceSHA256 string `json:"reference_sha256"`
+		ReferenceMime   string `json:"reference_mime_type"`
+	}{
+		Version:         1,
+		APIKeyID:        input.APIKeyID,
+		Model:           input.Model,
+		Prompt:          input.Prompt,
+		Size:            input.Size,
+		Quality:         input.Quality,
+		Count:           input.Count,
+		OutputFormat:    input.OutputFormat,
+		Background:      input.Background,
+		ReferenceSHA256: referenceSHA256,
+		ReferenceMime:   input.ReferenceImageMimeType,
+	})
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func (s *ImageCreatorService) UploadReferenceImage(ctx context.Context, userID int64, input ImageCreatorReferenceUploadInput) (*ImageCreatorImage, error) {
@@ -1160,7 +1341,11 @@ func imageCreatorPromptRequestsMultipleViews(prompt string) bool {
 	return false
 }
 
-func (s *ImageCreatorService) saveReferenceImage(userID int64, taskID int64, data []byte, mimeType string, filename string) (string, error) {
+// saveReferenceImage stores a submission's reference image under a fresh
+// random name. It runs before the task row exists, so the name cannot use the
+// task id; a unique name also keeps concurrent submissions from sharing a file
+// that task expiry later deletes.
+func (s *ImageCreatorService) saveReferenceImage(userID int64, data []byte, mimeType string, filename string) (string, error) {
 	if len(data) == 0 {
 		return "", nil
 	}
@@ -1172,8 +1357,16 @@ func (s *ImageCreatorService) saveReferenceImage(userID int64, taskID int64, dat
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, fmt.Sprintf("%d-reference.%s", taskID, ext))
-	return path, os.WriteFile(path, data, 0o600)
+	var token [16]byte
+	if _, err := rand.Read(token[:]); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, fmt.Sprintf("req-%s-reference.%s", hex.EncodeToString(token[:]), ext))
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		removeFileQuietly(path)
+		return "", err
+	}
+	return path, nil
 }
 
 func (s *ImageCreatorService) saveGeneratedImage(ctx context.Context, userID int64, taskID int64, index int, outputFormat string, data []byte) (string, string, int64, error) {

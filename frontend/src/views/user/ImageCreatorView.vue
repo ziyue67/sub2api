@@ -166,6 +166,36 @@
         </div>
 
         <div class="custom-scrollbar flex-1 overflow-y-auto p-5">
+          <div
+            v-if="statusUnknown && !generating"
+            class="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800 dark:border-amber-900/50 dark:bg-amber-900/20 dark:text-amber-200"
+            role="status"
+            data-testid="image-status-unknown"
+          >
+            <p class="font-medium">{{ t('imageCreator.statusUnknownTitle') }}</p>
+            <p class="mt-1" data-testid="image-status-unknown-hint">{{ unknownStatusHint(statusUnknown) }}</p>
+            <div class="mt-3 flex flex-wrap gap-2">
+              <button
+                type="button"
+                class="btn btn-secondary btn-sm"
+                :disabled="rechecking"
+                data-testid="image-status-recheck"
+                @click="recheckUnknownTask"
+              >
+                {{ t('imageCreator.recheckStatus') }}
+              </button>
+              <button
+                v-if="statusUnknown.reason === 'expired'"
+                type="button"
+                class="btn btn-secondary btn-sm"
+                data-testid="image-status-dismiss"
+                @click="dismissExpiredStatus"
+              >
+                {{ t('imageCreator.dismissStatus') }}
+              </button>
+            </div>
+          </div>
+
           <div v-if="generating" class="flex min-h-[420px] flex-col items-center justify-center text-center">
             <div class="relative mb-5 flex h-24 w-24 items-center justify-center">
               <div class="image-wait-ring"></div>
@@ -287,13 +317,29 @@ import { keysAPI } from '@/api'
 import {
   createImageTask,
   downloadImageFile,
+  findImageTaskByRequestKey,
   getImageTask,
   listImageTasks,
+  type ImageCreatorCreateTaskInput,
   type ImageCreatorOutputFormat,
   type ImageCreatorStoredImage,
   type ImageCreatorTask,
 } from '@/api/imageCreator'
-import { useAppStore } from '@/stores'
+import { createImageTaskPoller } from '@/composables/useImageTaskPoller'
+import {
+  createImageTaskRequestKey,
+  imageTaskErrorMessage,
+  submitImageTaskWithRetry,
+} from '@/utils/imageTaskRequest'
+import {
+  forgetPendingImageTaskRequest,
+  forgetPendingImageTaskRequestsForTask,
+  listExpiredPendingImageTaskRequests,
+  listPendingImageTaskRequests,
+  rememberPendingImageTaskRequest,
+  updatePendingImageTaskRequest,
+} from '@/utils/imageTaskPendingRequests'
+import { useAppStore, useAuthStore } from '@/stores'
 import type { ApiKey } from '@/types'
 import { apiKeySupportsOpenAI, apiKeySupportsOpenAIImageGeneration, primaryAPIKeyImageGroupName } from '@/utils/apiKeyCapabilities'
 
@@ -306,8 +352,26 @@ interface GeneratedImage {
   mimeType: string
 }
 
+interface ImageCreatorUnknownState {
+  taskId?: number
+  requestKey?: string
+  /**
+   * Why the submission is unconfirmed: the submit outcome is unknown, a lookup
+   * by key found nothing yet, or the local recovery record expired. None of
+   * these means the server has no task.
+   */
+  reason?: 'unconfirmed' | 'not_found' | 'expired'
+}
+
+interface ImageCreatorSubmission {
+  key: string
+  input: ImageCreatorCreateTaskInput
+  ownerId: number | null
+}
+
 const { t } = useI18n()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 
 const loadingKeys = ref(false)
 const generating = ref(false)
@@ -328,9 +392,28 @@ const previewImage = ref<GeneratedImage | null>(null)
 const elapsedSeconds = ref(0)
 const waitingStepIndex = ref(0)
 const activeTaskId = ref<number | null>(null)
+const statusUnknown = ref<ImageCreatorUnknownState | null>(null)
+const rechecking = ref(false)
 let generationTimerId: ReturnType<typeof setInterval> | null = null
-let taskPollTimerId: ReturnType<typeof setInterval> | null = null
 let imagePreviewLoadToken = 0
+// Set on unmount: late callbacks must not restart polling or touch state.
+// Stopping observation never cancels the server task.
+let disposed = false
+const viewAbortController = new AbortController()
+let currentSubmission: ImageCreatorSubmission | null = null
+const taskPoller = createImageTaskPoller<null>({
+  fetchTask: (taskId, signal) => getImageTask(taskId, { signal }),
+  onTerminal: (task) => finishImageTask(task),
+  onUnknown: (_reason, _error, context) => markStatusUnknown({ taskId: context.taskId }),
+  onRecovered: (task) => {
+    if (disposed) return
+    statusUnknown.value = null
+    if (!generating.value) {
+      generating.value = true
+      startGenerationTimer(taskTimerStartMs(task))
+    }
+  },
+})
 const generatedImageObjectUrls = new Set<string>()
 
 const modelOptions = [
@@ -477,12 +560,6 @@ function stopGenerationTimer(): void {
   generationTimerId = null
 }
 
-function stopTaskPolling(): void {
-  if (!taskPollTimerId) return
-  clearInterval(taskPollTimerId)
-  taskPollTimerId = null
-}
-
 function taskIsActive(task: ImageCreatorTask | null | undefined): boolean {
   return task?.status === 'pending' || task?.status === 'running'
 }
@@ -534,7 +611,7 @@ async function createObjectUrlForImage(item: GeneratedImage): Promise<string> {
   if (!shouldFetchImageUrl(sourceUrl)) {
     return sourceUrl
   }
-  const blob = await downloadImageFile(sourceUrl)
+  const blob = await downloadImageFile(sourceUrl, { signal: viewAbortController.signal })
   const objectUrl = URL.createObjectURL(blob)
   generatedImageObjectUrls.add(objectUrl)
   return objectUrl
@@ -562,7 +639,7 @@ async function hydrateGeneratedImagePreviews(token: number): Promise<void> {
     if (!shouldFetchImageUrl(item.url)) return
     try {
       const objectUrl = await createObjectUrlForImage(item)
-      if (token !== imagePreviewLoadToken) {
+      if (disposed || token !== imagePreviewLoadToken) {
         revokeGeneratedImageObjectUrl(objectUrl)
         return
       }
@@ -594,52 +671,197 @@ function taskTimerStartMs(task: ImageCreatorTask | null | undefined): number {
 
 async function loadImageCreatorTasks(): Promise<void> {
   try {
-    const response = await listImageTasks()
-    applyStoredImages(response.images?.length ? response.images : imagesFromTasks(response.tasks || []))
-    const active = latestActiveTask(response.tasks || [])
-    if (active) {
+    const response = await listImageTasks({ signal: viewAbortController.signal })
+    if (disposed) return
+    const tasks = response.tasks || []
+    applyStoredImages(response.images?.length ? response.images : imagesFromTasks(tasks))
+    await recoverPendingSubmissions(tasks)
+    if (disposed) return
+    const active = latestActiveTask(tasks)
+    if (active && !generating.value) {
       startTaskPolling(active.id, taskTimerStartMs(active))
     }
   } catch (error: any) {
+    if (disposed) return
     appStore.showError(error?.message || t('imageCreator.loadTasksFailed'))
   }
 }
 
-function startTaskPolling(taskId: number, startedAtMs = Date.now()): void {
-  activeTaskId.value = taskId
-  generating.value = true
-  startGenerationTimer(startedAtMs)
-  stopTaskPolling()
-  void pollImageTask(taskId)
-  taskPollTimerId = setInterval(() => {
-    void pollImageTask(taskId)
-  }, 2500)
+function currentUserId(): number | null {
+  const id = authStore.user?.id
+  return typeof id === 'number' && id > 0 ? id : null
 }
 
-async function pollImageTask(taskId: number): Promise<void> {
-  try {
-    const task = await getImageTask(taskId)
-    if (activeTaskId.value !== taskId) return
-    if (taskIsActive(task)) {
-      return
+/**
+ * Resolves this account's submissions whose response the page never saw.
+ * Records of other accounts are never read.
+ */
+async function recoverPendingSubmissions(knownTasks: ImageCreatorTask[]): Promise<void> {
+  const ownerId = currentUserId()
+  for (const record of listPendingImageTaskRequests(ownerId, 'creator')) {
+    if (disposed) return
+    let task = knownTasks.find((item) => item.client_request_id === record.key) ?? null
+    if (!task) {
+      try {
+        task = await findImageTaskByRequestKey(record.key, { signal: viewAbortController.signal })
+      } catch {
+        if (disposed) return
+        statusUnknown.value = { requestKey: record.key }
+        continue
+      }
     }
-    stopTaskPolling()
-    stopGenerationTimer()
-    generating.value = false
-    activeTaskId.value = null
-    if (task.status === 'succeeded') {
-      applyStoredImages(task.images || [])
-      appStore.showSuccess(t('imageCreator.generateSuccess', { count: task.images?.length || 0 }))
-      return
+    if (disposed) return
+    if (task) {
+      if (taskIsActive(task)) {
+        updatePendingImageTaskRequest(ownerId, record.key, { taskId: task.id })
+      } else {
+        // Terminal results are already part of the loaded image list.
+        forgetPendingImageTaskRequest(ownerId, record.key)
+      }
+      continue
     }
-    appStore.showError(task.error_message || t('imageCreator.generateFailed'))
-  } catch (error: any) {
-    stopTaskPolling()
-    stopGenerationTimer()
-    generating.value = false
-    activeTaskId.value = null
-    appStore.showError(error?.message || t('imageCreator.generateFailed'))
+    // Not found yet is not evidence that no task exists: keep the record and
+    // the key, and let the user check again.
+    statusUnknown.value = { requestKey: record.key, reason: 'not_found' }
   }
+  for (const record of listExpiredPendingImageTaskRequests(ownerId, 'creator')) {
+    const task = knownTasks.find((item) => item.client_request_id === record.key)
+    if (task) {
+      // The recent task list resolves it after all.
+      if (!taskIsActive(task)) forgetPendingImageTaskRequest(ownerId, record.key)
+      continue
+    }
+    if (!statusUnknown.value) statusUnknown.value = { requestKey: record.key, reason: 'expired' }
+  }
+}
+
+function startTaskPolling(taskId: number, startedAtMs = Date.now()): void {
+  if (disposed) return
+  activeTaskId.value = taskId
+  statusUnknown.value = null
+  generating.value = true
+  startGenerationTimer(startedAtMs)
+  taskPoller.start(taskId, null)
+}
+
+function finishImageTask(task: ImageCreatorTask): void {
+  if (disposed) return
+  forgetPendingImageTaskRequestsForTask(currentUserId(), task)
+  if (statusUnknown.value?.taskId === task.id || statusUnknown.value?.requestKey === task.client_request_id) {
+    statusUnknown.value = null
+  }
+  if (activeTaskId.value !== null && activeTaskId.value !== task.id) return
+  stopGenerationTimer()
+  generating.value = false
+  activeTaskId.value = null
+  if (task.status === 'succeeded') {
+    applyStoredImages(task.images || [])
+    appStore.showSuccess(t('imageCreator.generateSuccess', { count: task.images?.length || 0 }))
+    return
+  }
+  appStore.showError(task.status === 'canceled'
+    ? t('imageCreator.generateCanceled')
+    : task.error_message || t('imageCreator.generateFailed'))
+}
+
+function markStatusUnknown(state: ImageCreatorUnknownState): void {
+  if (disposed) return
+  stopGenerationTimer()
+  generating.value = false
+  statusUnknown.value = state
+  appStore.showWarning(t('imageCreator.statusUnknownTitle'))
+}
+
+async function submitCurrentRequest(): Promise<void> {
+  const submission = currentSubmission
+  if (!submission) return
+  const outcome = await submitImageTaskWithRetry(
+    () => createImageTask(submission.input, { idempotencyKey: submission.key }),
+    { shouldContinue: () => !disposed },
+  )
+  if (outcome.kind === 'created') {
+    if (currentSubmission === submission) currentSubmission = null
+    updatePendingImageTaskRequest(submission.ownerId, submission.key, { taskId: outcome.task.id })
+    // After unmount the pending record keeps the association for the next mount.
+    if (disposed) return
+    if (taskIsActive(outcome.task)) {
+      startTaskPolling(outcome.task.id, taskTimerStartMs(outcome.task))
+    } else {
+      activeTaskId.value = outcome.task.id
+      finishImageTask(outcome.task)
+    }
+    return
+  }
+  if (outcome.kind === 'rejected') {
+    if (currentSubmission === submission) currentSubmission = null
+    forgetPendingImageTaskRequest(submission.ownerId, submission.key)
+    if (disposed) return
+    stopGenerationTimer()
+    generating.value = false
+    appStore.showError(imageTaskErrorMessage(outcome.error) || t('imageCreator.generateFailed'))
+    return
+  }
+  if (disposed) return
+  markStatusUnknown({ requestKey: submission.key })
+}
+
+async function recheckUnknownTask(): Promise<void> {
+  const state = statusUnknown.value
+  if (!state || disposed || generating.value || rechecking.value) return
+  if (state.taskId) {
+    startTaskPolling(state.taskId)
+    return
+  }
+  const key = state.requestKey
+  if (!key) return
+  if (currentSubmission?.key === key) {
+    // Same page: re-submit with the same key; a task that already reached the
+    // server is returned instead of duplicated.
+    statusUnknown.value = null
+    generating.value = true
+    startGenerationTimer()
+    await submitCurrentRequest()
+    return
+  }
+  rechecking.value = true
+  try {
+    const task = await findImageTaskByRequestKey(key, { signal: viewAbortController.signal })
+    if (disposed) return
+    if (!task) {
+      // Still not found: stay unconfirmed and keep the key for later checks.
+      const active = listPendingImageTaskRequests(currentUserId(), 'creator').some((item) => item.key === key)
+      statusUnknown.value = { requestKey: key, reason: active ? 'not_found' : 'expired' }
+      return
+    }
+    if (taskIsActive(task)) {
+      startTaskPolling(task.id, taskTimerStartMs(task))
+    } else {
+      activeTaskId.value = task.id
+      finishImageTask(task)
+    }
+  } catch {
+    // Still unreachable: keep the unconfirmed state.
+  } finally {
+    if (!disposed) rechecking.value = false
+  }
+}
+
+/**
+ * Explicit user acknowledgement of an expired local recovery record. This is
+ * the only path that drops a record without server evidence.
+ */
+function dismissExpiredStatus(): void {
+  const state = statusUnknown.value
+  if (!state || state.reason !== 'expired') return
+  forgetPendingImageTaskRequest(currentUserId(), state.requestKey)
+  statusUnknown.value = null
+}
+
+function unknownStatusHint(state: ImageCreatorUnknownState): string {
+  if (state.taskId) return t('imageCreator.statusUnknownHint')
+  if (state.reason === 'expired') return t('imageCreator.recoveryExpiredHint')
+  if (state.reason === 'not_found') return t('imageCreator.notFoundYetHint')
+  return t('imageCreator.submitUnknownHint')
 }
 
 function isOpenAIImageKey(key: ApiKey): boolean {
@@ -667,12 +889,18 @@ async function handleGenerate(): Promise<void> {
     return
   }
 
-  generating.value = true
-  startGenerationTimer()
-  try {
-    count.value = clampCount()
-    background.value = normalizeBackgroundForModel(background.value)
-    const task = await createImageTask({
+  count.value = clampCount()
+  background.value = normalizeBackgroundForModel(background.value)
+  // One request key per click; every retry of this generation reuses it.
+  const key = createImageTaskRequestKey()
+  const ownerId = currentUserId()
+  if (ownerId) {
+    rememberPendingImageTaskRequest({ key, userId: ownerId, surface: 'creator', createdAt: Date.now() })
+  }
+  currentSubmission = {
+    key,
+    ownerId,
+    input: {
       apiKeyId: selectedKey.value.id,
       model: model.value,
       prompt: prompt.value.trim(),
@@ -682,13 +910,12 @@ async function handleGenerate(): Promise<void> {
       outputFormat: outputFormat.value,
       background: background.value,
       referenceImage: referenceImage.value,
-    })
-    startTaskPolling(task.id)
-  } catch (error: any) {
-    stopGenerationTimer()
-    generating.value = false
-    appStore.showError(error?.message || t('imageCreator.generateFailed'))
+    },
   }
+  statusUnknown.value = null
+  generating.value = true
+  startGenerationTimer()
+  await submitCurrentRequest()
 }
 
 function onReferenceImageChange(event: Event): void {
@@ -757,8 +984,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  disposed = true
+  viewAbortController.abort()
+  taskPoller.dispose()
   window.removeEventListener('keydown', onPreviewKeydown)
-  stopTaskPolling()
   stopGenerationTimer()
   imagePreviewLoadToken += 1
   revokeGeneratedImageObjectUrls()

@@ -200,6 +200,19 @@
                       {{ message.content }}
                     </p>
 
+                    <div v-if="message.status === 'unknown'" class="mb-3 flex flex-wrap items-center gap-2" data-testid="studio-image-unknown">
+                      <button
+                        type="button"
+                        class="studio-text-action"
+                        :disabled="busy"
+                        data-testid="studio-image-recheck"
+                        @click="recheckImageMessage(message)"
+                      >
+                        <Icon name="refresh" size="xs" />
+                        <span>{{ t('chatImageStudio.recheckStatus') }}</span>
+                      </button>
+                    </div>
+
                     <div v-if="message.images?.length" class="studio-image-batchbar" data-testid="studio-result-batchbar">
                       <span>{{ t('chatImageStudio.selectedImages', { count: selectedCountForImages(message.images) }) }}</span>
                       <div class="studio-image-batch-actions">
@@ -884,13 +897,31 @@ import {
 import {
   createImageTask,
   downloadImageFile,
+  findImageTaskByRequestKey,
   getImageTask,
   listImageTasks,
+  type ImageCreatorCreateTaskInput,
   type ImageCreatorOutputFormat,
   type ImageCreatorStoredImage,
   type ImageCreatorTask,
   type ImageCreatorTaskStatus,
 } from '@/api/imageCreator'
+import { createImageTaskPoller, type ImageTaskUnknownReason } from '@/composables/useImageTaskPoller'
+import {
+  createImageTaskRequestKey,
+  imageTaskErrorMessage,
+  isTerminalImageTaskStatus,
+  isValidImageTaskRequestKey,
+  submitImageTaskWithRetry,
+} from '@/utils/imageTaskRequest'
+import {
+  forgetPendingImageTaskRequest,
+  forgetPendingImageTaskRequestsForTask,
+  listExpiredPendingImageTaskRequests,
+  listPendingImageTaskRequests,
+  rememberPendingImageTaskRequest,
+  updatePendingImageTaskRequest,
+} from '@/utils/imageTaskPendingRequests'
 import {
   PROMPT_MARKET_SOURCE_OPTIONS,
   createPromptFavorite,
@@ -905,7 +936,7 @@ import {
   type PromptMarketSourceId,
 } from '@/api/promptMarket'
 import { useClipboard } from '@/composables/useClipboard'
-import { useAppStore } from '@/stores'
+import { useAppStore, useAuthStore } from '@/stores'
 import type { ApiKey } from '@/types'
 import { apiKeyChatGroups, apiKeySupportsChat, apiKeySupportsOpenAIImageGeneration, primaryAPIKeyGroupName } from '@/utils/apiKeyCapabilities'
 import { displayModelLabel } from '@/utils/modelDisplay'
@@ -913,6 +944,8 @@ import { displayModelLabel } from '@/utils/modelDisplay'
 type StudioMode = 'chat' | 'image'
 type StudioTab = 'studio' | 'gallery'
 type StudioMessageKind = 'text' | 'image'
+/** Server task states plus the client-only "cannot be confirmed right now". */
+type StudioImageStatus = ImageCreatorTaskStatus | 'unknown'
 
 interface GalleryColumnItem {
   image: GeneratedImage
@@ -943,8 +976,16 @@ interface StudioMessage {
   content: string
   createdAt: string
   taskId?: number
-  status?: ImageCreatorTaskStatus
+  /** Idempotency key of the submission that created (or will create) taskId. */
+  requestKey?: string
+  status?: StudioImageStatus
   images?: GeneratedImage[]
+}
+
+interface StudioImageSubmission {
+  input: ImageCreatorCreateTaskInput
+  messageId: string
+  ownerId: number | null
 }
 
 interface StudioSession {
@@ -972,6 +1013,7 @@ const imagePreviewFallbackSrc = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///
 const { t } = useI18n()
 const route = useRoute()
 const appStore = useAppStore()
+const authStore = useAuthStore()
 const { copyToClipboard } = useClipboard()
 
 const activeTab = ref<StudioTab>('studio')
@@ -1027,10 +1069,24 @@ const promptMarketSource = ref<PromptMarketSourceId | 'all' | 'favorites'>('all'
 
 let abortController: AbortController | null = null
 let promptMarketAbortController: AbortController | null = null
-let taskPollTimerId: ReturnType<typeof setInterval> | null = null
 let generationTimerId: ReturnType<typeof setInterval> | null = null
-let activePollMessageId: string | null = null
 let loadModelsRequestId = 0
+// Set on unmount: late async callbacks must not restart polling, write state or
+// create object URLs. Stopping observation never cancels the server task.
+let disposed = false
+const viewAbortController = new AbortController()
+// Payloads of submissions made on this page, so a re-check can re-submit with
+// the same request key (idempotent) instead of creating a new task.
+const imageSubmissions = new Map<string, StudioImageSubmission>()
+const taskPoller = createImageTaskPoller<string | null>({
+  fetchTask: (taskId, signal) => getImageTask(taskId, { signal }),
+  onUpdate: (task, context) => applyActiveTaskUpdate(task, context.tag),
+  onRecovered: (task, context) => resumeAfterRecoveredPoll(task, context.tag),
+  onTerminal: (task, context) => {
+    void finishImageTask(task, context.tag)
+  },
+  onUnknown: (reason, _error, context) => markImageStatusUnknown(context.tag, context.taskId, reason),
+})
 
 const generatedImageObjectUrls = new Set<string>()
 
@@ -1277,9 +1333,11 @@ watch(galleryImages, async () => {
 })
 
 onBeforeUnmount(() => {
+  disposed = true
   abortController?.abort()
   promptMarketAbortController?.abort()
-  stopTaskPolling()
+  viewAbortController.abort()
+  taskPoller.dispose()
   stopGenerationTimer()
   revokeGeneratedImageObjectUrls()
   clearReferenceImage()
@@ -1421,6 +1479,7 @@ function normalizeMessage(message: StudioMessage): StudioMessage {
     content: String(message.content || ''),
     createdAt: message.createdAt || nowIso(),
     taskId: typeof message.taskId === 'number' ? message.taskId : undefined,
+    requestKey: isValidImageTaskRequestKey(message.requestKey) ? message.requestKey : undefined,
     status: message.status,
     images,
   }
@@ -1791,6 +1850,9 @@ async function generateImage(): Promise<void> {
   imageCount.value = clampImageCount()
   updateTitleFromPrompt(session, text)
 
+  // One request key per user-initiated generation; every retry reuses it.
+  const requestKey = createImageTaskRequestKey()
+  const ownerId = currentUserId()
   const userMessage: StudioMessage = {
     id: createId('msg'),
     role: 'user',
@@ -1804,18 +1866,40 @@ async function generateImage(): Promise<void> {
     kind: 'image',
     content: t('chatImageStudio.generatingHint'),
     createdAt: nowIso(),
+    requestKey,
     status: 'pending',
     images: [],
   }
   session.messages.push(userMessage, assistantMessage)
   touchSession(session)
+  // Persist the request key before the submit starts: if the page unloads or
+  // the view unmounts before the response, the message can still be matched
+  // to the server task by this key.
+  try {
+    persistSessions()
+  } catch {
+    // Storage full or disabled: the deep watcher retries, and the server task
+    // list still carries the key for recovery.
+  }
+  if (ownerId) {
+    rememberPendingImageTaskRequest({
+      key: requestKey,
+      userId: ownerId,
+      surface: 'studio',
+      createdAt: Date.now(),
+      sessionId: session.id,
+      messageId: assistantMessage.id,
+    })
+  }
   activeTab.value = 'studio'
   generating.value = true
   startGenerationTimer()
   void scrollToBottom()
 
-  try {
-    const task = await createImageTask({
+  imageSubmissions.set(requestKey, {
+    messageId: assistantMessage.id,
+    ownerId,
+    input: {
       apiKeyId: selectedKey.value.id,
       model: imageModel.value,
       prompt: text,
@@ -1825,20 +1909,81 @@ async function generateImage(): Promise<void> {
       outputFormat: outputFormat.value,
       background: background.value,
       referenceImage: referenceImage.value,
-    })
-    assistantMessage.taskId = task.id
-    assistantMessage.status = task.status
-    upsertTask(task)
-    startTaskPolling(task.id, assistantMessage.id)
-  } catch (error: any) {
+    },
+  })
+  await submitImageRequest(requestKey)
+}
+
+function currentUserId(): number | null {
+  const id = authStore.user?.id
+  return typeof id === 'number' && id > 0 ? id : null
+}
+
+async function submitImageRequest(requestKey: string): Promise<void> {
+  const submission = imageSubmissions.get(requestKey)
+  if (!submission) return
+  const outcome = await submitImageTaskWithRetry(
+    () => createImageTask(submission.input, { idempotencyKey: requestKey }),
+    { shouldContinue: () => !disposed },
+  )
+  if (outcome.kind === 'created') {
+    imageSubmissions.delete(requestKey)
+    updatePendingImageTaskRequest(submission.ownerId, requestKey, { taskId: outcome.task.id })
+    // After unmount the pending record carries the association; the next
+    // mount recovers the task by request key.
+    if (disposed) return
+    attachTaskToMessage(outcome.task, submission.messageId)
+    return
+  }
+  if (outcome.kind === 'rejected') {
+    // The server answered with an error, so no task exists for this key.
+    imageSubmissions.delete(requestKey)
+    forgetPendingImageTaskRequest(submission.ownerId, requestKey)
+    if (disposed) return
     stopGenerationTimer()
     generating.value = false
-    assistantMessage.status = 'failed'
-    assistantMessage.content = error?.message || t('chatImageStudio.generateFailed')
-    appStore.showError(assistantMessage.content)
-  } finally {
-    touchSession(session)
+    const message = findMessageById(submission.messageId)
+    const errorMessage = imageTaskErrorMessage(outcome.error) || t('chatImageStudio.generateFailed')
+    if (message) {
+      message.status = 'failed'
+      message.content = errorMessage
+      touchMessageSession(message)
+    }
+    appStore.showError(errorMessage)
+    return
   }
+  // The submission may or may not have reached the server: keep the record
+  // and the payload so a re-check can resolve it without a duplicate.
+  if (disposed) return
+  stopGenerationTimer()
+  generating.value = false
+  const message = findMessageById(submission.messageId)
+  if (message && !isTerminalImageTaskStatus(message.status)) {
+    message.status = 'unknown'
+    message.content = t('chatImageStudio.submitUnknownHint')
+    touchMessageSession(message)
+  }
+  appStore.showWarning(t('chatImageStudio.statusUnknownToast'))
+}
+
+function attachTaskToMessage(task: ImageCreatorTask, messageId: string | null): void {
+  upsertTask(task)
+  const message = findMessageById(messageId)
+  if (message) {
+    message.taskId = task.id
+    message.status = task.status
+    touchMessageSession(message)
+  }
+  if (taskIsActive(task)) {
+    startTaskPolling(task.id, message?.id ?? messageId, taskTimerStartMs(task))
+    return
+  }
+  void finishImageTask(task, message?.id ?? messageId)
+}
+
+function touchMessageSession(message: StudioMessage): void {
+  const session = sessionForMessage(message.id)
+  if (session) touchSession(session)
 }
 
 function clampImageCount(): number {
@@ -1864,77 +2009,120 @@ function stopGenerationTimer(): void {
   generationTimerId = null
 }
 
-function stopTaskPolling(): void {
-  if (!taskPollTimerId) return
-  clearInterval(taskPollTimerId)
-  taskPollTimerId = null
-}
-
 function startTaskPolling(taskId: number, messageId: string | null = null, startedAtMs = Date.now()): void {
+  if (disposed) return
   activeTaskId.value = taskId
-  activePollMessageId = messageId
   generating.value = true
   startGenerationTimer(startedAtMs)
-  stopTaskPolling()
-  void pollImageTask(taskId)
-  taskPollTimerId = setInterval(() => {
-    void pollImageTask(taskId)
-  }, 2500)
+  taskPoller.start(taskId, messageId)
 }
 
-async function pollImageTask(taskId: number): Promise<void> {
-  try {
-    const task = await getImageTask(taskId)
-    if (activeTaskId.value !== taskId) return
-    upsertTask(task)
-
-    const message = findMessageById(activePollMessageId)
-    if (message) {
-      message.status = task.status
-      message.taskId = task.id
-    }
-
-    if (taskIsActive(task)) {
-      return
-    }
-
-    stopTaskPolling()
-    stopGenerationTimer()
-    generating.value = false
-    activeTaskId.value = null
-    activePollMessageId = null
-
-    if (task.status === 'succeeded') {
-      const images = (task.images || []).map(storedImageToResult)
-      mergeGalleryImages(images)
-      if (message) {
-        message.content = task.prompt
-        message.images = images
-      }
-      await hydrateImages(images)
-      appStore.showSuccess(t('chatImageStudio.generateSuccess', { count: images.length }))
-      void scrollToBottom()
-      return
-    }
-
-    const errorMessage = task.error_message || t('chatImageStudio.generateFailed')
-    if (message) {
-      message.content = errorMessage
-    }
-    appStore.showError(errorMessage)
-  } catch (error: any) {
-    const message = findMessageById(activePollMessageId)
-    stopTaskPolling()
-    stopGenerationTimer()
-    generating.value = false
-    activeTaskId.value = null
-    activePollMessageId = null
-    if (message) {
-      message.status = 'failed'
-      message.content = error?.message || t('chatImageStudio.generateFailed')
-    }
-    appStore.showError(error?.message || t('chatImageStudio.generateFailed'))
+function applyActiveTaskUpdate(task: ImageCreatorTask, messageId: string | null): void {
+  if (disposed) return
+  upsertTask(task)
+  const message = findMessageById(messageId)
+  if (message) {
+    message.status = task.status
+    message.taskId = task.id
   }
+}
+
+function resumeAfterRecoveredPoll(task: ImageCreatorTask, messageId: string | null): void {
+  if (disposed) return
+  // Another generation may have started while the status was unknown.
+  if (!generating.value) {
+    generating.value = true
+    startGenerationTimer(taskTimerStartMs(task))
+  }
+  const message = findMessageById(messageId)
+  if (message && message.status === 'unknown') {
+    message.content = t('chatImageStudio.generatingHint')
+  }
+}
+
+async function finishImageTask(task: ImageCreatorTask, messageId: string | null): Promise<void> {
+  if (disposed) return
+  if (activeTaskId.value === task.id || activeTaskId.value === null) {
+    stopGenerationTimer()
+    generating.value = false
+    activeTaskId.value = null
+  }
+  upsertTask(task)
+  forgetPendingImageTaskRequestsForTask(currentUserId(), task)
+  const message = findMessageById(messageId) ?? findImageMessageByTaskId(task.id)
+  if (message) {
+    message.status = task.status
+    message.taskId = task.id
+  }
+
+  if (task.status === 'succeeded') {
+    const images = (task.images || []).map(storedImageToResult)
+    mergeGalleryImages(images)
+    if (message) {
+      message.content = task.prompt
+      message.images = images
+      touchMessageSession(message)
+    }
+    await hydrateImages(images)
+    if (disposed) return
+    appStore.showSuccess(t('chatImageStudio.generateSuccess', { count: images.length }))
+    void scrollToBottom()
+    return
+  }
+
+  const errorMessage = task.status === 'canceled'
+    ? t('chatImageStudio.generateCanceled')
+    : task.error_message || t('chatImageStudio.generateFailed')
+  if (message) {
+    message.content = errorMessage
+    touchMessageSession(message)
+  }
+  appStore.showError(errorMessage)
+}
+
+function markImageStatusUnknown(messageId: string | null, taskId: number, _reason: ImageTaskUnknownReason): void {
+  if (disposed) return
+  if (activeTaskId.value === taskId) {
+    stopGenerationTimer()
+    generating.value = false
+  }
+  const message = findMessageById(messageId) ?? findImageMessageByTaskId(taskId)
+  if (message && !isTerminalImageTaskStatus(message.status)) {
+    message.taskId = taskId
+    message.status = 'unknown'
+    message.content = t('chatImageStudio.statusUnknownHint')
+    touchMessageSession(message)
+  }
+  appStore.showWarning(t('chatImageStudio.statusUnknownToast'))
+}
+
+async function recheckImageMessage(message: StudioMessage): Promise<void> {
+  if (disposed || busy.value || message.kind !== 'image') return
+  if (message.taskId) {
+    message.content = t('chatImageStudio.generatingHint')
+    startTaskPolling(message.taskId, message.id)
+    return
+  }
+  const requestKey = message.requestKey
+  if (!requestKey) {
+    await loadImageTasks()
+    return
+  }
+  if (imageSubmissions.has(requestKey)) {
+    // Same page: re-submit with the same key. If the first attempt reached the
+    // server this returns that task instead of creating a new one.
+    message.status = 'pending'
+    message.content = t('chatImageStudio.generatingHint')
+    generating.value = true
+    startGenerationTimer()
+    await submitImageRequest(requestKey)
+    return
+  }
+  // A user-initiated lookup by key is always safe: the server only resolves
+  // the signed-in user's own task. Without an active local record the result
+  // can no longer be confirmed automatically, which the copy says.
+  const hasActiveRecord = listPendingImageTaskRequests(currentUserId(), 'studio').some((item) => item.key === requestKey)
+  await resolveImageRequestByKey(requestKey, message, [], hasActiveRecord)
 }
 
 function findMessageById(id: string | null): StudioMessage | null {
@@ -1950,11 +2138,11 @@ function taskIsActive(task: ImageCreatorTask | null | undefined): boolean {
   return task?.status === 'pending' || task?.status === 'running'
 }
 
-function taskIsActiveStatus(status: ImageCreatorTaskStatus | undefined): boolean {
+function taskIsActiveStatus(status: StudioImageStatus | undefined): boolean {
   return status === 'pending' || status === 'running'
 }
 
-function imageStatusLabel(status: ImageCreatorTaskStatus | undefined): string {
+function imageStatusLabel(status: StudioImageStatus | undefined): string {
   if (!status) return t('chatImageStudio.status.pending')
   return t(`chatImageStudio.status.${status}`)
 }
@@ -1972,26 +2160,123 @@ function upsertTask(task: ImageCreatorTask): void {
 }
 
 async function loadImageTasks(): Promise<void> {
+  if (disposed) return
   loadingImages.value = true
   try {
-    const response = await listImageTasks()
+    const response = await listImageTasks({ signal: viewAbortController.signal })
+    if (disposed) return
     imageTasks.value = (response.tasks || [])
       .slice()
       .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
     const images = (response.images?.length ? response.images : imagesFromTasks(response.tasks || [])).map(storedImageToResult)
     galleryImages.value = images
     await hydrateImages(images)
+    if (disposed) return
+    await recoverPendingImageRequests(imageTasks.value)
+    if (disposed) return
     await syncImageMessagesFromTasks(imageTasks.value)
+    if (disposed) return
+    applyExpiredImageRequests()
     const active = imageTasks.value.find(taskIsActive)
     if (active && !generating.value) {
       const activeMessage = findImageMessageByTaskId(active.id)
       startTaskPolling(active.id, activeMessage?.id ?? null, taskTimerStartMs(active))
     }
   } catch (error: any) {
+    if (disposed) return
     appStore.showError(error?.message || t('chatImageStudio.loadTasksFailed'))
   } finally {
-    loadingImages.value = false
+    if (!disposed) loadingImages.value = false
   }
+}
+
+/**
+ * Re-associates submissions whose response this page never saw (reload,
+ * unmount or lost response). Only the current account's records are used, and
+ * each record must still point at its own studio message.
+ */
+async function recoverPendingImageRequests(tasks: ImageCreatorTask[]): Promise<void> {
+  const ownerId = currentUserId()
+  for (const record of listPendingImageTaskRequests(ownerId, 'studio')) {
+    if (disposed) return
+    if (imageSubmissions.has(record.key)) continue
+    const message = findMessageById(record.messageId ?? null)
+    if (!message || message.kind !== 'image' || message.requestKey !== record.key ||
+      (record.sessionId && sessionForMessage(message.id)?.id !== record.sessionId)) {
+      forgetPendingImageTaskRequest(ownerId, record.key)
+      continue
+    }
+    if (message.taskId && isTerminalImageTaskStatus(message.status)) {
+      forgetPendingImageTaskRequest(ownerId, record.key)
+      continue
+    }
+    await resolveImageRequestByKey(record.key, message, tasks, true)
+  }
+}
+
+/**
+ * Records that expired locally (24 h TTL or the per-user cap) before a
+ * terminal state was confirmed. The message keeps its request key, so the
+ * user can still look it up; the copy says the result can no longer be
+ * confirmed automatically and never claims the server has no task.
+ */
+function applyExpiredImageRequests(): void {
+  const ownerId = currentUserId()
+  for (const record of listExpiredPendingImageTaskRequests(ownerId, 'studio')) {
+    const message = findMessageById(record.messageId ?? null)
+    if (message && message.kind === 'image' && message.requestKey === record.key && !message.taskId) {
+      message.status = 'unknown'
+      message.content = t('chatImageStudio.recoveryExpiredHint')
+      touchMessageSession(message)
+    }
+    // The request key now lives on in the persisted message.
+    forgetPendingImageTaskRequest(ownerId, record.key)
+  }
+}
+
+async function resolveImageRequestByKey(
+  requestKey: string,
+  message: StudioMessage,
+  knownTasks: ImageCreatorTask[],
+  hasActiveRecord: boolean,
+): Promise<void> {
+  let task = knownTasks.find((item) => item.client_request_id === requestKey) ?? null
+  if (!task) {
+    try {
+      task = await findImageTaskByRequestKey(requestKey, { signal: viewAbortController.signal })
+    } catch {
+      if (disposed) return
+      message.status = 'unknown'
+      message.content = t('chatImageStudio.submitUnknownHint')
+      touchMessageSession(message)
+      return
+    }
+  }
+  if (disposed) return
+  if (task) {
+    updatePendingImageTaskRequest(currentUserId(), requestKey, { taskId: task.id })
+    upsertTask(task)
+    message.taskId = task.id
+    message.status = task.status
+    if (!taskIsActive(task)) {
+      await finishImageTask(task, message.id)
+      return
+    }
+    if (!generating.value) {
+      startTaskPolling(task.id, message.id, taskTimerStartMs(task))
+    } else {
+      message.content = t('chatImageStudio.generatingHint')
+    }
+    touchMessageSession(message)
+    return
+  }
+  // Not finding the task is not evidence that it does not exist (it may be
+  // committed later): stay unconfirmed and keep the key and the record.
+  message.status = 'unknown'
+  message.content = hasActiveRecord
+    ? t('chatImageStudio.notFoundYetHint')
+    : t('chatImageStudio.recoveryExpiredHint')
+  touchMessageSession(message)
 }
 
 function imagesFromTasks(tasks: ImageCreatorTask[]): ImageCreatorStoredImage[] {
@@ -2034,9 +2319,12 @@ function imagesFromSessions(): GeneratedImage[] {
 async function syncImageMessagesFromTasks(tasks: ImageCreatorTask[]): Promise<void> {
   const imagesToHydrate: GeneratedImage[] = []
   for (const task of tasks) {
-    const message = findImageMessageByTaskId(task.id)
+    // The task list is scoped to the signed-in user by the server, so matching
+    // by request key cannot attach another account's task.
+    const message = findImageMessageByTaskId(task.id) ?? findImageMessageByRequestKey(task.client_request_id)
     if (!message) continue
 
+    const previousStatus = message.status
     message.taskId = task.id
     message.status = task.status
 
@@ -2049,7 +2337,10 @@ async function syncImageMessagesFromTasks(tasks: ImageCreatorTask[]): Promise<vo
     } else if (task.status === 'failed') {
       message.content = task.error_message || t('chatImageStudio.generateFailed')
       message.images = []
-    } else if (!message.content) {
+    } else if (task.status === 'canceled') {
+      message.content = t('chatImageStudio.generateCanceled')
+      message.images = []
+    } else if (!message.content || previousStatus === 'unknown') {
       message.content = t('chatImageStudio.generatingHint')
     }
 
@@ -2060,6 +2351,15 @@ async function syncImageMessagesFromTasks(tasks: ImageCreatorTask[]): Promise<vo
   if (imagesToHydrate.length > 0) {
     await hydrateImages(imagesToHydrate)
   }
+}
+
+function findImageMessageByRequestKey(requestKey: string | undefined): StudioMessage | null {
+  if (!requestKey) return null
+  for (const session of sessions.value) {
+    const message = session.messages.find((item) => item.kind === 'image' && !item.taskId && item.requestKey === requestKey)
+    if (message) return message
+  }
+  return null
 }
 
 function findImageMessageByTaskId(taskId: number): StudioMessage | null {
@@ -2133,7 +2433,9 @@ async function hydrateImages(images: GeneratedImage[]): Promise<void> {
       return
     }
     try {
-      const blob = await downloadImageFile(sourceUrl)
+      const blob = await downloadImageFile(sourceUrl, { signal: viewAbortController.signal })
+      // Cleanup already ran: an object URL created now would never be revoked.
+      if (disposed) return
       const objectUrl = URL.createObjectURL(blob)
       generatedImageObjectUrls.add(objectUrl)
       const previous = imageDisplayUrls.value[image.id]
@@ -2145,6 +2447,7 @@ async function hydrateImages(images: GeneratedImage[]): Promise<void> {
         [image.id]: objectUrl,
       }
     } catch {
+      if (disposed) return
       const next = { ...imageDisplayUrls.value }
       delete next[image.id]
       imageDisplayUrls.value = next

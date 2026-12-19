@@ -712,6 +712,7 @@ import {
 import type { ApiKey } from '@/types'
 import { apiKeySupportsOpenAIImageGeneration, primaryAPIKeyImageGroupName } from '@/utils/apiKeyCapabilities'
 import { displayModelLabel } from '@/utils/modelDisplay'
+import { classifyImageTaskError } from '@/utils/imageTaskRequest'
 
 type IconName = InstanceType<typeof Icon>['$props']['name']
 
@@ -811,6 +812,14 @@ const canvasTaskPollIntervalMs = 4000
 let canvasTaskPollTimerId: ReturnType<typeof setInterval> | null = null
 let pollingCanvasTasks = false
 let canvasTaskSyncVersion = 0
+// Set on unmount so late poll/preview callbacks cannot restart the interval or
+// create object URLs after cleanup ran.
+let canvasDisposed = false
+const canvasAbortController = new AbortController()
+// Consecutive 404/401/403 answers per task: such a task cannot be observed
+// with the current session, so it stops counting as active after a few tries.
+const canvasTaskUnobservableCounts = new Map<number, number>()
+const canvasTaskMaxUnobservablePolls = 3
 const imagePreviewLoads = new Map<string, Promise<string>>()
 const canvasDragState = ref<CanvasDragState | null>(null)
 const canvasPanState = ref<CanvasPanState | null>(null)
@@ -1059,6 +1068,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  canvasDisposed = true
+  canvasAbortController.abort()
   removeCanvasPointerListeners()
   stopCanvasTaskPolling()
   clearCanvasImagePreviews()
@@ -1936,8 +1947,9 @@ async function resolveCanvasImagePreview(imageUrl: string): Promise<string> {
   if (cached) return cached
   const inFlight = imagePreviewLoads.get(imageUrl)
   if (inFlight) return inFlight
-  const load = downloadImageFile(imageUrl)
+  const load = downloadImageFile(imageUrl, { signal: canvasAbortController.signal })
     .then((blob) => {
+      if (canvasDisposed) return ''
       const objectUrl = URL.createObjectURL(blob)
       imagePreviewUrls.value = { ...imagePreviewUrls.value, [imageUrl]: objectUrl }
       return objectUrl
@@ -2158,12 +2170,18 @@ async function pollCanvasImageTasks(taskIds = activeCanvasTaskIds()): Promise<vo
   try {
     const tasks = await Promise.all(ids.map(async (taskId) => {
       try {
-        return await getImageTask(taskId)
-      } catch {
+        const task = await getImageTask(taskId, { signal: canvasAbortController.signal })
+        canvasTaskUnobservableCounts.delete(taskId)
+        return task
+      } catch (error: unknown) {
+        const kind = classifyImageTaskError(error, 'poll')
+        if (kind === 'not_found' || kind === 'auth') {
+          canvasTaskUnobservableCounts.set(taskId, (canvasTaskUnobservableCounts.get(taskId) ?? 0) + 1)
+        }
         return null
       }
     }))
-    if (syncVersion !== canvasTaskSyncVersion) return
+    if (canvasDisposed || syncVersion !== canvasTaskSyncVersion) return
     const nextTasks = { ...canvasTasksById.value }
     for (const task of tasks) {
       if (!task) continue
@@ -2186,7 +2204,7 @@ function refreshCanvasTaskPolling(): void {
 }
 
 function startCanvasTaskPolling(): void {
-  if (canvasTaskPollTimerId !== null) return
+  if (canvasDisposed || canvasTaskPollTimerId !== null) return
   canvasTaskPollTimerId = setInterval(() => {
     void pollCanvasImageTasks()
   }, canvasTaskPollIntervalMs)
@@ -2203,6 +2221,7 @@ function activeCanvasTaskIds(): number[] {
   for (const link of canvasTaskLinks.value) {
     const task = canvasTasksById.value[String(link.taskId)]
     const status = task?.status ?? link.taskStatus
+    if ((canvasTaskUnobservableCounts.get(link.taskId) ?? 0) >= canvasTaskMaxUnobservablePolls) continue
     if (!status || taskIsActiveStatus(status)) {
       taskIds.add(link.taskId)
     }
