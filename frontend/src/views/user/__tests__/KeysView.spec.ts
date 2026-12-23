@@ -1832,6 +1832,114 @@ describe('user KeysView column settings', () => {
   })
 })
 
+describe('inline group switching', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    connectNavigation.query = {}
+    auth.isAdmin = false
+    localStorage.clear()
+    isCurrentStep.mockReturnValue(false)
+    showError.mockReset(); showSuccess.mockReset()
+    updateKey.mockReset().mockResolvedValue(createApiKey())
+    listKeys.mockReset()
+    getPublicSettings.mockReset().mockResolvedValue({ api_key_multi_group_enabled: true })
+    getAvailableGroups.mockReset().mockResolvedValue([
+      { id: 42, name: 'Primary', platform: 'openai' },
+      { id: 43, name: 'Existing', platform: 'openai' },
+      { id: 44, name: 'Target', platform: 'anthropic' },
+    ])
+    getUserGroupRates.mockResolvedValue({})
+    getDashboardApiKeysUsage.mockResolvedValue({ stats: {} })
+    getConcurrency.mockResolvedValue({ items: [] })
+  })
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+  const selectGroup = async (wrapper: VueWrapper, name = 'Target') => {
+    await wrapper.get('[data-test="key-group"] button').trigger('click')
+    await flushPromises()
+    const option = wrapper.findAllComponents({ name: 'GroupOptionItem' })
+      .find(item => item.props('name') === name)
+    expect(option, `inline option ${name}`).toBeDefined()
+    ;(option!.element.closest('button') as HTMLButtonElement).click()
+    await flushPromises()
+  }
+
+  it.each([undefined, true, false])('submits only unified routing for a single-route key, site setting=%s', async enabled => {
+    getPublicSettings.mockResolvedValue(enabled === undefined ? {} : { api_key_multi_group_enabled: enabled })
+    const policy = routingPolicy(42)
+    const original = { ...createApiKey(), group_id: 42, group_ids: [42], group_routes: policy.routes, group_routing: policy }
+    const snapshot = JSON.parse(JSON.stringify(original))
+    setKeys(original)
+    const wrapper = await mountView()
+    await selectGroup(wrapper)
+
+    expect(updateKey).toHaveBeenCalledWith(original.id, { group_routing: routingPolicy(44) })
+    expect(original).toEqual(snapshot)
+    expect(showSuccess).toHaveBeenCalledWith('keys.groupChangedSuccess')
+    expect(showError).not.toHaveBeenCalled()
+  })
+
+  it('promotes an existing unified route without losing strategy, fallback or per-group settings', async () => {
+    // With the site switch off, saved multi-route keys also use the inline selector.
+    getPublicSettings.mockResolvedValue({ api_key_multi_group_enabled: false })
+    const policy = {
+      strategy: 'priority_weighted' as const, failover: true,
+      routes: [
+        { group_id: 42, priority: 3, weight: 7, enabled: false, cooldown_seconds: 120 },
+        { group_id: 43, priority: 1, weight: 9, enabled: false, cooldown_seconds: 240 },
+      ],
+    }
+    const original = { ...createApiKey(), group_id: 42, group_ids: [42, 43], group_routes: policy.routes, group_routing: policy }
+    const snapshot = JSON.parse(JSON.stringify(original))
+    setKeys(original)
+    const wrapper = await mountView()
+    await selectGroup(wrapper, 'Existing')
+
+    expect(updateKey).toHaveBeenCalledWith(original.id, { group_routing: {
+      strategy: 'priority_weighted', failover: true,
+      routes: [
+        { group_id: 43, priority: 3, weight: 9, enabled: true, cooldown_seconds: 240 },
+        { group_id: 42, priority: 1, weight: 7, enabled: false, cooldown_seconds: 120 },
+      ],
+    } })
+    expect(original).toEqual(snapshot)
+  })
+
+  it.each([true, false])('keeps the legacy single-group request compatible, site setting=%s', async enabled => {
+    getPublicSettings.mockResolvedValue({ api_key_multi_group_enabled: enabled })
+    setKeys({ ...createApiKey(), group_id: 42 })
+    const wrapper = await mountView()
+    await selectGroup(wrapper)
+    expect(updateKey).toHaveBeenCalledWith(1, { group_id: 44, ...(enabled ? { group_ids: [44] } : {}) })
+  })
+
+  it('does not submit when the selected group is already primary', async () => {
+    setKeys({ ...createApiKey(), group_id: 42, group_routing: routingPolicy(42) })
+    const wrapper = await mountView()
+    await selectGroup(wrapper, 'Primary')
+    expect(updateKey).not.toHaveBeenCalled()
+  })
+
+  it('shows the backend business error and keeps the original row after a rejected change', async () => {
+    const original = { ...createApiKey(), group_id: 42, group_routing: routingPolicy(42) }
+    setKeys(original)
+    updateKey.mockRejectedValue({ status: 403, reason: 'GROUP_NOT_ALLOWED', message: 'The selected group is unavailable.' })
+    const wrapper = await mountView()
+    await selectGroup(wrapper)
+    expect(showError).toHaveBeenCalledWith('The selected group is unavailable.')
+    expect(showSuccess).not.toHaveBeenCalled()
+    expect(wrapper.getComponent({ name: 'DataTable' }).props('data')[0]).toEqual(original)
+  })
+
+  it('uses the translated fallback when the rejected change has no details', async () => {
+    setKeys({ ...createApiKey(), group_id: 42 })
+    updateKey.mockRejectedValue({})
+    const wrapper = await mountView()
+    await selectGroup(wrapper)
+    expect(showError).toHaveBeenCalledWith('keys.failedToChangeGroup')
+  })
+})
+
 describe('Issue1081 multi-group site policy', () => {
   afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
   beforeEach(() => {

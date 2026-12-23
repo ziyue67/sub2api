@@ -1324,8 +1324,9 @@ import type { BatchApiKeyUsageStats } from '@/api/usage'
 import { formatDateTime, formatDateLocalInput, getBrowserTimeZone } from '@/utils/format'
 import { maskApiKey } from '@/utils/maskApiKey'
 import KeyGroupRoutingEditor from '@/components/keys/KeyGroupRoutingEditor.vue'
-import { cloneGroupRouting, legacyGroupRouting, validGroupRouting } from '@/utils/keyGroupRouting'
+import { cloneGroupRouting, legacyGroupRouting, setPrimaryRoutingGroup, validGroupRouting } from '@/utils/keyGroupRouting'
 import { syncPrimaryGroupRoute } from '@/utils/apiKeyGroupRoutes'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import {
   CC_SWITCH_USAGE_SCRIPT,
   buildCcSwitchImportDeeplink,
@@ -2068,21 +2069,28 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
   if (key.group_id === newGroupId) return
 
   try {
-    const groupRoutes = key.group_routes?.length
-      ? syncPrimaryGroupRoute(newGroupId, key.group_routes)
-      : undefined
-    const updates: UpdateApiKeyRequest = {
-      group_id: newGroupId,
-      ...(multiGroupEnabled.value ? { group_ids: newGroupId === null ? [] : [newGroupId] } : {})
+    let updates: UpdateApiKeyRequest
+    if (key.group_routing) {
+      if (newGroupId === null) throw new Error(t('keys.groupRouteInvalid'))
+      const groupRouting = setPrimaryRoutingGroup(key.group_routing, newGroupId)
+      if (!validGroupRouting(groupRouting)) throw new Error(t('keys.groupRouteInvalid'))
+      updates = { group_routing: groupRouting }
+    } else {
+      updates = {
+        group_id: newGroupId,
+        ...(multiGroupEnabled.value ? { group_ids: newGroupId === null ? [] : [newGroupId] } : {})
+      }
+      if (key.group_routes?.length) {
+        updates.group_routes = syncPrimaryGroupRoute(newGroupId, key.group_routes)
+      }
     }
-    if (groupRoutes) updates.group_routes = groupRoutes
     const updatedKey = await keysAPI.update(key.id, updates)
     const rowIndex = apiKeys.value.findIndex((item) => item.id === key.id)
     if (rowIndex >= 0) apiKeys.value[rowIndex] = updatedKey
     appStore.showSuccess(t('keys.groupChangedSuccess'))
     await loadApiKeys()
   } catch (error) {
-    appStore.showError(t('keys.failedToChangeGroup'))
+    appStore.showError(extractApiErrorMessage(error, t('keys.failedToChangeGroup')))
   }
 }
 
