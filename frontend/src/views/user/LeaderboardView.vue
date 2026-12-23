@@ -155,6 +155,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useSiteColorMode } from '@/composables/useSiteTheme'
 import AppLayout from '@/components/layout/AppLayout.vue'
 import LoadingSpinner from '@/components/common/LoadingSpinner.vue'
 import Select from '@/components/common/Select.vue'
@@ -174,15 +175,14 @@ const authStore = useAuthStore()
 
 type DaysWindow = 1 | 3 | 7 | 14 | 30
 
-const THEME_STORAGE_KEY = 'leaderboard.theme'
-
 const leaderboard = ref<TokenLeaderboardResponse | null>(null)
 const loading = ref(false)
 const error = ref(false)
 const days = ref<DaysWindow>(1)
 const limit = ref(20)
 const sortBy = ref<LeaderboardSortBy>('tokens')
-const theme = ref<'light' | 'dark'>('light')
+const { isDark, toggle: toggleTheme } = useSiteColorMode()
+const theme = computed(() => isDark.value ? 'dark' : 'light')
 
 // 筛选面板
 const filterModel = ref<string | null>(null)
@@ -430,28 +430,7 @@ function resetFilters() {
   void load()
 }
 
-function applyTheme(next: 'light' | 'dark') {
-  theme.value = next
-  try {
-    localStorage.setItem(THEME_STORAGE_KEY, next)
-  } catch {
-    /* ignore storage errors */
-  }
-}
-
-function toggleTheme() {
-  applyTheme(theme.value === 'dark' ? 'light' : 'dark')
-}
-
 onMounted(() => {
-  try {
-    const saved = localStorage.getItem(THEME_STORAGE_KEY)
-    if (saved === 'dark' || saved === 'light') {
-      theme.value = saved
-    }
-  } catch {
-    /* ignore storage errors */
-  }
   void loadFilterOptions()
   void load()
 })
@@ -491,7 +470,7 @@ onBeforeUnmount(() => {
   --lb-input-border: #334155;
 }
 
-/* 深色只覆盖排行榜内容区；导航栏、侧栏和其他路由保持原样。 */
+/* 排行榜内容区跟随站点主题，与导航栏、侧栏及下拉菜单保持一致。 */
 .leaderboard-page[data-theme='dark'] {
   min-height: calc(100dvh - 8rem);
   padding: 1.5rem;

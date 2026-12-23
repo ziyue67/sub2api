@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 
 import LeaderboardView from '../LeaderboardView.vue'
+import { setColorModePreference, toggleColorMode } from '@/composables/useSiteTheme'
 
 const {
   authState,
@@ -84,6 +85,8 @@ describe('user leaderboard actual cost visibility', () => {
   let wrapper: VueWrapper | undefined
 
   beforeEach(() => {
+    localStorage.removeItem('leaderboard.theme')
+    setColorModePreference('light')
     authState.isAdmin = false
     featureState.visible = true
     getDashboardLeaderboard.mockReset().mockResolvedValue(responseWith(leaderboardItem))
@@ -93,6 +96,8 @@ describe('user leaderboard actual cost visibility', () => {
   afterEach(() => {
     wrapper?.unmount()
     wrapper = undefined
+    localStorage.removeItem('leaderboard.theme')
+    setColorModePreference(null)
   })
 
   it('hides the column from ordinary users when the administrator disables it', async () => {
@@ -130,5 +135,50 @@ describe('user leaderboard actual cost visibility', () => {
 
     expect(wrapper.text()).not.toContain('leaderboard.actualCost')
     expect(wrapper.text()).not.toContain('$0.0000')
+  })
+
+  it('uses the active site dark mode even when an old local page preference says light', async () => {
+    localStorage.setItem('leaderboard.theme', 'light')
+    setColorModePreference('dark')
+    wrapper = mountView()
+    await flushPromises()
+
+    expect(wrapper.get('.leaderboard-page').attributes('data-theme')).toBe('dark')
+    expect(wrapper.findAllComponents({ name: 'Select' }).every(select => select.props('theme') === 'dark')).toBe(true)
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+  })
+
+  it('follows both directions of a site theme change without resetting leaderboard filters', async () => {
+    localStorage.setItem('leaderboard.theme', 'light')
+    wrapper = mountView()
+    await flushPromises()
+    const requestCount = getDashboardLeaderboard.mock.calls.length
+
+    toggleColorMode()
+    await flushPromises()
+    expect(wrapper.get('.leaderboard-page').attributes('data-theme')).toBe('dark')
+    toggleColorMode()
+    await flushPromises()
+    expect(wrapper.get('.leaderboard-page').attributes('data-theme')).toBe('light')
+    expect(getDashboardLeaderboard).toHaveBeenCalledTimes(requestCount)
+  })
+
+  it('keeps the page button, site mode and restored page synchronized', async () => {
+    wrapper = mountView()
+    await flushPromises()
+    await wrapper.get('.lb-icon-btn').trigger('click')
+    expect(document.documentElement.classList.contains('dark')).toBe(true)
+    expect(localStorage.getItem('theme')).toBe('dark')
+    expect(localStorage.getItem('leaderboard.theme')).toBeNull()
+    expect(wrapper.get('.leaderboard-page').attributes('data-theme')).toBe('dark')
+
+    wrapper.unmount()
+    wrapper = mountView()
+    await flushPromises()
+    expect(wrapper.get('.leaderboard-page').attributes('data-theme')).toBe('dark')
+    await wrapper.get('.lb-icon-btn').trigger('click')
+    expect(document.documentElement.classList.contains('dark')).toBe(false)
+    expect(localStorage.getItem('theme')).toBe('light')
+    expect(wrapper.get('.leaderboard-page').attributes('data-theme')).toBe('light')
   })
 })
