@@ -31,6 +31,8 @@
 
     <FeatureSearch v-if="isAdmin || showCustomerNavigation" :items="searchNavItems" :collapsed="sidebarCollapsed" @navigate="handleMenuItemClick" />
 
+    <CustomerSidebarSummary v-if="showCustomerNavigation && !authStore.isSimpleMode && !sidebarCollapsed" :show-purchase="flagPayment() !== false" @navigate="handleMenuItemClick" />
+
     <!-- Navigation -->
     <nav ref="sidebarNavRef" class="sidebar-nav scrollbar-hide">
       <div v-if="authStore.isObserver" class="sidebar-section">
@@ -129,6 +131,20 @@
             <NewFeatureBadge v-if="authStore.isAdmin && item.path === '/settings/mcp'" :notice-id="NEW_FEATURE_NOTICES.managementMCP" :user-id="authStore.user?.id" :compact="sidebarCollapsed" />
 <span v-if="navBadge(item)" class="sidebar-nav-badge" :class="{ 'sidebar-nav-badge-collapsed': sidebarCollapsed }" data-testid="sidebar-nav-badge">{{ sidebarCollapsed ? '' : navBadgeText(item) }}</span>
               </router-link>
+              <NewFeatureBadge
+                v-if="item.path === '/admin/announcements'"
+                :notice-id="NEW_FEATURE_NOTICES.announcementHeader"
+                :user-id="authStore.user?.id"
+                :compact="sidebarCollapsed"
+                :class="sidebarCollapsed ? 'absolute right-2 top-2 z-10' : 'absolute right-2 top-1/2 z-10 -translate-y-1/2'"
+              />
+              <NewFeatureBadge
+                v-if="authStore.isAdmin && item.path === '/admin/support-tickets'"
+                :notice-id="NEW_FEATURE_NOTICES.supportTicketAIReview"
+                :user-id="authStore.user?.id"
+                :compact="sidebarCollapsed"
+                :class="sidebarCollapsed ? 'absolute right-2 top-2 z-10' : 'absolute right-10 top-1/2 z-10 -translate-y-1/2'"
+              />
               <NewFeatureBadge
                 v-if="item.path === '/admin/settings' && !sidebarCollapsed"
                 :notice-id="NEW_FEATURE_NOTICES.protocolFeatureSwitches"
@@ -263,6 +279,7 @@ import { useAdminSettingsStore, useAppStore, useAuthStore, useOnboardingStore, u
 import VersionBadge from '@/components/common/VersionBadge.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import FeatureSearch from './FeatureSearch.vue'
+import CustomerSidebarSummary from './customer/CustomerSidebarSummary.vue'
 import AnnouncementBell from '@/components/common/AnnouncementBell.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { sanitizeSvg } from '@/utils/sanitize'
@@ -836,6 +853,14 @@ const flagOpsMonitoring = () => adminSettingsStore.opsMonitoringEnabled
 const flagAdminPayment = () => adminSettingsStore.paymentEnabled
 const flagBatchImageAccess = () => canUseBatchImage.value
 
+// 简易模式不显示管理员的个人区，两种布局仍使用相同的渠道入口和开关。
+function channelNavItems(): NavItem[] {
+  return [
+    { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, featureFlag: flagAvailableChannels },
+    { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: flagChannelMonitor },
+  ]
+}
+
 // Adapted-from: kiss-kedaya/sub2api 7c17e8a01fcdd2cb2afcc2137269a91f6e57133d
 // Retain NavSection/buildSelfNavItems and per-section finalizeNav from the source.
 // Use this fork's icons, routes, flags, localized custom menus and support permissions.
@@ -852,8 +877,7 @@ function buildSelfNavSections(withDashboard: boolean): NavSection[] {
  {path:'/my-sites',label:t('companySites.title'),icon:UsersIcon,hideInSimpleMode:true,featureFlag:()=>appStore.cachedPublicSettings?.subsites_enabled===true&&!appStore.cachedPublicSettings?.subsite_id},
  {path:'/teams',label:t('teams.title'),icon:UsersIcon,hideInSimpleMode:true,featureFlag:()=>appStore.cachedPublicSettings?.teams_enabled===true},
         { path: '/usage', label: t('nav.usage'), icon: ChartIcon, hideInSimpleMode: !authStore.isObserver },
-        { path: '/available-channels', label: t('nav.availableChannels'), icon: ChannelIcon, hideInSimpleMode: true, featureFlag: flagAvailableChannels },
-        { path: '/monitor', label: t('nav.channelStatus'), icon: SignalIcon, featureFlag: flagChannelMonitor },
+        ...channelNavItems(),
       ],
     },
     {
@@ -929,8 +953,7 @@ watch(() => route.path, () => {
 })
 
 // Personal navigation items (for admin's "My Account" section, without Dashboard).
-// Admins access 可用渠道 from this section just like regular users — there is no
-// separate admin entry, since the page is purely a user-facing view.
+// In simple mode the channel links move into the single admin menu.
 const personalNavItems = computed((): NavItem[] => finalizeNav(buildSelfNavItems(false)))
 
 // Custom menu items filtered by visibility
@@ -949,6 +972,9 @@ const customMenuItemsForAdmin = computed(() => {
 
 // Admin navigation items
 const adminNavItems = computed((): NavItem[] => {
+  const monitor: NavItem = {
+    path: '/admin/channels/monitor', label: t('nav.channelMonitor'), icon: SignalIcon, featureFlag: flagChannelMonitor
+  }
   const baseItems: NavItem[] = [
     { path: '/admin/dashboard', label: t('nav.dashboard'), icon: DashboardIcon },
     { path: '/model-plaza', label: t('nav.modelPlaza'), icon: ChannelIcon, featureFlag: flagModelPlaza },
@@ -962,8 +988,9 @@ const adminNavItems = computed((): NavItem[] => {
       hideInSimpleMode: true,
       expandOnly: true,
       children: [
+        { path: '/admin/price-catalog', label: t('priceCatalog.title'), icon: PriceTagIcon, noticeId: NEW_FEATURE_NOTICES.globalPriceCatalog },
         { path: '/admin/channels/pricing', label: t('nav.channelPricing'), icon: PriceTagIcon },
-        { path: '/admin/channels/monitor', label: t('nav.channelMonitor'), icon: SignalIcon, featureFlag: flagChannelMonitor },
+        monitor,
       ],
     },
     // 「仅充值」站点连管理端的「订阅管理」入口也一并收起（路由本身不拦截）。
@@ -979,7 +1006,7 @@ const adminNavItems = computed((): NavItem[] => {
       { path: '/admin/account-quality', label: t('qualityOps.title'), icon: QualityOpsIcon, noticeId: NEW_FEATURE_NOTICES.qualityRetestRest },
       { path: '/admin/controlled-experiments', label: t('controlledExperiments.title'), icon: QualityOpsIcon },
       { path: '/admin/token-guard-v2', label: t('tokenGuardV2.title'), icon: CredentialOpsIcon },
-      { path: '/admin/pelican-tests', label: t('pelicanTests.title'), icon: PelicanTestsIcon },
+      { path: '/admin/pelican-tests', label: t('pelicanTests.title'), icon: PelicanTestsIcon, noticeId: NEW_FEATURE_NOTICES.pelicanSelfTests },
       { path: '/admin/group-cache-tests', label: t('admin.groupCacheTest.title'), icon: QualityOpsIcon },
       { path: '/admin/request-captures', label: t('admin.requestCapture.title'), icon: RequestCaptureIcon, featureFlag: () => adminSettingsStore.requestCaptureEnabled },
       { path: '/admin/ai-ops', label: t('aiOps.title'), icon: SmartOpsIcon, noticeId: NEW_FEATURE_NOTICES.aiOpsCodex, featureFlag: () => authStore.isAdmin },
@@ -1041,12 +1068,14 @@ const adminNavItems = computed((): NavItem[] => {
 
   const visible = filterSmartOpsSidebar(applyFeatureFlags(baseItems), adminSettingsStore.smartOpsHiddenMenuItems)
 
-  // 简单模式下，在系统设置前插入 API密钥
+  // 简易模式保留监控配置，不展开渠道定价、订阅等完整管理菜单。
   if (authStore.isSimpleMode) {
     const filtered = visible.filter(item => !item.hideInSimpleMode)
+    if (flagChannelMonitor()) filtered.push(monitor)
     filtered.push({ path: '/keys', label: t('nav.apiKeys'), icon: KeyIcon })
     if (router.getRoutes().some(record => record.path === '/settings/app-grants')) filtered.push({ path: '/settings/app-grants', label: t('apps.grants'), icon: KeyIcon })
     if (router.getRoutes().some(record => record.path === '/connect')) filtered.push({ path: '/connect', label: t('nav.customerConnect'), icon: ChannelIcon })
+    filtered.push(...applyFeatureFlags(channelNavItems()))
     if (flagMCP()) filtered.push({ path: '/settings/mcp', label: t('mcp.title'), icon: MCPIcon })
     filtered.push({ path: '/admin/settings', label: t('nav.settings'), icon: CogIcon })
     for (const cm of customMenuItemsForAdmin.value) {

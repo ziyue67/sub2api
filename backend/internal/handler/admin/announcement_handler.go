@@ -32,6 +32,7 @@ type CreateAnnouncementRequest struct {
 	Status        string                        `json:"status" binding:"omitempty,oneof=draft active archived"`
 	NotifyMode    string                        `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
 	TickerEnabled *bool                         `json:"ticker_enabled"`
+	ShowInHeader  bool                          `json:"show_in_header"`
 	Priority      int                           `json:"priority" binding:"gte=0,lte=100"`
 	Targeting     service.AnnouncementTargeting `json:"targeting"`
 	StartsAt      *int64                        `json:"starts_at"` // Unix seconds, 0/empty = immediate
@@ -44,6 +45,7 @@ type UpdateAnnouncementRequest struct {
 	Status        *string                        `json:"status" binding:"omitempty,oneof=draft active archived"`
 	NotifyMode    *string                        `json:"notify_mode" binding:"omitempty,oneof=silent popup"`
 	TickerEnabled *bool                          `json:"ticker_enabled"`
+	ShowInHeader  *bool                          `json:"show_in_header"`
 	Priority      *int                           `json:"priority" binding:"omitempty,gte=0,lte=100"`
 	Targeting     *service.AnnouncementTargeting `json:"targeting"`
 	StartsAt      *int64                         `json:"starts_at"` // Unix seconds, 0 = clear
@@ -125,6 +127,7 @@ func (h *AnnouncementHandler) Create(c *gin.Context) {
 		Status:        req.Status,
 		NotifyMode:    req.NotifyMode,
 		TickerEnabled: req.TickerEnabled,
+		ShowInHeader:  req.ShowInHeader,
 		Priority:      req.Priority,
 		Targeting:     req.Targeting,
 		ActorID:       &subject.UserID,
@@ -175,6 +178,7 @@ func (h *AnnouncementHandler) Update(c *gin.Context) {
 		Status:        req.Status,
 		NotifyMode:    req.NotifyMode,
 		TickerEnabled: req.TickerEnabled,
+		ShowInHeader:  req.ShowInHeader,
 		Priority:      req.Priority,
 		Targeting:     req.Targeting,
 		ActorID:       &subject.UserID,

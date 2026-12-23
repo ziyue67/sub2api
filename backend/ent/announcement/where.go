@@ -85,6 +85,11 @@ func Priority(v int) predicate.Announcement {
 	return predicate.Announcement(sql.FieldEQ(FieldPriority, v))
 }
 
+// ShowInHeader applies equality check predicate on the "show_in_header" field. It's identical to ShowInHeaderEQ.
+func ShowInHeader(v bool) predicate.Announcement {
+	return predicate.Announcement(sql.FieldEQ(FieldShowInHeader, v))
+}
+
 // StartsAt applies equality check predicate on the "starts_at" field. It's identical to StartsAtEQ.
 func StartsAt(v time.Time) predicate.Announcement {
 	return predicate.Announcement(sql.FieldEQ(FieldStartsAt, v))
@@ -423,6 +428,16 @@ func PriorityLT(v int) predicate.Announcement {
 // PriorityLTE applies the LTE predicate on the "priority" field.
 func PriorityLTE(v int) predicate.Announcement {
 	return predicate.Announcement(sql.FieldLTE(FieldPriority, v))
+}
+
+// ShowInHeaderEQ applies the EQ predicate on the "show_in_header" field.
+func ShowInHeaderEQ(v bool) predicate.Announcement {
+	return predicate.Announcement(sql.FieldEQ(FieldShowInHeader, v))
+}
+
+// ShowInHeaderNEQ applies the NEQ predicate on the "show_in_header" field.
+func ShowInHeaderNEQ(v bool) predicate.Announcement {
+	return predicate.Announcement(sql.FieldNEQ(FieldShowInHeader, v))
 }
 
 // TargetingIsNil applies the IsNil predicate on the "targeting" field.

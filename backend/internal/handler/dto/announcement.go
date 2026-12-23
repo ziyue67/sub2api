@@ -13,6 +13,7 @@ type Announcement struct {
 	Status        string `json:"status"`
 	NotifyMode    string `json:"notify_mode"`
 	TickerEnabled bool   `json:"ticker_enabled"`
+	ShowInHeader  bool   `json:"show_in_header"`
 	Priority      int    `json:"priority"`
 
 	Targeting service.AnnouncementTargeting `json:"targeting"`
@@ -33,6 +34,7 @@ type UserAnnouncement struct {
 	Content       string `json:"content"`
 	NotifyMode    string `json:"notify_mode"`
 	TickerEnabled bool   `json:"ticker_enabled"`
+	ShowInHeader  bool   `json:"show_in_header"`
 	Priority      int    `json:"priority"`
 
 	StartsAt *time.Time `json:"starts_at,omitempty"`
@@ -55,6 +57,7 @@ func AnnouncementFromService(a *service.Announcement) *Announcement {
 		Status:        a.Status,
 		NotifyMode:    a.NotifyMode,
 		TickerEnabled: a.TickerEnabled,
+		ShowInHeader:  a.ShowInHeader,
 		Priority:      a.Priority,
 		Targeting:     a.Targeting,
 		StartsAt:      a.StartsAt,
@@ -76,6 +79,7 @@ func UserAnnouncementFromService(a *service.UserAnnouncement) *UserAnnouncement 
 		Content:       a.Announcement.Content,
 		NotifyMode:    a.Announcement.NotifyMode,
 		TickerEnabled: a.Announcement.TickerEnabled,
+		ShowInHeader:  a.Announcement.ShowInHeader,
 		Priority:      a.Announcement.Priority,
 		StartsAt:      a.Announcement.StartsAt,
 		EndsAt:        a.Announcement.EndsAt,

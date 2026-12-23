@@ -283,6 +283,11 @@ func (h *UsageHandler) parseUserUsageFilters(c *gin.Context, requireRange bool) 
 		}
 	}
 
+	if startPtr != nil && endPtr != nil && !startPtr.Before(*endPtr) {
+		response.BadRequest(c, "Invalid date range")
+		return nil, false
+	}
+
 	parsed := &userUsageFilters{
 		Filters: usagestats.UsageLogFilters{
 			UserID:             subject.UserID,
@@ -392,6 +397,11 @@ func (h *UsageHandler) ListErrors(c *gin.Context) {
 			return
 		}
 		filter.EndTime = &t
+	}
+
+	if filter.StartTime != nil && filter.EndTime != nil && !filter.StartTime.Before(*filter.EndTime) {
+		response.BadRequest(c, "Invalid date range")
+		return
 	}
 
 	filter.Model = strings.TrimSpace(c.Query("model"))

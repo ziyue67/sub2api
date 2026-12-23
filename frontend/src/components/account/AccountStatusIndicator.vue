@@ -8,8 +8,9 @@
       :title="t('admin.accounts.openai.excelBPS')"
     >bps</span>
     <div class="flex items-center gap-2">
+      <span v-if="hasError" :class="['badge text-xs', statusClass]">{{ statusText }}</span>
       <!-- OpenAI OAuth RPM Display - keep the pause reason explicit -->
-      <div v-if="isRPMPaused" class="flex flex-col items-center gap-1">
+      <div v-else-if="isRPMPaused" class="flex flex-col items-center gap-1">
         <span class="badge text-xs badge-warning">{{ t('admin.accounts.status.rpmPaused') }}</span>
         <span class="text-[11px] text-gray-400 dark:text-gray-500">{{ rpmResumeText }}</span>
       </div>
@@ -245,11 +246,13 @@ const formatScopeName = (scope: string): string => {
     'claude-opus-4-6-thinking': 'COpus46T',
     'claude-opus-4-7': 'COpus47',
     'claude-opus-4-8': 'COpus48',
+    'claude-opus-5-6': 'COpus56',
     'claude-opus-5-5': 'COpus55',
     'claude-opus-5': 'COpus5',
     'claude-sonnet-4-6': 'CSon46',
     'claude-sonnet-4-5': 'CSon45',
     'claude-sonnet-4-5-thinking': 'CSon45T',
+    'claude-sonnet-5-6': 'CSon56',
     'claude-sonnet-5-5': 'CSon55',
     'claude-sonnet-5': 'CSon5',
     // Gemini 2.5 系列

@@ -225,7 +225,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 		return nil, markOpenAIInitialAdmissionError(admissionErr)
 	}
-	account = latest
+	account = openAIAccountForModelProtocol(latest, gjson.GetBytes(body, "model").String())
 	ctx = WithSelectedAccountProxyLane(ctx, account)
 	body = normalizeQwenRequestEffort(account, body, "", "reasoning.effort")
 	if err := CheckUpstreamModeration(ctx, c, account); err != nil {
@@ -412,6 +412,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 	}
 	if legacyIngressChanged {
 		body = legacyIngressBody
+	}
+	if account.IsOpenAI() {
+		cleaned, _, cleanErr := dropOpenAIPlaceholderTools(body)
+		if cleanErr != nil {
+			return nil, cleanErr
+		}
+		body = cleaned
 	}
 	// 在分流到 passthrough / Codex transform / 原生 ChatCompletions 之前统一修正
 	// 显式为 null 的工具 Schema type，否则 upstream 的 400 会被归一成可重试的 502，
@@ -974,6 +981,14 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		// injecting openai_device_id here is a second installation identity.
 		if !isCompactRequest && !harvestPins && applyCodexClientMetadata(decoded, account) {
 			markDecodedModified()
+		}
+		// Stage the fallback before credential scoping so the body and HTTP
+		// session headers use the same seed as an explicit client cache key.
+		if _, provided := decoded["prompt_cache_key"]; !provided && !compatMessagesBridge && account.IsOpenAIOAuth() {
+			if key := responsesHeaderPromptCacheKey(c, apiKeyID); key != "" {
+				decoded["prompt_cache_key"] = key
+				markDecodedModified()
+			}
 		}
 		if currentClientPromptCacheKey, ok := decoded["prompt_cache_key"].(string); ok {
 			clientPromptCacheKey = currentClientPromptCacheKey
@@ -1743,7 +1758,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			// (the shared connection died), so replay once on a fresh connection
 			// instead of turning the incident into an account failure / 502.
 			_, peerReset := openAIHTTP2PeerResetReason(err)
-			if !peerReset && !isControlledExperiment(ctx) && !openAIAgentRecoveryPreservesHistory(ctx) && !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
+			if !peerReset && !isControlledExperiment(ctx) && !openAIAgentRecoveryPreservesHistory(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) && !connectionResetRetryUsed && !openAIUpstreamRequestMayHaveReachedUpstreamViaPlugin(err) && openAIUpstreamResetRetryAllowed(
 				c, upstreamReq, ctx, attemptOutputSizeBefore, isOpenAIUpstreamConnectionResetError(err),
 			) {
 				connectionResetRetryUsed = true
@@ -1811,7 +1826,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				}
 			}
 			quotaRejected := errorBodyComplete && openAIAgentQuotaFailoverAllowed(ctx, account, resp.StatusCode, respBody)
-			if openAIAgentRecoveryPreservesHistory(ctx) && !quotaRejected {
+			toolDecision := openAIToolResultHTTPDecision(ctx, c, account, resp, respBody, errorBodyComplete, nativeHTTPAttempts)
+			if openAIAgentRecoveryPreservesHistory(ctx) && !quotaRejected && toolDecision == "" {
 				return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
 			}
 			if retryBody, reason, changed, retryErr := normalizeOpenAIResponsesRejectedFieldRetryBody(resp.StatusCode, body, respBody); retryErr != nil {
@@ -1841,7 +1857,8 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				)
 				continue
 			}
-			if s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
+			if !isClaudeSafeguardForAccount(account, resp.StatusCode, respBody, originalModel, billingModel, upstreamModel) &&
+				s.shouldFailoverOpenAIUpstreamResponse(account, resp.StatusCode, upstreamMsg, respBody) {
 				upstreamDetail := ""
 				if s.cfg != nil && s.cfg.Gateway.LogUpstreamErrorBody {
 					maxBytes := s.cfg.Gateway.LogUpstreamErrorBodyMaxBytes
@@ -1849,6 +1866,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 						maxBytes = 2048
 					}
 					upstreamDetail = truncateString(string(respBody), maxBytes)
+				}
+				kind := "failover"
+				if toolDecision == OpenAIToolResultDeliveryUnknown || toolDecision == OpenAIToolResultRouteBound {
+					kind = "http_error"
 				}
 				appendOpsUpstreamError(c, OpsUpstreamErrorEvent{
 					ProxyID:            opsUpstreamProxyID(account),
@@ -1858,12 +1879,13 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					AccountName:        account.Name,
 					UpstreamStatusCode: resp.StatusCode,
 					UpstreamRequestID:  resp.Header.Get("x-request-id"),
-					Kind:               "failover",
+					Kind:               kind,
+					Reason:             string(toolDecision),
 					Message:            upstreamMsg,
 					Detail:             upstreamDetail,
 				})
 
-				if quotaRejected {
+				if quotaRejected || toolDecision == OpenAIToolResultPoolRejected {
 					if recovery := openAIAgentRecoveryFromContext(ctx); recovery.delivery != nil {
 						if err := recovery.delivery.rejectBeforeExecution(); err != nil {
 							return nil, err
@@ -1881,6 +1903,15 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 					!shouldDisable && account.IsPoolMode() && (account.IsPoolModeRetryableStatus(resp.StatusCode) || isOpenAITransientProcessingError(resp.StatusCode, upstreamMsg, respBody)),
 				)
 				failover.QuotaRejectedBeforeExecution = quotaRejected
+				if toolDecision != "" {
+					failover.Reason = toolDecision
+					failover.RetryableOnSameAccount = false
+					failover.NextAccountAction = NextAccountStop
+					if toolDecision == OpenAIToolResultPoolRejected {
+						failover.NextAccountAction = NextAccountRetry
+						failover.Scope = GatewayFailureScopeAccount
+					}
+				}
 				return nil, failover
 			}
 			return s.handleErrorResponse(ctx, resp, c, account, body, resolveOpenAIErrorSchedulingModel(billingModel, upstreamModel))
@@ -1960,7 +1991,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 				// the same account; the reset is a transport incident, not an account
 				// failure, so no failover/health bookkeeping is involved.
 				var resetFailoverErr *UpstreamFailoverError
-				if !isControlledExperiment(ctx) && !openAIAgentRecoveryPreservesHistory(ctx) && !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
+				if !isControlledExperiment(ctx) && !openAIAgentRecoveryPreservesHistory(ctx) && !OpenAIAgentRecoveryNoReplay(ctx) && !connectionResetRetryUsed && errors.As(err, &resetFailoverErr) && openAIUpstreamResetRetryAllowed(
 					c, upstreamReq, ctx, attemptOutputSizeBefore, resetFailoverErr.ConnectionResetBeforeOutput,
 				) {
 					connectionResetRetryUsed = true
@@ -2112,6 +2143,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 }
 
 func shouldForwardOpenAIResponsesViaRawChatCompletions(account *Account) bool {
+	if override := openAIModelProtocolOverride(account); override != "" {
+		return override == APIProtocolChatCompletions
+	}
 	if account.IsCopilotSDKEnabled() {
 		return false
 	}
@@ -2558,4 +2592,18 @@ func (s *OpenAIGatewayService) codexIdentityOverrideUA(account *Account) string 
 		return ""
 	}
 	return account.GetOpenAIUserAgent()
+}
+
+// Header-only clients can have sticky scheduling without an upstream cache
+// identity. Only use explicit session headers, never a content or request ID.
+func responsesHeaderPromptCacheKey(c *gin.Context, apiKeyID int64) string {
+	if apiKeyID <= 0 || GetOpenAIClientTransport(c) != OpenAIClientTransportHTTP || c.Request == nil || c.Request.URL == nil ||
+		!strings.HasSuffix(strings.TrimRight(c.Request.URL.Path, "/"), "/responses") {
+		return ""
+	}
+	session := sanitizeSessionID(explicitOpenAIHeaderSessionID(c))
+	if session == "" {
+		return ""
+	}
+	return deriveStableUUIDv4(fmt.Sprintf("sub2api:responses-cache:v1:%d:%s", apiKeyID, session))
 }

@@ -357,10 +357,13 @@ type SystemSettings struct {
 	GrokDefaultBaseURLMode               string `json:"grok_default_base_url_mode"`
 	GrokVideoSourceURLEnabled            bool   `json:"grok_video_source_url_enabled"`
 	OpenAI409OmitEncryptedHistoryEnabled bool   `json:"openai_409_omit_encrypted_history_enabled"`
+	OpenAISameUserContinuationEnabled    bool   `json:"openai_same_user_continuation_enabled"`
 	OpenAI400OmitEncryptedHistoryEnabled bool   `json:"openai_400_omit_encrypted_history_enabled"`
 
 	// Available Channels feature switch (user-facing aggregate view)
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
+	PublicTransitEnabled     bool `json:"public_transit_enabled"`
+	PublicTransitPageEnabled bool `json:"public_transit_page_enabled"`
 
 	// Pelican showcase (user-facing gallery of scheduled Pelican HTML results)
 	PelicanShowcaseEnabled bool                          `json:"pelican_showcase_enabled"`
@@ -373,12 +376,14 @@ type SystemSettings struct {
 	APIKeyGroupQualityRoutingEnabled bool `json:"api_key_group_quality_routing_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
-	ModelPlazaEnabled       bool                               `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool                               `json:"model_plaza_require_auth"`
-	ModelPlazaDescription   string                             `json:"model_plaza_description"`
-	ModelPlazaUSDToCNYRate  float64                            `json:"model_plaza_usd_to_cny_rate"`
-	ModelPlazaCurrency      service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
-	PluginManagementEnabled bool                               `json:"plugin_management_enabled"`
+	ModelPlazaEnabled            bool                               `json:"model_plaza_enabled"`
+	ModelPlazaMode               string                             `json:"model_plaza_mode"`
+	ModelPlazaRequireAuth        bool                               `json:"model_plaza_require_auth"`
+	ModelPlazaPerformanceEnabled bool                               `json:"model_plaza_performance_enabled"`
+	ModelPlazaDescription        string                             `json:"model_plaza_description"`
+	ModelPlazaUSDToCNYRate       float64                            `json:"model_plaza_usd_to_cny_rate"`
+	ModelPlazaCurrency           service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
+	PluginManagementEnabled      bool                               `json:"plugin_management_enabled"`
 
 	// Support tickets ("网站工单") switch + form config
 	SupportTicketEnabled bool                        `json:"support_ticket_enabled"`
@@ -526,12 +531,15 @@ type PublicSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 	PelicanShowcaseEnabled   bool `json:"pelican_showcase_enabled"`
 
-	SubscriptionEnabled     bool `json:"subscription_enabled"`
-	APIKeyMultiGroupEnabled bool `json:"api_key_multi_group_enabled"`
+	SubscriptionEnabled      bool `json:"subscription_enabled"`
+	APIKeyMultiGroupEnabled  bool `json:"api_key_multi_group_enabled"`
+	PublicTransitEnabled     bool `json:"public_transit_enabled"`
+	PublicTransitPageEnabled bool `json:"public_transit_page_enabled"`
 
-	ModelPlazaEnabled       bool `json:"model_plaza_enabled"`
-	ModelPlazaRequireAuth   bool `json:"model_plaza_require_auth"`
-	PluginManagementEnabled bool `json:"plugin_management_enabled"`
+	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
+	ModelPlazaMode          string `json:"model_plaza_mode"`
+	ModelPlazaRequireAuth   bool   `json:"model_plaza_require_auth"`
+	PluginManagementEnabled bool   `json:"plugin_management_enabled"`
 
 	SupportTicketEnabled bool `json:"support_ticket_enabled"`
 	LotteryEnabled       bool `json:"lottery_enabled"`
@@ -608,6 +616,8 @@ type RectifierSettings struct {
 
 // BetaPolicyRule Beta 策略规则 DTO
 type BetaPolicyRule struct {
+	AllowAccountIDs      []int64  `json:"allow_account_ids,omitempty"`
+	AllowGroupIDs        []int64  `json:"allow_group_ids,omitempty"`
 	BetaToken            string   `json:"beta_token"`
 	Action               string   `json:"action"`
 	Scope                string   `json:"scope"`

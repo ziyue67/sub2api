@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -522,13 +523,13 @@ func defaultAPIKeyBetaHeader(body []byte) string {
 
 // The legacy streaming beta is incompatible with the stable computer and
 // browser toolsets. The per-tool eager_input_streaming field remains available.
-// Applies to Sonnet 5.5 and Haiku 5.5, which share the computer_toolset_20260801
+// Applies to Opus/Sonnet 5.6, Sonnet 5.5 and Haiku 5.5 with the computer_toolset_20260801
 // / browser_toolset_20260801 toolsets (Haiku 5.5 migration guide).
 func filterSonnet55ToolsetBeta(header string, body []byte, modelID string) string {
 	if at := strings.IndexByte(modelID, '@'); at >= 0 {
 		modelID = modelID[:at] // Vertex's dated model ID
 	}
-	if !claude.IsSonnet55(modelID) && !claude.IsHaiku55(modelID) {
+	if !claude.IsSonnet55(modelID) && !claude.IsHaiku55(modelID) && claude.Claude56ModelID(modelID) == "" {
 		return header
 	}
 	tools := gjson.GetBytes(body, "tools")
@@ -802,12 +803,36 @@ type betaPolicyResult struct {
 	filterSet map[string]struct{} // tokens to filter (may be nil)
 }
 
+type betaPolicyGroupKey struct{}
+
+// WithBetaPolicyGroup binds the actual scheduling group for one attempt.
+// An account may be shared by several groups. Neither its memberships nor the
+// original billing group identify the active group after fallback.
+func WithBetaPolicyGroup(ctx context.Context, groupID *int64) context.Context {
+	return context.WithValue(ctx, betaPolicyGroupKey{}, derefGroupID(groupID))
+}
+
+func (r BetaPolicyRule) allowsFilterException(ctx context.Context, accountID int64) bool {
+	if accountID > 0 && slices.Contains(r.AllowAccountIDs, accountID) {
+		return true
+	}
+	if len(r.AllowGroupIDs) == 0 {
+		return false
+	}
+	groupID, _ := ctx.Value(betaPolicyGroupKey{}).(int64)
+	return groupID > 0 && slices.Contains(r.AllowGroupIDs, groupID)
+}
+
 // evaluateBetaPolicy loads settings once and evaluates all rules against the given request.
 func (s *GatewayService) evaluateBetaPolicy(ctx context.Context, betaHeader string, account *Account, model string) betaPolicyResult {
-	if s.settingService == nil {
+	return evaluateAnthropicBetaPolicy(ctx, s.settingService, betaHeader, account, model)
+}
+
+func evaluateAnthropicBetaPolicy(ctx context.Context, settingsService *SettingService, betaHeader string, account *Account, model string) betaPolicyResult {
+	if settingsService == nil {
 		return betaPolicyResult{}
 	}
-	settings, err := s.settingService.GetBetaPolicySettings(ctx)
+	settings, err := settingsService.GetBetaPolicySettings(ctx)
 	if err != nil || settings == nil {
 		return betaPolicyResult{}
 	}
@@ -829,6 +854,10 @@ func (s *GatewayService) evaluateBetaPolicy(ctx context.Context, betaHeader stri
 				result.blockErr = &BetaBlockedError{Message: msg}
 			}
 		case BetaPolicyActionFilter:
+			// Exempt only this rule. A separate block or filter still applies.
+			if rule.allowsFilterException(ctx, account.ID) {
+				continue
+			}
 			if result.filterSet == nil {
 				result.filterSet = make(map[string]struct{})
 			}

@@ -52,7 +52,11 @@ func TestAccountTestStoredTicketBundle(t *testing.T) {
 				if mode == "pelican" {
 					require.Contains(t, string(body), "synthetic quality prompt")
 				}
-				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(harvestProbeCompleteFixture("gpt-6-astra")))}, nil
+				bodySSE := harvestProbeCompleteFixture("gpt-6-astra")
+				if mode != "compact" {
+					bodySSE = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}\n\n" + bodySSE
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(bodySSE))}, nil
 			}}
 			gateway.httpUpstream = upstream
 			svc := &AccountTestService{openaiGatewayService: gateway, httpUpstream: upstream}

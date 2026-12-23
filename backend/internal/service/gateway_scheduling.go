@@ -6,6 +6,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	mathrand "math/rand"
@@ -33,6 +34,13 @@ func (s *GatewayService) SelectAccountForModel(ctx context.Context, groupID *int
 
 // SelectAccountForModelWithExclusions selects an account supporting the requested model while excluding specified accounts.
 func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*Account, error) {
+	account, _, err := s.SelectAccountForModelWithEffectiveGroup(ctx, groupID, sessionHash, requestedModel, excludedIDs)
+	return account, err
+}
+
+// SelectAccountForModelWithEffectiveGroup also reports the group that actually
+// supplied the account, including Claude Code fallback for count_tokens.
+func (s *GatewayService) SelectAccountForModelWithEffectiveGroup(ctx context.Context, groupID *int64, sessionHash string, requestedModel string, excludedIDs map[int64]struct{}) (*Account, *int64, error) {
 	// Keep lane selection deterministic even for legacy/non-load-aware callers
 	// (count-tokens and a few compatibility endpoints call this entry point
 	// directly rather than SelectAccountWithLoadAwareness).
@@ -46,10 +54,10 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		origGroupID := derefGroupID(groupID)
 		group, resolvedGroupID, err := s.resolveGatewayGroup(ctx, groupID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if group == nil {
-			return nil, ErrGroupNotFound
+			return nil, nil, ErrGroupNotFound
 		}
 		if derefGroupID(resolvedGroupID) != origGroupID {
 			ctx = WithoutCompositeRouteContext(ctx)
@@ -60,10 +68,10 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		if group.Platform == PlatformComposite {
 			decision, ok, err := s.resolveCompositeRouteDecision(ctx, group, requestedModel, CompositeRouteEndpointAny)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if !ok {
-				return nil, fmt.Errorf("%w supporting model: %s (composite target platform unknown)", ErrNoAvailableAccounts, requestedModel)
+				return nil, nil, fmt.Errorf("%w supporting model: %s (composite target platform unknown)", ErrNoAvailableAccounts, requestedModel)
 			}
 			if isCompositePoolDecision(decision) {
 				// 多平台候选池：generic 网关成为统一池执行器，按候选平台跨平台选号。
@@ -91,26 +99,24 @@ func (s *GatewayService) SelectAccountForModelWithExclusions(ctx context.Context
 		slog.Warn("channel pricing restriction blocked request",
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
-		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+		return nil, nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
 	}
 
 	// anthropic/gemini 分组支持混合调度（包含启用了 mixed_scheduling 的 antigravity 账户）
 	// 注意：强制平台模式不走混合调度
+	var account *Account
+	var err error
 	if (platform == PlatformAnthropic || platform == PlatformGemini) && !hasForcePlatform {
-		account, err := s.selectAccountWithMixedScheduling(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
-		if err != nil {
-			return nil, err
-		}
-		return s.projectGatewayLaneSelection(withSchedulingHydrationGroup(ctx, groupID), groupID, requestedModel, sessionHash, account)
+		account, err = s.selectAccountWithMixedScheduling(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
+	} else {
+		// 强制平台模式也必须遵守分组限制。
+		account, err = s.selectAccountForModelWithPlatform(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
 	}
-
-	// antigravity 分组、强制平台模式或无分组使用单平台选择
-	// 注意：强制平台模式也必须遵守分组限制，不再回退到全平台查询
-	account, err := s.selectAccountForModelWithPlatform(ctx, groupID, sessionHash, requestedModel, excludedIDs, platform)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return s.projectGatewayLaneSelection(withSchedulingHydrationGroup(ctx, groupID), groupID, requestedModel, sessionHash, account)
+	account, err = s.projectGatewayLaneSelection(withSchedulingHydrationGroup(ctx, groupID), groupID, requestedModel, sessionHash, account)
+	return account, groupID, err
 }
 
 // SelectAccountWithLoadAwareness selects account with load-awareness and wait plan.
@@ -144,6 +150,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	}
 	ctx = s.withGroupContext(ctx, group)
 	ctx = s.withGatewayProfitControlGate(ctx, groupID)
+	ctx, stickyTracker := withStickySelectionTracker(ctx)
 
 	ctx, platform, hasForcePlatform, err := s.resolvePlatform(ctx, groupID, group, requestedModel)
 	if err != nil {
@@ -170,11 +177,19 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 	if prefetch := prefetchedStickyAccountIDFromContext(ctx, groupID); prefetch > 0 {
 		stickyAccountID = prefetch
 		stickySource = "prefetch"
+		stickyTracker.initialAccountID = prefetch
+		stickyTracker.initialKnown = true
 	} else if sessionHash != "" && s.cache != nil {
 		if accountID, err := s.cache.GetSessionAccountID(ctx, derefGroupID(groupID), sessionHash); err == nil {
 			stickyAccountID = accountID
 			stickySource = "cache"
+			stickyTracker.initialAccountID = accountID
+			stickyTracker.initialKnown = true
+		} else if errors.Is(err, ErrStickySessionNotFound) {
+			stickyTracker.initialKnown = true
 		}
+	} else {
+		stickyTracker.initialKnown = true
 	}
 	// Lane affinity is an optional refinement of the legacy account sticky
 	// binding.  If the legacy key is absent (for example immediately after a
@@ -218,14 +233,27 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 		}
 
 		for {
+			stickyTracker.bound = false
 			account, err := s.SelectAccountForModelWithExclusions(ctx, groupID, sessionHash, requestedModel, localExcluded)
 			if err != nil {
 				return nil, err
+			}
+			rollbackRejectedLegacyCandidate := func() {
+				if !stickyTracker.bound {
+					return
+				}
+				restoreID := stickyAccountID
+				if stickyTracker.cleared || restoreID == account.ID {
+					restoreID = 0
+				}
+				_ = s.RollbackTentativeStickySession(ctx, groupID, sessionHash, account.ID, restoreID)
+				stickyTracker.bound = false
 			}
 			if !s.prepareGatewayLaneHint(ctx, groupID, requestedModel, sessionHash, account, stickyLaneBinding) {
 				// A lane-enabled account with no healthy egress must not fall back
 				// to its legacy account proxy. Exclude it and let normal selection
 				// inspect another account.
+				rollbackRejectedLegacyCandidate()
 				localExcluded[account.ID] = struct{}{}
 				continue
 			}
@@ -235,6 +263,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				// 获取槽位后检查会话限制（使用 sessionHash 作为会话标识符）
 				if !s.checkAndRegisterSession(ctx, account, sessionHash) {
 					result.ReleaseFunc()                   // 释放槽位
+					rollbackRejectedLegacyCandidate()      // 回滚被会话限制拒绝的临时绑定
 					localExcluded[account.ID] = struct{}{} // 排除此账号
 					continue                               // 重新选择
 				}
@@ -246,6 +275,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 
 			// 对于等待计划的情况，也需要先检查会话限制
 			if !s.checkAndRegisterSession(ctx, account, sessionHash) {
+				rollbackRejectedLegacyCandidate()
 				localExcluded[account.ID] = struct{}{}
 				continue
 			}
@@ -347,6 +377,9 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				}
 				continue
 			}
+			if !AccountEligibleForRequest(ctx, account) {
+				continue
+			}
 			if !s.isGatewayAccountProfitEligible(ctx, account) {
 				continue
 			}
@@ -408,7 +441,8 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 					if stickyAccount, ok := accountByID[stickyAccountID]; ok {
 						var stickyCacheMissReason string
 
-						gatePass := s.isAccountSchedulableForSelection(stickyAccount) &&
+						gatePass := AccountEligibleForRequest(ctx, stickyAccount) &&
+							s.isAccountSchedulableForSelection(stickyAccount) &&
 							s.isGatewayAccountProfitEligible(ctx, stickyAccount) &&
 							s.gatewaySchedulingPlatformMatchesAccount(ctx, stickyAccount, platform, useMixed) &&
 							(requestedModel == "" || s.gatewaySchedulingModelSupportedInGroup(ctx, groupID, stickyAccount, requestedModel)) &&
@@ -489,6 +523,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 						}
 					} else {
 						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						markStickySelectionCleared(ctx)
 						logger.LegacyPrintf("service.gateway", "[StickyCacheMiss] reason=account_cleared account_id=%d session=%s current_rpm=0 base_rpm=0",
 							stickyAccountID, shortSessionHash(sessionHash))
 					}
@@ -555,8 +590,15 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 							result.ReleaseFunc() // 释放槽位，继续尝试下一个账号
 							continue
 						}
+						selection, selErr := s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), item.account, true, result.ReleaseFunc, nil, admissionMaxConcurrencyArgs(result)...)
+						if selErr != nil {
+							return nil, selErr
+						}
 						if sessionHash != "" && s.cache != nil {
 							_ = s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, item.account.ID)
+							if stickyTracker.bound {
+								selection.stickySessionBound = true
+							}
 						}
 						if result.Lane != nil {
 							s.bindGatewayLaneStickyDuringSelection(ctx, groupID, requestedModel, sessionHash, item.account, result.Lane)
@@ -564,7 +606,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 						if s.debugModelRoutingEnabled() {
 							logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] routed select: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), item.account.ID)
 						}
-						return s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), item.account, true, result.ReleaseFunc, nil, admissionMaxConcurrencyArgs(result)...)
+						return selection, nil
 					}
 				}
 
@@ -604,6 +646,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 						"session", shortSessionHash(sessionHash),
 					)
 					_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+					markStickySelectionCleared(ctx)
 				}
 
 				// 注意：不再检查 isAccountInGroup，因为 accountByID 已经从按分组过滤的
@@ -659,9 +702,7 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 									"session", shortSessionHash(sessionHash),
 									"result", "slot_acquired",
 								)
-								if s.cache != nil {
-									_ = s.cache.RefreshSessionTTL(ctx, derefGroupID(groupID), sessionHash, stickySessionTTL)
-								}
+								// The handler refreshes the binding after a successful upstream response.
 								if result.Lane != nil {
 									s.bindGatewayLaneStickyDuringSelection(ctx, groupID, requestedModel, sessionHash, account, result.Lane)
 								}
@@ -845,13 +886,20 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 				if !s.checkAndRegisterSession(ctx, selected.account, sessionHash) {
 					result.ReleaseFunc() // 释放槽位，继续尝试下一个账号
 				} else {
+					selection, selErr := s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), selected.account, true, result.ReleaseFunc, nil, admissionMaxConcurrencyArgs(result)...)
+					if selErr != nil {
+						return nil, selErr
+					}
 					if sessionHash != "" && s.cache != nil {
 						_ = s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, selected.account.ID)
+						if stickyTracker.bound {
+							selection.stickySessionBound = true
+						}
 					}
 					if result.Lane != nil {
 						s.bindGatewayLaneStickyDuringSelection(ctx, groupID, requestedModel, sessionHash, selected.account, result.Lane)
 					}
-					return s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), selected.account, true, result.ReleaseFunc, nil, admissionMaxConcurrencyArgs(result)...)
+					return selection, nil
 				}
 			}
 
@@ -910,6 +958,12 @@ func (s *GatewayService) tryAcquireByLegacyOrder(ctx context.Context, candidates
 			selection, err := s.newSelectionResult(withSchedulingHydrationGroup(ctx, groupID), acc, true, result.ReleaseFunc, nil, admissionMaxConcurrencyArgs(result)...)
 			if err != nil {
 				return nil, false, err
+			}
+			if sessionHash != "" && s.cache != nil {
+				_ = s.bindGatewayStickySessionDuringSelection(ctx, groupID, sessionHash, acc.ID)
+				if tracker := stickySelectionTrackerFromContext(ctx); tracker != nil && tracker.bound {
+					selection.stickySessionBound = true
+				}
 			}
 			return selection, true, nil
 		}
@@ -1145,6 +1199,15 @@ func (s *GatewayService) listSchedulableAccounts(ctx context.Context, groupID *i
 		if resultErr == nil {
 			accountsResult, resultErr = s.appendGatewayMessagesCandidates(ctx, groupID, platform, accountsResult)
 			accountsResult = filterAPIKeyGroupAccounts(ctx, accountsResult)
+			if RequestStreamModeFromContext(ctx) == RequestStreamModeNonStream {
+				filtered := accountsResult[:0]
+				for _, account := range accountsResult {
+					if AccountEligibleForRequestStreamMode(&account, RequestStreamModeNonStream) {
+						filtered = append(filtered, account)
+					}
+				}
+				accountsResult = filtered
+			}
 		}
 	}()
 	// composite account_pool：跨候选平台逐平台查询合并去重（镜像 OpenAI 族
@@ -1967,7 +2030,7 @@ func (s *GatewayService) newSelectionResult(ctx context.Context, account *Accoun
 			effectiveGroup = g
 		}
 	}
-	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
+	selection := &AccountSelectionResult{
 		Account:                    hydrated,
 		Acquired:                   acquired,
 		ReleaseFunc:                release,
@@ -1976,7 +2039,14 @@ func (s *GatewayService) newSelectionResult(ctx context.Context, account *Accoun
 		AdmissionMaxConcurrencySet: admissionMaxSet,
 		EffectiveGroup:             effectiveGroup,
 		SelectionCtx:               ctx,
-	}), nil
+	}
+	if tracker := stickySelectionTrackerFromContext(ctx); tracker != nil {
+		selection.stickyInitialAccountID = tracker.initialAccountID
+		selection.stickyInitialKnown = tracker.initialKnown
+		selection.stickySessionCleared = tracker.cleared
+		selection.stickySessionBound = tracker.bound
+	}
+	return attachSelectionProfitGate(ctx, selection), nil
 }
 
 // filterByMinPriority 过滤出优先级最小的账号集合
@@ -2334,8 +2404,9 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 						clearSticky := shouldClearStickySession(account, requestedModel)
 						if clearSticky {
 							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+							markStickySelectionCleared(ctx)
 						}
-						if !clearSticky && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && s.gatewaySchedulingPlatformMatchesAccount(ctx, account, platform, false) && (requestedModel == "" || s.gatewaySchedulingModelSupportedInGroup(ctx, groupID, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) && !s.isStickyAccountUpstreamRestricted(ctx, groupID, account, requestedModel) {
+						if !clearSticky && AccountEligibleForRequest(ctx, account) && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && s.gatewaySchedulingPlatformMatchesAccount(ctx, account, platform, false) && (requestedModel == "" || s.gatewaySchedulingModelSupportedInGroup(ctx, groupID, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) && !s.isStickyAccountUpstreamRestricted(ctx, groupID, account, requestedModel) {
 							if s.debugModelRoutingEnabled() {
 								logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
 							}
@@ -2456,6 +2527,7 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 					clearSticky := shouldClearStickySession(account, requestedModel)
 					if clearSticky {
 						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						markStickySelectionCleared(ctx)
 					}
 					if !clearSticky && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && s.gatewaySchedulingPlatformMatchesAccount(ctx, account, platform, false) && (requestedModel == "" || s.gatewaySchedulingModelSupportedInGroup(ctx, groupID, account, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
 						return account, nil
@@ -2495,6 +2567,9 @@ func (s *GatewayService) selectAccountForModelWithPlatform(ctx context.Context, 
 		// Scheduler snapshots can be temporarily stale; re-check schedulability here to
 		// avoid selecting accounts that were recently rate-limited/overloaded.
 		if !s.isAccountSchedulableForSelection(acc) {
+			continue
+		}
+		if !AccountEligibleForRequest(ctx, acc) {
 			continue
 		}
 		if !s.isGatewayAccountProfitEligible(ctx, acc) {
@@ -2606,8 +2681,9 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 						clearSticky := shouldClearStickySession(account, requestedModel)
 						if clearSticky {
 							_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+							markStickySelectionCleared(ctx)
 						}
-						if !clearSticky && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountInGroup(ctx, account, groupID, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
+						if !clearSticky && AccountEligibleForRequest(ctx, account) && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountInGroup(ctx, account, groupID, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) {
 							if account.Platform == nativePlatform || (account.Platform == PlatformAntigravity && account.IsMixedSchedulingEnabled()) {
 								if s.debugModelRoutingEnabled() {
 									logger.LegacyPrintf("service.gateway", "[ModelRoutingDebug] legacy mixed routed sticky hit: group_id=%v model=%s session=%s account=%d", derefGroupID(groupID), requestedModel, shortSessionHash(sessionHash), accountID)
@@ -2651,6 +2727,9 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 			// Scheduler snapshots can be temporarily stale; re-check schedulability here to
 			// avoid selecting accounts that were recently rate-limited/overloaded.
 			if !s.isAccountSchedulableForSelection(acc) {
+				continue
+			}
+			if !AccountEligibleForRequest(ctx, acc) {
 				continue
 			}
 			if !s.isGatewayAccountProfitEligible(ctx, acc) {
@@ -2730,8 +2809,9 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 					clearSticky := shouldClearStickySession(account, requestedModel)
 					if clearSticky {
 						_ = s.cache.DeleteSessionAccountID(ctx, derefGroupID(groupID), sessionHash)
+						markStickySelectionCleared(ctx)
 					}
-					if !clearSticky && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountInGroup(ctx, account, groupID, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) && !s.isStickyAccountUpstreamRestricted(ctx, groupID, account, requestedModel) {
+					if !clearSticky && AccountEligibleForRequest(ctx, account) && s.isGatewayAccountProfitEligible(ctx, account) && s.isAccountInGroup(account, groupID) && (requestedModel == "" || s.isModelSupportedByAccountInGroup(ctx, account, groupID, requestedModel)) && s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) && s.isAccountSchedulableForQuota(account) && s.isAccountSchedulableForWindowCost(ctx, account, true) && s.isAccountSchedulableForRPM(ctx, account, true) && !s.isStickyAccountUpstreamRestricted(ctx, groupID, account, requestedModel) {
 						if s.isAccountAllowedForPlatform(account, nativePlatform, true) {
 							return account, nil
 						}
@@ -2766,6 +2846,9 @@ func (s *GatewayService) selectAccountWithMixedScheduling(ctx context.Context, g
 		// Scheduler snapshots can be temporarily stale; re-check schedulability here to
 		// avoid selecting accounts that were recently rate-limited/overloaded.
 		if !s.isAccountSchedulableForSelection(acc) {
+			continue
+		}
+		if !AccountEligibleForRequest(ctx, acc) {
 			continue
 		}
 		if !s.isGatewayAccountProfitEligible(ctx, acc) {

@@ -39,6 +39,7 @@ func TestPelicanTestUsageStreams(t *testing.T) {
 			name: "responses subtracts cache hits and counts reasoning once", process: svc.processOpenAIStream,
 			events: []string{
 				`{"type":"response.in_progress","response":{"usage":{"input_tokens":1000,"output_tokens":10,"input_tokens_details":{"cached_tokens":800}}}}`,
+				`{"type":"response.output_text.delta","delta":"hello"}`,
 				`{"type":"response.completed","response":{"usage":{"input_tokens":1000,"output_tokens":200,"input_tokens_details":{"cached_tokens":800},"output_tokens_details":{"reasoning_tokens":150}}}}`,
 			},
 			want: UsageTokens{InputTokens: 200, OutputTokens: 200, CacheReadTokens: 800},

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
@@ -16,6 +17,15 @@ type ResponsesToAnthropicOptions struct {
 	// StrictMedia validates MIME and encoding for an actual Anthropic target.
 	// Leave false when these blocks are only an intermediate representation.
 	StrictMedia bool
+	// AllowImageURLs is for native targets with verified URL input support.
+	AllowImageURLs bool
+	// NativeTarget marks a request that is sent to an Anthropic Messages
+	// endpoint as converted. Only then does the conversion use what Messages
+	// alone can honor: stop becomes stop_sequences, a strict json_schema
+	// text.format becomes output_config.format on Claude models, and models
+	// that reject a manual thinking budget get adaptive thinking. Intermediate
+	// callers translate these from their own request.
+	NativeTarget bool
 }
 
 // ResponsesToAnthropicRequest retains the permissive media carrier policy for
@@ -26,13 +36,64 @@ func ResponsesToAnthropicRequest(req *ResponsesRequest) (*AnthropicRequest, erro
 }
 
 // ResponsesToAnthropicRequestWithOptions converts a request with an explicit
-// target media policy; all other request conversion semantics are shared.
+// target policy; all other request conversion semantics are shared.
 func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts ResponsesToAnthropicOptions) (*AnthropicRequest, error) {
-	isOpus55 := claude.IsOpus55(req.Model)
+	out, err := responsesToAnthropicRequest(req, opts)
+	if err != nil {
+		return nil, err
+	}
+	if opts.NativeTarget {
+		applyResponsesOutputControls(out, req)
+	}
+	return out, nil
+}
+
+// applyResponsesOutputControls carries the output controls of a Responses
+// request that an Anthropic Messages endpoint honors under another name.
+func applyResponsesOutputControls(out *AnthropicRequest, req *ResponsesRequest) {
+	out.StopSeqs = responsesStopToAnthropicStopSequences(req.Stop)
+	// Structured output is a Claude feature; other providers behind the
+	// Messages protocol keep ignoring text.format.
+	if req.Text == nil || !strings.Contains(strings.ToLower(req.Model), "claude") {
+		return
+	}
+	if format := responsesTextFormatToAnthropicOutputFormat(req.Text.Format); len(format) > 0 {
+		if out.OutputConfig == nil {
+			out.OutputConfig = &AnthropicOutputConfig{}
+		}
+		out.OutputConfig.Format = format
+	}
+}
+
+// responsesStopToAnthropicStopSequences converts stop (a string or an array of
+// strings) to stop_sequences. Anthropic rejects a sequence without a
+// non-whitespace character, so those are left out.
+func responsesStopToAnthropicStopSequences(raw json.RawMessage) []string {
+	raw = normalizedRawJSON(raw)
+	if len(raw) == 0 {
+		return nil
+	}
+	var sequences []string
+	var single string
+	if err := json.Unmarshal(raw, &single); err == nil {
+		sequences = []string{single}
+	} else if err := json.Unmarshal(raw, &sequences); err != nil {
+		return nil
+	}
+	var out []string
+	for _, sequence := range sequences {
+		if strings.TrimSpace(sequence) != "" {
+			out = append(out, sequence)
+		}
+	}
+	return out
+}
+
+func responsesToAnthropicRequest(req *ResponsesRequest, opts ResponsesToAnthropicOptions) (*AnthropicRequest, error) {
 	isSonnet55 := claude.IsSonnet55(req.Model)
 	isHaiku55 := claude.IsHaiku55(req.Model)
 	isFableOrMythos52 := claude.IsFable52(req.Model) || claude.IsMythos52(req.Model)
-	isAdaptiveModel := isOpus55 || isSonnet55 || isHaiku55 || isFableOrMythos52
+	isAdaptiveModel := claude.PreservesThinkingSignatures(req.Model)
 	system, messages, err := convertResponsesInputToAnthropicWithOptions(req.Instructions, req.Input, isAdaptiveModel, opts)
 	if err != nil {
 		return nil, err
@@ -74,14 +135,17 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts Response
 		out.ToolChoice = tc
 	}
 
-	// The 5.5 models and Fable/Mythos 5.2 reject manual thinking.
-	// Fable/Mythos 5.2 and Opus/Sonnet 5.5 additionally reject
+	// Claude 5.5/5.6 and Fable/Mythos 5.2 reject manual thinking.
+	// Fable/Mythos 5.2 and Opus/Sonnet 5.5/5.6 additionally reject
 	// forced tool use; Haiku 5.5 accepts it (starts with the tool call, no thinking
 	// block). Sonnet 5.5 supports between_tools to disable up-front thinking;
 	// Haiku 5.5 uses disabled (at high effort or below) instead.
 	// Resolve the upstream model before conversion: client aliases need not
 	// identify a Claude model.
 	if isAdaptiveModel {
+		if claude.Claude56ModelID(req.Model) != "" && (req.Temperature != nil || req.TopP != nil) {
+			return nil, fmt.Errorf("%s does not support temperature or top_p; omit both", req.Model)
+		}
 		var choice struct {
 			Type string `json:"type"`
 		}
@@ -152,13 +216,18 @@ func ResponsesToAnthropicRequestWithOptions(req *ResponsesRequest, opts Response
 
 	// reasoning.effort → output_config.effort + thinking
 	if req.Reasoning != nil && req.Reasoning.Effort != "" {
+		// Pricing uses the forwarded effort. Keep the existing xhigh -> max
+		// mapping on this path even for models that reject a manual budget.
 		effort := mapResponsesEffortToAnthropic(req.Reasoning.Effort)
 		out.OutputConfig = &AnthropicOutputConfig{Effort: effort}
-		// Enable thinking for non-low efforts
 		if effort != "low" {
-			out.Thinking = &AnthropicThinking{
-				Type:         "enabled",
-				BudgetTokens: defaultThinkingBudget(effort),
+			if opts.NativeTarget && claude.RejectsManualThinkingBudget(req.Model) {
+				out.Thinking = &AnthropicThinking{Type: "adaptive"}
+			} else {
+				out.Thinking = &AnthropicThinking{
+					Type:         "enabled",
+					BudgetTokens: defaultThinkingBudget(effort),
+				}
 			}
 		}
 	}
@@ -248,8 +317,16 @@ func convertResponsesInputToAnthropicWithOptions(instructions string, inputRaw j
 	}
 
 	var messages []AnthropicMessage
+	// System/developer items after the first model output item are kept in
+	// place as user <system-reminder> messages instead of being joined into the
+	// top-level system, so system stays stable across turns and the previous
+	// turn's messages remain a prefix of the next one (prompt caching).
+	seenModelOutput := false
 
 	for _, item := range items {
+		if item.Role == "assistant" || item.Type == "function_call" || item.Type == "reasoning" {
+			seenModelOutput = true
+		}
 		if item.Type == "function_call_output" && strings.TrimSpace(item.CallID) == "" {
 			return nil, nil, fmt.Errorf("standalone function_call_output requires native Responses and cannot be represented by Anthropic Messages")
 		}
@@ -263,10 +340,19 @@ func convertResponsesInputToAnthropicWithOptions(instructions string, inputRaw j
 			messages = append(messages, AnthropicMessage{Role: "user", Content: content})
 		case item.Role == "system" || item.Role == "developer":
 			text := extractTextFromContent(item.Content)
-			if text != "" {
+			if text == "" {
+				continue
+			}
+			if !seenModelOutput {
 				systemParts = append(systemParts, text)
 				systemBlocks = append(systemBlocks, responsesSystemCacheBlocks(item.Content)...)
+				continue
 			}
+			content, _ := json.Marshal("<system-reminder>\n" + text + "\n</system-reminder>")
+			messages = append(messages, AnthropicMessage{
+				Role:    "user",
+				Content: content,
+			})
 
 		case item.Type == "function_call":
 			// function_call → assistant message with tool_use block
@@ -710,6 +796,50 @@ func fromResponsesCallIDToAnthropic(id string) string {
 		return "toolu_" + id
 	}
 	return id
+}
+
+// responsesImageSource preserves remote images as references. The gateway
+// never downloads them. Document parts still use the data-only converter.
+func responsesImageSource(raw string) *AnthropicImageSource {
+	raw = strings.TrimSpace(raw)
+	if strings.HasPrefix(raw, "data:") {
+		return dataURIToAnthropicImageSource(raw)
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+		return nil
+	}
+	return &AnthropicImageSource{Type: "url", URL: raw}
+}
+
+// dataURIToAnthropicImageSource parses a data URI into an AnthropicImageSource.
+func dataURIToAnthropicImageSource(dataURI string) *AnthropicImageSource {
+	if !strings.HasPrefix(dataURI, "data:") {
+		return nil
+	}
+	// Format: data:<media_type>;base64,<data>
+	rest := strings.TrimPrefix(dataURI, "data:")
+	semicolonIdx := strings.Index(rest, ";")
+	if semicolonIdx < 0 {
+		return nil
+	}
+	mediaType := rest[:semicolonIdx]
+	rest = rest[semicolonIdx+1:]
+	if !strings.HasPrefix(rest, "base64,") {
+		return nil
+	}
+	data := strings.TrimPrefix(rest, "base64,")
+	return &AnthropicImageSource{
+		Type:      "base64",
+		MediaType: mediaType,
+		Data:      data,
+	}
+}
+
+// dataURIToAnthropicFileSource parses a data URI into a document source.
+// file_id-only parts are not convertible here and stay dropped.
+func dataURIToAnthropicFileSource(fileData string) *AnthropicImageSource {
+	return dataURIToAnthropicImageSource(fileData)
 }
 
 // mergeConsecutiveMessages merges consecutive messages with the same role

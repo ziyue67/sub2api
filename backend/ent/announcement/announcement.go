@@ -26,6 +26,8 @@ const (
 	FieldTickerEnabled = "ticker_enabled"
 	// FieldPriority holds the string denoting the priority field in the database.
 	FieldPriority = "priority"
+	// FieldShowInHeader holds the string denoting the show_in_header field in the database.
+	FieldShowInHeader = "show_in_header"
 	// FieldTargeting holds the string denoting the targeting field in the database.
 	FieldTargeting = "targeting"
 	// FieldStartsAt holds the string denoting the starts_at field in the database.
@@ -62,6 +64,7 @@ var Columns = []string{
 	FieldNotifyMode,
 	FieldTickerEnabled,
 	FieldPriority,
+	FieldShowInHeader,
 	FieldTargeting,
 	FieldStartsAt,
 	FieldEndsAt,
@@ -98,6 +101,8 @@ var (
 	DefaultTickerEnabled bool
 	// DefaultPriority holds the default value on creation for the "priority" field.
 	DefaultPriority int
+	// DefaultShowInHeader holds the default value on creation for the "show_in_header" field.
+	DefaultShowInHeader bool
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
 	DefaultCreatedAt func() time.Time
 	// DefaultUpdatedAt holds the default value on creation for the "updated_at" field.
@@ -142,6 +147,11 @@ func ByTickerEnabled(opts ...sql.OrderTermOption) OrderOption {
 // ByPriority orders the results by the priority field.
 func ByPriority(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldPriority, opts...).ToFunc()
+}
+
+// ByShowInHeader orders the results by the show_in_header field.
+func ByShowInHeader(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldShowInHeader, opts...).ToFunc()
 }
 
 // ByStartsAt orders the results by the starts_at field.

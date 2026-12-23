@@ -67,6 +67,8 @@ vi.mock('@/api/admin', () => ({
     accounts: {
       getManagementCapabilities: vi.fn().mockResolvedValue({ web_search_enabled: false, account_quota_notify_enabled: false }),
       update: updateAccountMock,
+      getAntiDistillation: vi.fn().mockResolvedValue({ enabled: false, pause_minutes: 5 }),
+      saveAntiDistillation: vi.fn(),
       syncUpstreamModels: syncUpstreamModelsMock,
       previewUpstreamGroup,
       checkMixedChannelRisk: checkMixedChannelRiskMock
@@ -462,6 +464,16 @@ describe('EditAccountModal', () => {
     expect(updateAccountMock.mock.calls[1]?.[1]?.extra).not.toHaveProperty('anthropic_tool_result_images')
     expect(updateAccountMock.mock.calls[1]?.[1]?.extra?.unrelated).toBe('preserve')
     restored.unmount()
+  })
+
+  it('shows and toggles the account stream-only setting', async () => {
+    const wrapper = mountModal({ ...buildAccount(), stream_only: true } as any)
+    await flushPromises()
+    const toggle = wrapper.get('[data-testid="edit-stream-only"]')
+    expect(toggle.attributes('aria-checked')).toBe('true')
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-checked')).toBe('false')
+    wrapper.unmount()
   })
 
   it('announces gateway model settings independently and shares persistent dismissal', async () => {
@@ -2776,6 +2788,31 @@ describe('EditAccountModal', () => {
     })
   })
 
+  it('loads native routing independently of the probe and removes both overrides on reset', async () => {
+    const account = buildAccount()
+    account.extra = {
+      openai_responses_mode: 'follow_inbound',
+      openai_responses_supported: false,
+      openai_azure_response_headers: true
+    }
+    updateAccountMock.mockReset().mockResolvedValue(account)
+    checkMixedChannelRiskMock.mockReset().mockResolvedValue({ has_risk: false })
+    const wrapper = mountModal(account)
+    const mode = wrapper.get<HTMLSelectElement>('[data-testid="openai-responses-mode-select"]')
+    const headers = wrapper.get('[data-testid="openai-azure-response-headers"]')
+    expect(mode.element.value).toBe('follow_inbound')
+    expect(headers.attributes('aria-checked')).toBe('true')
+    await headers.trigger('click')
+    expect(mode.element.value).toBe('follow_inbound')
+    await mode.setValue('auto')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    const extra = updateAccountMock.mock.calls[0][1].extra
+    expect(extra.openai_responses_supported).toBe(false)
+    expect(extra).not.toHaveProperty('openai_responses_mode')
+    expect(extra).not.toHaveProperty('openai_azure_response_headers')
+  })
+
   it('submits OpenAI APIKey Responses support override mode', async () => {
     const account = buildAccount()
     account.extra = {
@@ -3333,16 +3370,50 @@ describe('EditAccountModal', () => {
     wrapper.unmount()
   })
 
-  it('hides Codex video_read bridge control for setup-token, apikey, and spark shadow accounts', () => {
+  it('hydrates and submits Codex video_read bridge explicit opt-in for OpenAI API Key accounts', async () => {
+    const account = buildAccount()
+    account.type = 'apikey'
+    account.extra = {
+      openai: { codex_video_read_bridge_enabled: true, keep_me: 'ok' }
+    }
+    updateAccountMock.mockReset()
+    checkMixedChannelRiskMock.mockReset()
+    checkMixedChannelRiskMock.mockResolvedValue({ has_risk: false })
+    updateAccountMock.mockResolvedValue(account)
+
+    const wrapper = mountModal(account)
+    expect(wrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridge')
+    expect(wrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridgeApiKeyDesc')
+    expect(wrapper.text()).toContain('admin.accounts.openai.codexVideoReadBridgeBadgeEnabled')
+    const bridge = wrapper.get('[data-testid="edit-codex-video-read-bridge-select"]')
+    expect((bridge.element as HTMLSelectElement).value).toBe('enabled')
+
+    await bridge.setValue('disabled')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_video_read_bridge')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra).not.toHaveProperty('codex_video_read_bridge_enabled')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.openai).toEqual({ keep_me: 'ok' })
+
+    updateAccountMock.mockClear()
+    await bridge.setValue('enabled')
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock.mock.calls[0]?.[1]?.extra?.codex_video_read_bridge).toBe(true)
+    wrapper.unmount()
+
+    // Unset API key defaults to disabled badge.
+    const defaultAPIKey = buildAccount()
+    defaultAPIKey.type = 'apikey'
+    defaultAPIKey.extra = {}
+    const defaultWrapper = mountModal(defaultAPIKey)
+    expect((defaultWrapper.get('[data-testid="edit-codex-video-read-bridge-select"]').element as HTMLSelectElement).value).toBe('disabled')
+    defaultWrapper.unmount()
+  })
+
+  it('hides Codex video_read bridge control for setup-token and spark shadow accounts', () => {
     const setupTokenWrapper = mountModal(buildOpenAISetupTokenAccount())
     expect(setupTokenWrapper.find('[data-testid="edit-codex-video-read-bridge-select"]').exists()).toBe(false)
     setupTokenWrapper.unmount()
-
-    const apiKeyAccount = buildAccount()
-    apiKeyAccount.type = 'apikey'
-    const apiKeyWrapper = mountModal(apiKeyAccount)
-    expect(apiKeyWrapper.find('[data-testid="edit-codex-video-read-bridge-select"]').exists()).toBe(false)
-    apiKeyWrapper.unmount()
 
     const shadowAccount = buildAccount()
     shadowAccount.type = 'oauth'
@@ -5000,7 +5071,7 @@ describe('EditAccountModal ollama_cloud regressions', () => {
   })
 })
 
-describe('EditAccountModal pool error-rate policy', () => {
+describe('EditAccountModal pool policy and typesafe regressions', () => {
   beforeEach(() => {
     resetPlatformCatalog()
     authIsSimpleMode.value = true
@@ -5019,5 +5090,38 @@ describe('EditAccountModal pool error-rate policy', () => {
     await w.get('form#edit-account-form').trigger('submit.prevent')
     await flushPromises()
     expect(updateAccountMock).toHaveBeenCalledWith(1, expect.objectContaining({ credentials: expect.objectContaining({ pool_mode: true, pool_error_guard: { enabled: true, threshold_percent: 95, window_minutes: 5, min_samples: 20 } }) }))
+  })
+
+  it('loads extra.allowed_models whitelist for typesafe accounts', async () => {
+    const account = {
+      ...buildAccount(),
+      platform: 'typesafe',
+      type: 'apikey',
+      credentials: {
+        api_key: 'ts-secret',
+        base_url: 'https://api.typesafe.ai'
+      },
+      extra: {
+        allowed_models: ['jev-1.16.0', 'clef-2']
+      }
+    } as any
+    updateAccountMock.mockResolvedValue(account)
+    const wrapper = mountModal(account)
+
+    expect(wrapper.get('[data-testid="model-whitelist-value"]').text()).toBe('jev-1.16.0,clef-2')
+
+    await wrapper.get('form#edit-account-form').trigger('submit.prevent')
+    expect(updateAccountMock).toHaveBeenCalledTimes(1)
+    const payload = updateAccountMock.mock.calls[0]?.[1]
+    const submitted = payload?.credentials
+    expect(submitted).toMatchObject({
+      base_url: 'https://api.typesafe.ai',
+      model_mapping: {
+        'jev-1.16.0': 'jev-1.16.0',
+        'clef-2': 'clef-2'
+      }
+    })
+    expect(payload?.extra?.allowed_models).toBeUndefined()
+    wrapper.unmount()
   })
 })

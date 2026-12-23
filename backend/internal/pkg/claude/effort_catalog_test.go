@@ -16,6 +16,11 @@ func TestEffortLevelsForModel(t *testing.T) {
 		{model: "claude-opus-4-6", want: []string{"low", "medium", "high", "max"}},
 		{model: "anthropic/claude-sonnet-4-6", want: []string{"low", "medium", "high", "max"}},
 		{model: "claude-opus-5", want: []string{"low", "medium", "high", "xhigh", "max"}},
+		{model: "claude-opus-5-6", want: []string{"low", "medium", "high", "xhigh", "max"}},
+		{model: "anthropic/claude-opus-5.6", want: []string{"low", "medium", "high", "xhigh", "max"}},
+		{model: "global.anthropic.claude-opus-5-6", want: []string{"low", "medium", "high", "xhigh", "max"}},
+		{model: "claude-sonnet-5-6", want: []string{"low", "medium", "high", "xhigh", "max"}},
+		{model: "global.anthropic.claude-sonnet-5-6", want: []string{"low", "medium", "high", "xhigh", "max"}},
 		{model: "anthropic/claude-opus-5.5", want: []string{"low", "medium", "high", "xhigh", "max"}},
 		{model: "claude-sonnet-5-5", want: []string{"low", "medium", "high", "xhigh", "max"}},
 		{model: "claude-haiku-5-5", want: []string{"low", "medium", "high", "xhigh", "max"}},
@@ -43,6 +48,28 @@ func TestSupportsAdaptiveThinking(t *testing.T) {
 	// Opus 4.5 takes effort but needs a thinking budget; the rest take neither.
 	for _, model := range []string{"claude-opus-4-5", "claude-opus-4-5-20251101", "claude-haiku-4-5-20251001", "claude-sonnet-4-5", "gpt-6-astra"} {
 		require.False(t, SupportsAdaptiveThinking(model), model)
+	}
+}
+
+func TestRejectsManualThinkingBudget(t *testing.T) {
+	t.Parallel()
+
+	for _, model := range []string{
+		"claude-opus-4-7", "claude-opus-4-8-20260501", "claude-opus-5", "claude-opus-5-5",
+		"claude-sonnet-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+		"claude-fable-5", "claude-fable-5-1", "claude-fable-5-2", "claude-mythos-5-2",
+		"us.anthropic.claude-opus-4-8", "anthropic/claude-opus-5.5",
+		"anthropic/claude-opus-4.7", "anthropic/claude-opus-4.8", "claude-opus-4-8@20260501",
+	} {
+		require.True(t, RejectsManualThinkingBudget(model), model)
+	}
+	// These still take thinking.type=enabled with a token budget.
+	for _, model := range []string{
+		"claude-opus-4-6", "claude-sonnet-4-6", "claude-opus-4-5-20251101",
+		"claude-haiku-4-5-20251001", "claude-sonnet-4-5", "gpt-6-astra", "",
+		"claude-opus-4-8@notadate", "claude-opus-4-8@1234", "claude-opus-4.80", "claude-opus-4-6@20260501",
+	} {
+		require.False(t, RejectsManualThinkingBudget(model), model)
 	}
 }
 
@@ -86,5 +113,26 @@ func TestIsHaiku55(t *testing.T) {
 	}
 	for _, model := range []string{"claude-haiku-5", "claude-haiku-4-5", "claude-haiku-4-5-20251001", "claude-sonnet-5-5", "claude-opus-5-5"} {
 		require.False(t, IsHaiku55(model), model)
+	}
+}
+
+func TestClaude56ModelID(t *testing.T) {
+	t.Parallel()
+	for model, id := range map[string]string{
+		"claude-opus-5-6":                    "claude-opus-5-6",
+		"anthropic/claude-sonnet-5.6":        "claude-sonnet-5-6",
+		"models/claude-opus-5-6-thinking":    "claude-opus-5-6",
+		"claude-sonnet-5-6-20261221":         "claude-sonnet-5-6",
+		"claude-opus-5-6@20261221":           "claude-opus-5-6",
+		"global.anthropic.claude-opus-5-6":   "claude-opus-5-6",
+		"global.anthropic.claude-sonnet-5-6": "claude-sonnet-5-6",
+		"us.anthropic.claude-opus-5-6":       "claude-opus-5-6",
+		"us-gov.anthropic.claude-sonnet-5-6": "claude-sonnet-5-6",
+		"claude-opus-5-5":                    "",
+		"claude-sonnet-5-6-preview":          "",
+		"claude-opus-5-6@latest":             "",
+		"claude-opus-5-60":                   "",
+	} {
+		require.Equal(t, id, Claude56ModelID(model), model)
 	}
 }

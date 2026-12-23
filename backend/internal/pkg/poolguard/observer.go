@@ -87,7 +87,20 @@ func (b *Body) feed(p []byte) {
 }
 func (b *Body) observe(data []byte) {
 	data = bytes.TrimSpace(data)
-	if len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
+	if len(data) == 0 {
+		return
+	}
+	if bytes.Equal(data, []byte("[DONE]")) {
+		// [DONE] is the standard SSE terminator for OpenAI-compatible
+		// streams. Some upstreams end a successful stream with [DONE]
+		// but no protocol-specific terminal event (no finish_reason,
+		// response.completed or message_stop); without this, the guard
+		// records those streams as missing-terminal failures. Only the
+		// streaming path is affected: a non-stream body is never an SSE
+		// sentinel. An earlier failure event still wins in finish().
+		if b.stream {
+			b.terminal = true
+		}
 		return
 	}
 	if !gjson.ValidBytes(data) {
@@ -204,10 +217,25 @@ func (b *Body) finish() {
 				case b.excluded:
 				case b.failure:
 					out = Outcome{true, true}
+				case b.terminal && !b.invalid:
+					// A protocol terminal event (response.completed,
+					// finish_reason, message_stop, finishReason or the
+					// [DONE] sentinel) proves the model response
+					// completed. Streaming handlers intentionally close
+					// the upstream body as soon as the terminal event has
+					// been written downstream instead of draining to EOF,
+					// because keep-alive / HTTP/2 upstreams may hold the
+					// stream open; closing the body then ends the reader
+					// goroutine's pending read with a non-EOF error (or
+					// finish() runs from Close with no EOF at all). That
+					// teardown is the gateway's own doing, not an
+					// upstream failure, so a terminal event wins over
+					// readError and missing EOF. An earlier failure event
+					// still wins above, and a stream with no terminal
+					// event is unaffected.
+					out = Outcome{true, false}
 				case b.readError:
 					out = Outcome{true, true}
-				case b.eof && !b.invalid && b.terminal:
-					out = Outcome{true, false}
 				case b.eof && b.stream && !b.invalid && b.protocol != "":
 					out = Outcome{true, true}
 				}

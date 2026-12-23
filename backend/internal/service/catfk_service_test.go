@@ -5,6 +5,7 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -80,7 +81,7 @@ func TestCatfkAvailability(t *testing.T) {
 			})
 			_, err = service.Products(ctx)
 			require.Equal(t, "CATFK_DISABLED", infraerrors.Reason(err))
-			_, err = service.Create(ctx, 1, "key", 1)
+			_, err = service.Create(ctx, 1, CatfkPurchase{Key: "key", Quantity: 1})
 			require.Equal(t, "CATFK_DISABLED", infraerrors.Reason(err))
 			for _, redeem := range []bool{false, true} {
 				_, err = service.Check(ctx, 1, "trade", redeem)
@@ -91,12 +92,70 @@ func TestCatfkAvailability(t *testing.T) {
 	}
 }
 
+func TestCatfkCatalogVisibility(t *testing.T) {
+	shop := &catfkShop{client: newCatfkClient()}
+	shop.client.Transport = catfkTransport(func(*http.Request) (*http.Response, error) {
+		return catfkFixtureResponse(200, `{"code":1,"data":{"list":[
+			{"goods_key":"hidden","price":10,"stock":123,"coupon_status":1,"extend":{"stock_count":123,"show_stock_type":0}},
+			{"goods_key":"visible","price":"20","extend":{"stock_count":"17","show_stock_type":"1"}},
+			{"goods_key":"low","price":1,"extend":{"stock_count":1,"limit_count":2}},
+			{"goods_key":"empty","price":1,"extend":{"stock_count":0,"show_stock_type":0}},
+			{"goods_key":"five","price":1,"extend":{"stock_count":5,"show_stock_type":"0"}},
+			{"goods_key":"six","price":1,"extend":{"stock_count":6}},
+			{"goods_key":"twenty","price":1,"extend":{"stock_count":20}}
+		]}}`), nil
+	})
+	items, err := shop.products(t.Context())
+	require.NoError(t, err)
+	raw, err := json.Marshal(items)
+	require.NoError(t, err)
+	var wire []map[string]any
+	require.NoError(t, json.Unmarshal(raw, &wire))
+	require.Len(t, wire, 7)
+	require.NotContains(t, string(raw), "123")
+	require.NotContains(t, wire[0], "stock")
+	require.Equal(t, "high", wire[0]["stock_status"])
+	require.Equal(t, true, wire[0]["coupon_enabled"])
+	require.Equal(t, float64(17), wire[1]["stock"])
+	require.Equal(t, false, wire[1]["coupon_enabled"])
+	for i, status := range []string{"unavailable", "unavailable", "low", "normal", "high"} {
+		require.NotContains(t, wire[i+2], "stock")
+		require.Equal(t, status, wire[i+2]["stock_status"])
+	}
+}
+
+func TestCatfkCouponQuote(t *testing.T) {
+	shop := &catfkShop{client: newCatfkClient()}
+	for _, test := range []struct {
+		data string
+		want error
+	}{
+		{`{"coupon_available":0,"original_amount":50,"coupon_price":0,"total_amount":50}`, errCatfkCoupon},
+		{`{"coupon_available":1,"original_amount":50,"coupon_price":0,"total_amount":50}`, errCatfkCoupon},
+		{`{"coupon_available":1,"original_amount":50,"coupon_price":5}`, errCatfkUpstream},
+		{`{"coupon_available":1,"original_amount":50,"coupon_price":5,"total_amount":-1}`, errCatfkUpstream},
+		{`{"coupon_available":"1","original_amount":50,"coupon_price":50,"total_amount":0}`, nil},
+	} {
+		shop.client.Transport = catfkTransport(func(*http.Request) (*http.Response, error) {
+			return catfkFixtureResponse(200, `{"code":1,"data":`+test.data+`}`), nil
+		})
+		_, err := shop.quote(t.Context(), nil)
+		require.ErrorIs(t, err, test.want, test.data)
+	}
+}
+
 func TestCatfkOrderLifecycle(t *testing.T) {
 	ctx := context.Background()
 	client := newPaymentConfigServiceTestClient(t)
 	migration, err := os.ReadFile("../../migrations/431_catfk_orders.sql")
 	require.NoError(t, err)
 	_, err = client.ExecContext(ctx, string(migration))
+	require.NoError(t, err)
+	// This service fixture is SQLite; the actual PostgreSQL migration is covered
+	// by repository integration tests. Store pq.Array's wire value as text here.
+	_, err = client.ExecContext(ctx, "ALTER TABLE catfk_orders ADD COLUMN receipt_redeem_ids TEXT NOT NULL DEFAULT '{}'")
+	require.NoError(t, err)
+	_, err = client.ExecContext(ctx, "ALTER TABLE catfk_orders ADD COLUMN receipt_paid_amount NUMERIC")
 	require.NoError(t, err)
 	user, err := client.User.Create().SetEmail("user@example.org").SetPasswordHash("hash").SetBalance(0).Save(ctx)
 	require.NoError(t, err)
@@ -115,6 +174,9 @@ func TestCatfkOrderLifecycle(t *testing.T) {
 	}}
 	service := NewCatfkService(&SettingService{settingRepo: settings}, NewRedeemService(codes, users, nil, nil, nil, client, nil, nil))
 	paid, ready := false, false
+	couponEnabled, accepted := 1, 1
+	discounted := false
+	ordered := 0
 	deliveryTrade, deliveryKey := "trade", "key"
 	var visitor string
 	requests := 0
@@ -131,10 +193,14 @@ func TestCatfkOrderLifecycle(t *testing.T) {
 			result = `{"code":1,"data":[{"id":13}]}`
 		case "/shopApi/Shop/goodsList":
 			require.Equal(t, float64(13), params["category_id"])
-			result = `{"code":1,"data":{"list":[{"name":"USD","goods_key":"key","price":"9.90","extend":{"stock_count":2,"limit_count":"1"}}]}}`
+			result = fmt.Sprintf(`{"code":1,"data":{"list":[{"name":"USD","goods_key":"key","price":"9.90","coupon_status":%d,"extend":{"stock_count":2,"limit_count":"1","show_stock_type":0}}]}}`, couponEnabled)
 		case "/shopApi/Shop/getUserChannel":
 			result = `{"code":1,"data":[{"id":3,"show_name":"other"},{"id":4,"show_name":"支付宝"}]}`
+		case "/shopApi/Shop/getGoodsPrice":
+			require.Equal(t, map[string]any{"goods_key": "key", "quantity": float64(2), "coupon_code": "fixture", "channel_id": float64(4)}, params)
+			result = fmt.Sprintf(`{"code":1,"data":{"coupon_available":%d,"original_amount":19.8,"coupon_price":"5.00","total_amount":"14.80"}}`, accepted)
 		case "/shopApi/Pay/order":
+			ordered++
 			require.Equal(t, user.Email, params["contact"])
 			require.Equal(t, float64(4), params["channel_id"])
 			if visitor == "" {
@@ -142,6 +208,9 @@ func TestCatfkOrderLifecycle(t *testing.T) {
 			}
 			require.NotEmpty(t, visitor)
 			result = `{"code":1,"data":{"trade_no":"trade","total_amount":19.8,"payurl":"https://pay.example.org/checkout"}}`
+			if discounted && params["coupon_code"] == "fixture" {
+				result = `{"code":1,"data":{"trade_no":"trade","total_amount":14.8,"payurl":"https://pay.example.org/checkout"}}`
+			}
 		case "/shopApi/Pay/query":
 			require.Equal(t, visitor, request.Header.Get("Visitorid"))
 			result = `{"code":0}`
@@ -167,18 +236,44 @@ func TestCatfkOrderLifecycle(t *testing.T) {
 		key   string
 		count int
 	}{{"foreign", 1}, {"key", 3}, {"key", 0}} {
-		_, err := service.Create(ctx, user.ID, invalid.key, invalid.count)
+		_, err := service.Create(ctx, user.ID, CatfkPurchase{Key: invalid.key, Quantity: invalid.count})
 		require.Error(t, err)
 	}
-	payment, err := service.Create(ctx, user.ID, "key", 2)
+	input := CatfkPurchase{Key: "key", Quantity: 2, Coupon: "fixture"}
+	couponEnabled = 0
+	_, err = service.Quote(ctx, input)
+	require.ErrorIs(t, err, errCatfkCoupon)
+	_, err = service.Create(ctx, user.ID, input)
+	require.ErrorIs(t, err, errCatfkCoupon)
+	couponEnabled = 1
+	quote, err := service.Quote(ctx, input)
 	require.NoError(t, err)
+	require.Equal(t, &CatfkQuote{Original: "19.8", Discount: "5.00", Total: "14.80"}, quote)
+	_, err = service.Create(ctx, user.ID, input)
+	require.ErrorIs(t, err, errCatfkPriceChanged)
+	input.ExpectedTotal = "12"
+	_, err = service.Create(ctx, user.ID, input)
+	require.ErrorIs(t, err, errCatfkPriceChanged)
+	input.ExpectedTotal = "14.8"
+	accepted = 0
+	_, err = service.Create(ctx, user.ID, input)
+	require.ErrorIs(t, err, errCatfkCoupon)
+	require.Zero(t, ordered)
+	accepted = 1
+	changed, err := service.Create(ctx, user.ID, input)
+	require.ErrorIs(t, err, errCatfkPriceChanged)
+	require.Nil(t, changed)
+	discounted = true
+	payment, err := service.Create(ctx, user.ID, input)
+	require.NoError(t, err)
+	require.Equal(t, json.Number("14.8"), payment.Total)
 	require.Equal(t, "trade", payment.TradeNo)
-	repeat, err := service.Create(ctx, user.ID, "key", 2)
+	repeat, err := service.Create(ctx, user.ID, input)
 	require.NoError(t, err)
 	require.Equal(t, payment, repeat)
-	_, err = service.Create(ctx, user.ID, "key", 1)
+	_, err = service.Create(ctx, user.ID, CatfkPurchase{Key: "key", Quantity: 1})
 	require.ErrorIs(t, err, errCatfkUpstream)
-	_, err = service.Create(ctx, user.ID+1, "key", 2)
+	_, err = service.Create(ctx, user.ID+1, CatfkPurchase{Key: "key", Quantity: 2})
 	require.ErrorIs(t, err, errCatfkUpstream)
 	before := requests
 	_, err = service.Checkout(ctx, user.ID+1, "trade")
@@ -235,4 +330,14 @@ func TestCatfkOrderLifecycle(t *testing.T) {
 	require.NoError(t, service.credit(ctx, user.ID, settings.values[SettingKeyCatfkShopURL], "trade", []string{"first", "second"}))
 	require.Len(t, codes.useCalls, 2)
 	require.Equal(t, 15.0, client.User.GetX(ctx, user.ID).Balance)
+	receiptRows, err := client.QueryContext(ctx, `SELECT CAST(receipt_redeem_ids AS TEXT),CAST(receipt_paid_amount AS TEXT) FROM catfk_orders WHERE trade_no='trade'`)
+	require.NoError(t, err)
+	defer func() { _ = receiptRows.Close() }()
+	require.True(t, receiptRows.Next())
+	var receiptIDs, paidAmount string
+	require.NoError(t, receiptRows.Scan(&receiptIDs, &paidAmount))
+	require.Equal(t, "{1,2}", receiptIDs)
+	recordedPaid, err := json.Number(paidAmount).Float64()
+	require.NoError(t, err)
+	require.Equal(t, 14.8, recordedPaid)
 }

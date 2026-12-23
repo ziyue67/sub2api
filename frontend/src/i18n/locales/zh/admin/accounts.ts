@@ -1,6 +1,24 @@
 export default {
 
     accounts: {
+      streamOnly: '仅承接流式请求',
+      streamOnlyHint: '此账号不会承接非流式请求。',
+      antiDistillation: {
+        title: '账号级防蒸馏保护',
+        rule: '启用后，最近 20 条有效非流请求中至少 18 条零缓存读取时，暂停发往此账号的非流新请求。',
+        signalHint: '仅统计已观测到缓存用量的有效非流请求。',
+        enable: '启用账号保护',
+        pauseMinutes: '暂停时长（分钟）',
+        minutesHint: '请输入 1 至 1440 的整数，默认 5 分钟。',
+        invalidMinutes: '请输入 1 至 1440 的整数。',
+        scopeHint: '此设置仅作用于当前账号；分组保护仍独立生效。',
+        saveHint: '此设置与账号表单分开保存。',
+        loadFailed: '无法读取账号保护设置。',
+        retry: '重试',
+        saveFailed: '无法保存账号保护设置。',
+        save: '保存保护设置',
+        saved: '账号保护设置已保存。'
+      },
       costGuard: {
   "title": "上游声明倍率保护",
   "hint": "仅比较同一 Sub2API 账号接口声明的有效倍率（含峰谷）与您明确设置的上限。默认关闭，不使用账号统计倍率兜底。",
@@ -1304,6 +1322,11 @@ export default {
         responsesMode: 'Responses API 支持',
         responsesModeDesc:
           '仅对 OpenAI API Key 的文本转发链路生效。自动跟随探测结果，强制模式会覆盖自动探测。',
+        responsesModeFollowInbound: '按入站协议转发',
+        responsesFollowInboundHint: 'Chat 和 Responses 分别调用上游同名接口。请确认上游支持两种接口及所需的工具调用。单独设置的模型协议优先。',
+        applyAzureHeaders: '批量修改 Azure 响应头设置',
+        azureResponseHeaders: '透传 Azure 响应头',
+        azureResponseHeadersDesc: '仅转发上游实际返回的 Azure 请求 ID、区域、模型、计费类型、流式和审核标记。全站禁用的响应头仍会过滤。',
         responsesModeAuto: '自动',
         responsesModeForceResponses: '强制 Responses',
         responsesModeForceChatCompletions: '强制 Chat Completions',
@@ -1317,7 +1340,7 @@ export default {
         imageSizeTiersAtLeastOne: '至少保留一个档位',
         endpointCapabilities: '端点能力',
         endpointCapabilitiesDesc:
-          '用于调度筛选。文本端点会跟随上方 Responses API 支持显示为 Responses、Chat Completions 或自动模式；Embeddings 独立控制 /v1/embeddings。',
+          '用于调度筛选。文本端点遵循上方的 Responses API 支持设置。Embeddings 独立控制 /v1/embeddings。',
         capabilityResponses: 'Responses',
         capabilityTextAuto: 'Responses / Chat Completions（自动）',
         capabilityResponsesAuto: 'Responses（自动探测）',
@@ -1369,6 +1392,7 @@ export default {
         codexImageToolBadgeBlock: '客户端图片工具已移除',
         codexVideoReadBridge: 'Codex 视频读取桥接',
         codexVideoReadBridgeDesc: '直连 OpenAI OAuth 账号需有 chatgpt_account_id。非流式 video_read 请求会暂存 MP4 并上传到上游。账号设置优先于渠道和全局设置。',
+        codexVideoReadBridgeApiKeyDesc: '控制 OpenAI API Key 账号的 /v1/files 上游转存与非流式 /v1/responses video_read 中继。请确认上游支持 video_read；API Key 账号默认关闭，需在此显式开启。',
         codexVideoReadBridgeInherit: '跟随渠道或全局',
         codexVideoReadBridgeEnabled: '启用',
         codexVideoReadBridgeDisabled: '禁用',

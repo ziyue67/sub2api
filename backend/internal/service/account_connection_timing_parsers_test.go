@@ -42,7 +42,9 @@ func TestAccountConnectionTimingParsers(t *testing.T) {
 					stream += "data: " + protocol.terminal + "\n\n"
 				}
 				err := protocol.parse(c, strings.NewReader(stream))
-				if variant == "incomplete" {
+				if variant == "metadata-only" && (protocol.name == "responses" || protocol.name == "chat") {
+					require.ErrorContains(t, err, "without text output")
+				} else if variant == "incomplete" {
 					require.Error(t, err)
 				} else {
 					require.NoError(t, err)

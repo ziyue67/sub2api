@@ -73,7 +73,6 @@ func parseTimeRange(c *gin.Context) (dashboardTimeRange, error) {
 	} else {
 		timeRange.Start = timezone.StartOfDayInUserLocation(now.AddDate(0, 0, -7), userTZ)
 	}
-
 	if endDate != "" {
 		t, hasTime, err := timezone.ParseRangeEndInUserLocation(endDate, userTZ)
 		if err != nil {

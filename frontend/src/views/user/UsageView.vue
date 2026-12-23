@@ -25,6 +25,7 @@
             <div class="flex items-center gap-2">
               <span class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t('admin.dashboard.timeRange') }}:</span>
               <DateRangePicker
+                rolling24-hours
                 v-model:start-date="startDate"
                 v-model:end-date="endDate"
                 @change="onDateRangeChange"
@@ -380,7 +381,7 @@ let statsReqSeq = 0
 let errorReqSeq = 0
 let modelStatsReqSeq = 0
 
-const defaultRange = getLast24HourRange()
+const defaultRange = getLast24HourRange({ exact: true })
 const startDate = ref(defaultRange.start)
 const endDate = ref(defaultRange.end)
 const activeRangePreset = ref<string | null>('last24Hours')
@@ -398,8 +399,6 @@ const includeCacheRate = computed(() => showUsageCacheRate(appStore.cachedPublic
 const includeUpstreamResponseModel = computed(() => showUpstreamResponseModelToUsers(appStore.cachedPublicSettings))
 
 const filters = ref<UsageQueryParams>({
-  start_date: startDate.value,
-  end_date: endDate.value,
   request_type: undefined,
   native_compaction_v2: null,
   billing_type: null,
@@ -596,7 +595,7 @@ const applyFilters = () => {
 
 const refreshRollingRange = () => {
   if (activeRangePreset.value !== 'last24Hours') return
-  const range = getLast24HourRange()
+  const range = getLast24HourRange({ exact: true })
   startDate.value = range.start
   endDate.value = range.end
   filters.value.start_date = range.start
@@ -617,12 +616,10 @@ const refreshData = (resetPage = true) => {
 }
 
 const resetFilters = () => {
-  const range = getLast24HourRange()
+  const range = getLast24HourRange({ exact: true })
   startDate.value = range.start
   endDate.value = range.end
   filters.value = {
-    start_date: range.start,
-    end_date: range.end,
     request_type: undefined,
     native_compaction_v2: null,
     billing_type: null,
@@ -630,11 +627,10 @@ const resetFilters = () => {
   }
   activeRangePreset.value = 'last24Hours'
   granularity.value = getGranularityForRange(range.start, range.end)
-  applyFilters()
   if (activeTab.value === 'errors') {
     errorFilter.value = { model: '', category: '', api_key_id: null, status_code: null }
-    applyErrorFilters()
   }
+  applyFilters()
 }
 
 const onDateRangeChange = (range: { startDate: string; endDate: string; preset: string | null }) => {
@@ -1049,7 +1045,7 @@ onMounted(() => {
   loadSavedErrColumns()
   document.addEventListener('click', handleColumnClickOutside)
   void loadFilterOptions()
-  refreshData()
+  refreshData(false)
 })
 
 onUnmounted(() => {
