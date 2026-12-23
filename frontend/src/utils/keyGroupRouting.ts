@@ -4,6 +4,23 @@ export const cloneGroupRouting = (value: ApiKeyGroupRouting): ApiKeyGroupRouting
   ...value, routes: value.routes.map(route => ({ ...route }))
 })
 
+/** The backend projects the first configured route as group_id, even if disabled. */
+export function setPrimaryRoutingGroup(value: ApiKeyGroupRouting, groupId: number): ApiKeyGroupRouting {
+  const next = cloneGroupRouting(value)
+  const primary = next.routes[0]
+  if (!primary) return next
+
+  const existingIndex = next.routes.findIndex(route => route.group_id === groupId)
+  if (existingIndex > 0) {
+    const selected = next.routes[existingIndex]
+    next.routes[0] = { ...selected, priority: primary.priority, enabled: true }
+    next.routes[existingIndex] = { ...primary, priority: selected.priority }
+  } else {
+    next.routes[0] = { ...primary, group_id: groupId, enabled: true }
+  }
+  return next
+}
+
 // Preview only: legacy settings are not rewritten by opening/saving the dialog.
 export function legacyGroupRouting(key: ApiKey): ApiKeyGroupRouting {
   const routes = (key.group_routes ?? []).map(route => ({ ...route }))
