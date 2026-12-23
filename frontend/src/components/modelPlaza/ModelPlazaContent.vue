@@ -88,10 +88,10 @@
 
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="inline-flex gap-1 rounded-lg bg-gray-100 p-1 dark:bg-dark-800">
-          <button v-for="item in modes" :key="item" type="button" :aria-pressed="mode === item"
+          <button v-for="item in modes" :key="item" type="button" :aria-pressed="viewMode === item"
             class="flex min-h-9 items-center gap-1.5 rounded-md px-3 text-sm font-medium"
-            :class="mode === item ? 'bg-white text-primary-600 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'text-gray-500 dark:text-dark-300'"
-            @click="mode = item">
+            :class="viewMode === item ? 'bg-white text-primary-600 shadow-sm dark:bg-dark-700 dark:text-primary-300' : 'text-gray-500 dark:text-dark-300'"
+            @click="viewMode = item">
             <Icon :name="item === 'model' ? 'grid' : 'folder'" size="sm" />
             {{ t('modelPlaza.catalog.' + item) }}
           </button>
@@ -100,8 +100,8 @@
           {{ t('modelPlaza.catalog.summary', { models: models.length, groups: filteredGroups.length }) }}
         </span>
       </div>
-      <PlazaModelList v-if="mode === 'model' && models.length" :models="models" :price-display="priceDisplay" :signed-in="isAuthenticated" />
-      <div v-else-if="filteredGroups.length > 0 && (mode === 'group' || !models.length)" class="space-y-5">
+      <PlazaModelList v-if="viewMode === 'model' && models.length" :models="models" :price-display="priceDisplay" :signed-in="isAuthenticated" />
+      <div v-else-if="filteredGroups.length > 0 && (viewMode === 'group' || !models.length)" class="space-y-5">
         <PlazaGroupSection v-for="g in filteredGroups" :key="g.id" :group="g" :price-display="priceDisplay" :signed-in="isAuthenticated" />
       </div>
       <div
@@ -160,7 +160,7 @@ const currencyExplanation = computed(() => {
 })
 const exchangeRateLabel = computed(() => priceDisplay.value?.usdToCny.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 6 }))
 
-const mode = ref<'model' | 'group'>('model')
+const viewMode = ref<'model' | 'group'>('model')
 const modes = ['model', 'group'] as const
 const selectedPlatform = ref<string>('all')
 const selectedGroupId = ref<number | 'all'>('all')

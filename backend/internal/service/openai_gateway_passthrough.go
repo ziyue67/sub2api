@@ -403,7 +403,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 			actualModel = strings.TrimSpace(reqModel)
 		}
 		upstreamPassthroughModel = ""
-		if actualModel != strings.TrimSpace(reqModel) {
+		if account.Type == AccountTypeOAuth || actualModel != strings.TrimSpace(reqModel) {
 			upstreamPassthroughModel = actualModel
 		}
 		beginUpstreamResponseModelObservation(c)
