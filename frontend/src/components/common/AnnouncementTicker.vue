@@ -1,242 +1,113 @@
 <template>
-  <div
-    v-if="currentAnnouncement"
-    class="announcement-ticker"
-    @mouseenter="pauseOnHover = true"
-    @mouseleave="pauseOnHover = false"
-  >
+  <div v-if="current" class="ticker hidden min-w-0 flex-1 sm:block">
     <button
       type="button"
-      class="announcement-ticker__main"
-      :aria-label="`${t('announcements.title')}: ${currentAnnouncement.title}`"
-      @click="openAnnouncement"
+      class="rail group mx-auto flex w-full max-w-[45rem] items-center gap-2 overflow-hidden rounded-xl border border-primary-200/70 bg-gradient-to-r from-primary-50 to-white/80 px-2 py-1.5 text-left text-sm shadow-sm focus-visible:ring-inset dark:border-primary-800/70 dark:from-primary-950/60 dark:to-dark-800"
+      :title="current.title"
+      @click="emit('open', current)"
     >
-      <Icon name="infoCircle" size="sm" class="shrink-0 text-primary-600 dark:text-primary-400" />
-      <span class="announcement-ticker__title">{{ currentAnnouncement.title }}</span>
-      <span v-if="unreadCount > 0" class="announcement-ticker__dot" aria-hidden="true"></span>
-    </button>
-
-    <div v-if="tickerAnnouncements.length > 1" class="announcement-ticker__controls">
-      <button
-        type="button"
-        class="announcement-ticker__control"
-        :aria-label="t('announcements.previous')"
-        @click="previous"
-      >
-        <Icon name="chevronLeft" size="xs" />
-      </button>
-      <span class="announcement-ticker__count" aria-live="polite">
-        {{ currentIndex + 1 }}/{{ tickerAnnouncements.length }}
+      <span class="tag inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-primary-700 px-2.5 text-xs font-semibold text-white">
+        <Icon name="megaphone" size="xs" :stroke-width="2" aria-hidden="true" />
+        <span>{{ t('announcements.title') }}</span>
       </span>
-      <button
-        type="button"
-        class="announcement-ticker__control"
-        :aria-label="t('announcements.next')"
-        @click="next"
-      >
-        <Icon name="chevronRight" size="xs" />
-      </button>
-      <button
-        type="button"
-        class="announcement-ticker__control announcement-ticker__pause"
-        :aria-label="isPaused ? t('announcements.resume') : t('announcements.pause')"
-        @click="isPaused = !isPaused"
-      >
-        <Icon :name="isPaused ? 'play' : 'pause'" size="xs" />
-      </button>
-    </div>
-
-    <AnnouncementPopup
-      v-if="previewAnnouncement"
-      :announcement="previewAnnouncement"
-      preview
-      @close="previewAnnouncement = null"
-    />
+      <span ref="viewport" class="relative min-w-0 flex-1 overflow-hidden">
+        <Transition name="slide" type="transition">
+          <span
+            :key="current.id"
+            ref="line"
+            class="block w-max whitespace-nowrap motion-reduce:max-w-full motion-reduce:truncate"
+            :class="{ moving: items.length > 1 || overflow > 0, single: items.length === 1, paused: visibility !== 'visible' }"
+            :style="{ '--distance': -overflow + 'px', '--duration': Math.max(6, overflow / 32) + 's' }"
+            @animationend="next"
+          >
+            <span class="subject font-semibold text-gray-900 group-hover:text-primary-700 dark:text-dark-100 dark:group-hover:text-primary-300">{{ current.title }}</span>
+            <span v-if="summary" class="summary ml-2 border-l border-primary-200 pl-2 text-gray-600 dark:border-primary-700 dark:text-dark-300">{{ summary }}</span>
+          </span>
+        </Transition>
+      </span>
+    </button>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { storeToRefs } from 'pinia'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { marked } from 'marked'
+import DOMPurify from 'dompurify'
+import { useDocumentVisibility, useElementSize } from '@vueuse/core'
+import Icon from '@/components/icons/Icon.vue'
 import { useAnnouncementStore } from '@/stores/announcements'
 import type { UserAnnouncement } from '@/types'
-import Icon from '@/components/icons/Icon.vue'
-import AnnouncementPopup from './AnnouncementPopup.vue'
 
-const ROTATION_MS = 6000
+const emit = defineEmits<{ open: [announcement: UserAnnouncement] }>()
 const { t } = useI18n()
-const announcementStore = useAnnouncementStore()
-const { announcements } = storeToRefs(announcementStore)
+const store = useAnnouncementStore()
+const visibility = useDocumentVisibility()
+const viewport = ref<HTMLElement>()
+const line = ref<HTMLElement>()
+const { width: available } = useElementSize(viewport)
+const { width: required } = useElementSize(line)
+const overflow = computed(() => Math.max(0, required.value - available.value))
 
-const currentIndex = ref(0)
-const isPaused = ref(false)
-const pauseOnHover = ref(false)
-const previewAnnouncement = ref<UserAnnouncement | null>(null)
-let rotationTimer: ReturnType<typeof setInterval> | undefined
+const index = ref(0)
+const items = ref<UserAnnouncement[]>([])
+const current = computed(() => items.value[index.value])
+const summary = computed(() => {
+  const firstLine = current.value?.content.trim().split('\n', 1)[0]
+  if (!firstLine) return ''
+  const html = marked.parse(firstLine, { async: false })
+  const text = DOMPurify.sanitize(html, { ALLOWED_TAGS: [], RETURN_DOM_FRAGMENT: true })?.textContent?.trim()
+  if (!text || text === current.value.title) return ''
+  const chars = Array.from(text)
+  return chars.length > 36 ? chars.slice(0, 36).join('') + '…' : text
+})
 
-const tickerAnnouncements = computed(() => announcements.value
-  .filter((item) => item.ticker_enabled !== false)
-  .sort((a, b) => b.priority - a.priority || b.id - a.id))
-const currentAnnouncement = computed(() => tickerAnnouncements.value[currentIndex.value] ?? null)
-const unreadCount = computed(() => announcementStore.unreadCount)
+// The API already applies targeting and start times. Expire even a single static title locally.
+watch([() => store.headerAnnouncements, visibility], ([announcements], _, onCleanup) => {
+  let timer: ReturnType<typeof setTimeout>
+  function refresh() {
+    const now = Date.now()
+    items.value = announcements.filter(a => !a.ends_at || Date.parse(a.ends_at) > now)
+    if (index.value >= items.value.length) index.value = 0
+    const end = Math.min(...items.value.map(a => a.ends_at ? Date.parse(a.ends_at) : Infinity))
+    if (Number.isFinite(end)) timer = setTimeout(refresh, Math.min(end - now, 2_147_483_647))
+  }
+  refresh()
+  onCleanup(() => clearTimeout(timer))
+}, { immediate: true })
 
 function next() {
-  if (tickerAnnouncements.value.length < 2) return
-  currentIndex.value = (currentIndex.value + 1) % tickerAnnouncements.value.length
+  if (items.value.length > 1) index.value = (index.value + 1) % items.value.length
 }
-
-function previous() {
-  if (tickerAnnouncements.value.length < 2) return
-  currentIndex.value = (currentIndex.value - 1 + tickerAnnouncements.value.length) % tickerAnnouncements.value.length
-}
-
-function openAnnouncement() {
-  const announcement = currentAnnouncement.value
-  if (!announcement) return
-  previewAnnouncement.value = announcement
-  if (!announcement.read_at) {
-    void announcementStore.markAsRead(announcement.id)
-  }
-}
-
-function resetIndex() {
-  if (currentIndex.value >= tickerAnnouncements.value.length) currentIndex.value = 0
-}
-
-function startRotation() {
-  if (rotationTimer || tickerAnnouncements.value.length < 2) return
-  rotationTimer = setInterval(() => {
-    if (!isPaused.value && !pauseOnHover.value && !previewAnnouncement.value) next()
-  }, ROTATION_MS)
-}
-
-function stopRotation() {
-  if (rotationTimer) clearInterval(rotationTimer)
-  rotationTimer = undefined
-}
-
-watch(tickerAnnouncements, () => {
-  resetIndex()
-  stopRotation()
-  startRotation()
-}, { deep: true })
-
-onMounted(startRotation)
-onBeforeUnmount(stopRotation)
 </script>
 
 <style scoped>
-.announcement-ticker {
-  display: flex;
-  min-width: 0;
-  max-width: min(42vw, 360px);
-  align-items: center;
-  overflow: hidden;
-  border: 1px solid rgb(226 232 240 / 0.8);
-  border-radius: 8px;
-  background: rgb(248 250 252 / 0.8);
+.ticker { container-type: inline-size; }
+@container (min-width: 24rem) {
+  .ticker .rail { width: calc(100% - 1.5rem); }
 }
-
-.dark .announcement-ticker {
-  border-color: rgb(71 85 105 / 0.7);
-  background: rgb(30 41 59 / 0.65);
+@container (max-width: 16rem) {
+  .summary { display: none; }
 }
-
-.announcement-ticker__main {
-  display: flex;
-  position: relative;
-  min-width: 0;
-  flex: 1;
-  align-items: center;
-  gap: 0.45rem;
-  overflow: hidden;
-  padding: 0.4rem 0.55rem;
-  text-align: left;
+@container (max-width: 14rem) {
+  .tag { padding: .4rem; }
+  .tag span { display: none; }
 }
-
-.announcement-ticker__main:hover,
-.announcement-ticker__control:hover {
-  background: rgb(226 232 240 / 0.7);
+@container (max-width: 9rem) {
+  .rail { display: none; }
 }
-
-.dark .announcement-ticker__main:hover,
-.dark .announcement-ticker__control:hover {
-  background: rgb(51 65 85 / 0.75);
-}
-
-.announcement-ticker__title {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: rgb(51 65 85);
-}
-
-.dark .announcement-ticker__title {
-  color: rgb(226 232 240);
-}
-
-.announcement-ticker__dot {
-  width: 0.4rem;
-  height: 0.4rem;
-  flex: 0 0 auto;
-  border-radius: 9999px;
-  background: rgb(239 68 68);
-}
-
-.announcement-ticker__controls {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  border-left: 1px solid rgb(226 232 240 / 0.8);
-}
-
-.dark .announcement-ticker__controls {
-  border-left-color: rgb(71 85 105 / 0.7);
-}
-
-.announcement-ticker__control {
-  display: flex;
-  width: 1.65rem;
-  height: 2rem;
-  align-items: center;
-  justify-content: center;
-  color: rgb(100 116 139);
-}
-
-.announcement-ticker__count {
-  min-width: 2.2rem;
-  text-align: center;
-  font-size: 0.65rem;
-  color: rgb(100 116 139);
-}
-
-@media (max-width: 767px) {
-  .announcement-ticker {
-    max-width: 2.25rem;
-    border-color: transparent;
-    background: transparent;
+@media (prefers-reduced-motion: no-preference) {
+  .moving { animation: pan var(--duration) linear forwards; }
+  .moving.single { animation-iteration-count: infinite; }
+  .rail:hover .moving, .rail:focus-visible .moving, .paused { animation-play-state: paused; }
+  @keyframes pan {
+    0%, 16% { transform: translateX(0); }
+    84%, 100% { transform: translateX(var(--distance)); }
   }
 
-  .announcement-ticker__main {
-    width: 2.25rem;
-    flex: 0 0 2.25rem;
-    justify-content: center;
-    padding: 0;
-  }
-
-  .announcement-ticker__title,
-  .announcement-ticker__controls {
-    display: none;
-  }
-
-  .announcement-ticker__dot {
-    position: absolute;
-    top: 0.25rem;
-    right: 0.25rem;
-  }
+  .slide-enter-active, .slide-leave-active { transition: translate .22s ease, opacity .22s ease; }
+  .slide-leave-active { position: absolute; top: 0; }
+  .slide-enter-from { translate: 0 100%; opacity: 0; }
+  .slide-leave-to { translate: 0 -100%; opacity: 0; }
 }
 </style>

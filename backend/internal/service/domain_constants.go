@@ -598,6 +598,7 @@ const (
 	// stays the authenticated Sub2API content proxy. Default false.
 	SettingKeyGrokVideoSourceURLEnabled            = "grok_video_source_url_enabled"
 	SettingKeyOpenAI409OmitEncryptedHistoryEnabled = "openai_409_omit_encrypted_history_enabled"
+	SettingKeyOpenAISameUserContinuationEnabled    = "openai_same_user_continuation_enabled"
 	SettingKeyOpenAI400OmitEncryptedHistoryEnabled = "openai_400_omit_encrypted_history_enabled"
 
 	// SettingKeyAvailableChannelsEnabled is a DB-backed soft switch for the "Available Channels"
@@ -626,6 +627,14 @@ const (
 	// and the header entry is hidden. Defaults to false (opt-in feature).
 	SettingKeyModelPlazaEnabled = "model_plaza_enabled"
 
+	// SettingKeyModelPlazaMode selects the group (v1) or model (v2) view only.
+	SettingKeyModelPlazaMode = "model_plaza_mode"
+	ModelPlazaModeV1         = "v1"
+	ModelPlazaModeV2         = "v2"
+
+	// The plaza may publish aggregate performance to its viewers only by explicit opt-in.
+	SettingKeyModelPlazaPerformanceEnabled = "model_plaza_performance_enabled"
+
 	// SettingKeyModelPlazaRequireAuth controls whether the Model Plaza page requires a
 	// logged-in user. When false the page is public and anonymous visitors see only
 	// non-exclusive groups.
@@ -633,9 +642,11 @@ const (
 
 	// SettingKeyModelPlazaDescription stores the Markdown blurb rendered at the top of
 	// the Model Plaza page (global pricing notes, exchange rate, promotions, ...).
-	SettingKeyModelPlazaDescription  = "model_plaza_description"
-	SettingKeyModelPlazaUSDToCNYRate = "model_plaza_usd_to_cny_rate"
-	SettingKeyModelPlazaCurrency     = "model_plaza_currency"
+	SettingKeyModelPlazaDescription    = "model_plaza_description"
+	SettingKeyModelPlazaUSDToCNYRate   = "model_plaza_usd_to_cny_rate"
+	SettingKeyModelPlazaCurrency       = "model_plaza_currency"
+	SettingKeyPublicTransitEnabled     = "public_transit_enabled"
+	SettingKeyPublicTransitPageEnabled = "public_transit_page_enabled"
 
 	// SettingKeyPluginManagementEnabled controls sidebar visibility only; it does
 	// not stop or otherwise change already loaded plugin runtimes.

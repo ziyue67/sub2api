@@ -171,6 +171,11 @@ func (f *platformScopedSchedulerCache) GetSnapshot(_ context.Context, bucket ser
 
 func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) *compositePoolMessagesHarness {
 	t.Helper()
+	return newCompositePoolMessagesHarnessWithSettings(t, accounts, nil)
+}
+
+func newCompositePoolMessagesHarnessWithSettings(t *testing.T, accounts []*service.Account, settings *service.SettingService) *compositePoolMessagesHarness {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 
 	groupID := int64(41011)
@@ -199,7 +204,7 @@ func newCompositePoolMessagesHarness(t *testing.T, accounts []*service.Account) 
 		billingService,
 		nil, nil, nil, // rateLimitService / billingCacheService / identityService
 		gwUpstream, // httpUpstream：generic Forward / CountTokens 假上游
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
+		nil, nil, nil, nil, nil, settings, nil, nil, nil, nil, nil, nil,
 	)
 
 	openAIGatewayService := service.NewOpenAIGatewayService(

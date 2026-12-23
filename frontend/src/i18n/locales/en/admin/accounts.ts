@@ -1,6 +1,24 @@
 export default {
 
     accounts: {
+      streamOnly: 'Streaming requests only',
+      streamOnlyHint: 'This account will not receive non-streaming requests.',
+      antiDistillation: {
+        title: 'Account anti-distillation protection',
+        rule: 'When enabled, pause new non-streaming requests to this account when at least 18 of the last 20 valid non-streaming requests have zero cache reads.',
+        signalHint: 'Only valid non-streaming requests with observed cache usage count toward this threshold.',
+        enable: 'Enable account protection',
+        pauseMinutes: 'Pause duration (minutes)',
+        minutesHint: 'Enter a whole number from 1 to 1440. The default is 5 minutes.',
+        invalidMinutes: 'Enter a whole number from 1 to 1440.',
+        scopeHint: 'This setting applies only to this account; group protection remains independent.',
+        saveHint: 'Settings are saved separately from the account form.',
+        loadFailed: 'Could not load account protection settings.',
+        retry: 'Retry',
+        saveFailed: 'Could not save account protection settings.',
+        save: 'Save protection settings',
+        saved: 'Account protection settings saved.'
+      },
       costGuard: {
   "title": "Upstream declared rate guard",
   "hint": "Compare this Sub2API account’s declared effective multiplier (including peak periods) with your explicit ceiling. Off by default; never falls back to the account accounting multiplier.",
@@ -1180,6 +1198,11 @@ export default {
         responsesMode: 'Responses API support',
         responsesModeDesc:
           'Only applies to the OpenAI API Key text forwarding path. Auto follows probe results; force modes override probing.',
+        responsesModeFollowInbound: 'Match inbound protocol',
+        responsesFollowInboundHint: 'Chat and Responses each use their native upstream endpoint. Check that both endpoints and the required tools are supported. Model-specific protocol rules take precedence.',
+        applyAzureHeaders: 'Apply Azure header setting to selected accounts',
+        azureResponseHeaders: 'Forward Azure response headers',
+        azureResponseHeadersDesc: 'Forward only Azure request ID, region, model, offer type, streaming and moderation headers supplied by the upstream. Global exclusions still apply.',
         responsesModeAuto: 'Auto',
         responsesModeForceResponses: 'Force Responses',
         responsesModeForceChatCompletions: 'Force Chat Completions',
@@ -1194,7 +1217,7 @@ export default {
         imageSizeTiersAtLeastOne: 'Keep at least one tier',
         endpointCapabilities: 'Endpoint capabilities',
         endpointCapabilitiesDesc:
-          'Used by account routing. The text endpoint follows the Responses API support setting above and is shown as Responses, Chat Completions, or auto mode; Embeddings independently controls /v1/embeddings.',
+          'The text endpoint follows the Responses API support setting above. Embeddings controls /v1/embeddings independently.',
         capabilityResponses: 'Responses',
         capabilityTextAuto: 'Responses / Chat Completions (Auto)',
         capabilityResponsesAuto: 'Responses (auto probe)',
@@ -1250,6 +1273,7 @@ export default {
         codexImageToolBadgeBlock: 'Client image tools stripped',
         codexVideoReadBridge: 'Codex video bridge',
         codexVideoReadBridgeDesc: 'Direct OpenAI OAuth accounts require a chatgpt_account_id. Non-streaming video_read requests stage the MP4 and upload it upstream. Account settings take priority over channel and global settings.',
+        codexVideoReadBridgeApiKeyDesc: 'Controls upstream /v1/files staging and non-streaming /v1/responses video_read relay for OpenAI API Key accounts. The upstream must support video_read. API Key accounts stay disabled unless explicitly enabled here.',
         codexVideoReadBridgeInherit: 'Use channel or global',
         codexVideoReadBridgeEnabled: 'Enable',
         codexVideoReadBridgeDisabled: 'Disable',

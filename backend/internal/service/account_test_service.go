@@ -395,9 +395,9 @@ func createClaudeAccountTestPayload(account *Account, modelID string) (map[strin
 	return createTestPayload(modelID)
 }
 
-func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken string) {
+func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken, requestModel string) error {
 	if req == nil || account == nil {
-		return
+		return nil
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
@@ -431,7 +431,24 @@ func applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToke
 		applyAnthropicClaudeCodeMimicHeaders(req.Header, claude.DefaultUserAgent())
 	}
 
+	// Test the betas actually requested by the probe. As in Forward, policy
+	// matches the original model and account-level overrides are applied last.
+	header := req.Header.Get("anthropic-beta")
+	if header != "" && account.Platform == PlatformAnthropic && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		policy := evaluateAnthropicBetaPolicy(req.Context(), s.settingService, header, account, requestModel)
+		if policy.blockErr != nil {
+			return policy.blockErr
+		}
+		if filtered := stripBetaTokensWithSet(header, mergeDropSets(policy.filterSet)); filtered != "" {
+			req.Header.Set("anthropic-beta", filtered)
+		} else {
+			req.Header.Del("anthropic-beta")
+		}
+	}
+
+	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverridesWithContext(req.Context(), req.Header)
+	return nil
 }
 
 // TestAccountConnection tests an account's connection by sending a test request.
@@ -798,6 +815,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		testModelID = claude.DefaultTestModel
 	}
 
+	requestModel := testModelID
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
 		testModelID = account.GetMappedModel(testModelID)
@@ -871,7 +889,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create request")
 	}
 
-	applyClaudeAccountTestHeaders(req, account, authToken)
+	if err := s.applyClaudeAccountTestHeaders(req, account, authToken, requestModel); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
+	}
 
 	// Get proxy URL
 	proxyURL := ""
@@ -1134,7 +1154,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	// /responses wire and does NOT apply the legacy compact-only mapping
 	// (post-#5641 semantics: compact_model_mapping is /responses/compact-only).
 	testModelID = account.GetMappedModel(testModelID)
+	account = openAIAccountForModelProtocol(account, testModelID)
 	if mode == AccountTestModeCompact {
+		if openAIModelProtocolOverride(account) == "chat_completions" {
+			return s.sendErrorAndEnd(c, "This model does not support the Responses compact endpoint")
+		}
 		return s.testOpenAICompactConnection(c, account, testModelID)
 	}
 
@@ -3510,16 +3534,25 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 	seenJSON := false
 	seenFinish := false
 	upstreamModel := ""
+	seenText := false
+	complete := func() error {
+		if upstreamModel != "" {
+			s.sendEvent(c, TestEvent{Type: "upstream_model", UpstreamModel: upstreamModel})
+		}
+		if !seenText {
+			return s.sendErrorAndEnd(c, "Chat Completions test finished without text output")
+		}
+		s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				if seenFinish {
-					s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-					s.sendEvent(c, TestEvent{Type: "upstream_model", UpstreamModel: upstreamModel})
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					return complete()
 				}
 				if seenJSON {
 					return s.sendErrorAndEnd(c, "Chat Completions stream from /v1/chat/completions ended before [DONE]")
@@ -3540,10 +3573,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			if modelTraceRequested(c.Request.Context()) && !seenFinish {
 				return s.sendErrorAndEnd(c, "ModelTrace generation ended without a finish reason")
 			}
-			s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-			s.sendEvent(c, TestEvent{Type: "upstream_model", UpstreamModel: upstreamModel})
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			return complete()
 		}
 
 		normalized, normalizeErr := normalizeMistralChatResponse(account, []byte(jsonStr), false)
@@ -3579,12 +3609,14 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			if delta, ok := choice["delta"].(map[string]any); ok {
 				if text, ok := delta["content"].(string); ok && text != "" {
 					accountTestContent(c, text)
+					seenText = seenText || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
-			if message, ok := choice["message"].(map[string]any); ok {
+			if message, ok := choice["message"].(map[string]any); ok && !seenText {
 				if text, ok := message["content"].(string); ok && text != "" {
 					accountTestContent(c, text)
+					seenText = strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
@@ -3609,10 +3641,12 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 	usage := startPelicanTestStream(c, "openai")
 	seenCompleted := false
 	upstreamModel := ""
+	seenText := false
+	var doneText, itemText strings.Builder
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				if seenCompleted {
 					if upstreamModel != "" {
@@ -3664,43 +3698,41 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 			// OpenAI Responses API uses "delta" field for text content
 			if delta, ok := data["delta"].(string); ok && delta != "" {
 				accountTestContent(c, delta)
+				seenText = seenText || strings.TrimSpace(delta) != ""
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
-		case "response.refusal.delta", "response.refusal.done", "response.incomplete":
-			if isOAuth429Execution(c.Request.Context()) {
-				return s.sendErrorAndEnd(c, "Independent test answer incomplete")
+		case "response.output_text.done":
+			if text, ok := data["text"].(string); ok && !seenText {
+				_, _ = doneText.WriteString(text)
 			}
-			if eventType == "response.incomplete" && isCialloRequest(c.Request.Context()) {
-				return s.sendErrorAndEnd(c, "Ciallo generation incomplete")
+		case "response.output_item.done":
+			if !seenText && doneText.Len() == 0 {
+				_, _ = itemText.WriteString(extractOpenAIResponsesCompletedText(map[string]any{"output": []any{data["item"]}}))
 			}
 		case "response.completed", "response.done":
-			if upstreamModel != "" {
-				s.sendEvent(c, TestEvent{Type: "upstream_model", UpstreamModel: upstreamModel})
+			response, _ := data["response"].(map[string]any)
+			switch response["status"] {
+			case "failed", "cancelled", "incomplete":
+				return s.sendErrorAndEnd(c, "Responses test ended without a successful completion")
 			}
-			if isOAuth429Execution(c.Request.Context()) {
-				status := gjson.Get(jsonStr, "response.status").String()
-				refusal := gjson.Get(jsonStr, "response.output.#.content.#(type==\"refusal\").type")
-				var refused bool
-				for _, item := range refusal.Array() {
-					if item.String() == "refusal" {
-						refused = true
-						break
-					}
+			// Compatible endpoints sometimes send the full answer only at
+			// completion. Never echo a terminal copy of streamed text.
+			if !seenText {
+				text, _ := response["output_text"].(string)
+				if strings.TrimSpace(text) == "" {
+					text = extractOpenAIResponsesCompletedText(response)
 				}
-				normal := status == "completed" || status == "" && eventType == "response.completed"
-				confirmOAuth429Answer(c.Request.Context(), normal && !refused && gjson.Get(jsonStr, "response.incomplete_details").Type == gjson.Null && gjson.Get(jsonStr, "response.error").Type == gjson.Null)
-			}
-			if isCialloRequest(c.Request.Context()) {
-				if obj, ok := data["response"].(map[string]any); ok && (obj["incomplete_details"] != nil || (obj["status"] != nil && obj["status"] != "completed")) {
-					return s.sendErrorAndEnd(c, "Ciallo generation incomplete")
+				if strings.TrimSpace(text) == "" {
+					text = doneText.String()
 				}
-			}
-			if modelTraceRequested(c.Request.Context()) {
-				if responseData, ok := data["response"].(map[string]any); ok {
-					if status, _ := responseData["status"].(string); status != "" && status != "completed" {
-						return s.sendErrorAndEnd(c, "ModelTrace generation did not finish normally")
-					}
+				if strings.TrimSpace(text) == "" {
+					text = itemText.String()
 				}
+				if strings.TrimSpace(text) == "" {
+					return s.sendErrorAndEnd(c, "Responses test finished without text output")
+				}
+				accountTestContent(c, text)
+				s.sendEvent(c, TestEvent{Type: "content", Text: text})
 			}
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil

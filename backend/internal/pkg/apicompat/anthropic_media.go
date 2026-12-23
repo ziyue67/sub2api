@@ -179,6 +179,11 @@ func responsesMediaPartToAnthropicBlock(part ResponsesContentPart, opts Response
 	if opts.PreserveFileIDs && part.FileID != "" {
 		return &AnthropicContentBlock{Type: blockType, Source: &AnthropicImageSource{Type: "file", FileID: part.FileID}}, nil
 	}
+	if (!opts.StrictMedia || opts.AllowImageURLs) && part.Type == "input_image" && !strings.HasPrefix(strings.TrimSpace(uri), "data:") {
+		if source := responsesImageSource(uri); source != nil {
+			return &AnthropicContentBlock{Type: "image", Source: source}, nil
+		}
+	}
 	if opts.StrictMedia {
 		return dataURIToAnthropicMediaBlock(uri)
 	}

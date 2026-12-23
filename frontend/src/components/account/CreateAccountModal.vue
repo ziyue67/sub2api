@@ -85,6 +85,14 @@
         ></textarea>
         <p class="input-hint">{{ t('admin.accounts.notesHint') }}</p>
       </div>
+      <div class="flex items-start justify-between gap-4">
+        <div>
+          <label class="input-label">{{ t('admin.accounts.streamOnly') }}</label>
+          <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountAntiDistillation" :user-id="authStore.user?.id" />
+          <p class="input-hint">{{ t('admin.accounts.streamOnlyHint') }}</p>
+        </div>
+        <Toggle data-testid="create-stream-only" :aria-label="t('admin.accounts.streamOnly')" v-model="form.stream_only" />
+      </div>
 
       <!-- Platform Selection - Segmented Control Style -->
       <div class="account-platform-picker">
@@ -306,6 +314,11 @@
         </div>
       </div>
 
+      <div v-if="form.platform === 'gateway' && authStore.isAdmin && !props.mediaKind" class="rounded-lg border border-primary-200 p-3 text-sm dark:border-primary-800">
+        <button type="button" class="btn btn-secondary" data-testid="open-upstream-pool" @click="openUpstreamPool">{{ t('upstreamPools.switchToPool') }}</button>
+        <UpstreamPoolNotice :user-id="authStore.user?.id" />
+        <p class="mt-2 text-gray-500">{{ t('upstreamPools.switchHint') }}</p>
+      </div>
       <GatewayAccountFields v-if="form.platform === 'gateway'" v-model:kind="gatewayKind" v-model:base-url="gatewayBaseUrl"
         v-model:api-key="gatewayApiKey" v-model:probe="upstreamBillingAutoProbeEnabled" />
       <GatewayModelSettings v-if="form.platform === 'gateway'" v-model:models="allowedModels" v-model:mappings="modelMappings"
@@ -4289,6 +4302,7 @@
       <CodexVideoReadSettings
         v-if="showVideoSettings"
         :user-id="authStore.user?.id"
+        :api-key="form.type === 'apikey'"
         v-model:mode="videoMode"
         v-model:audio="videoAudio"
         scope="create"
@@ -4356,16 +4370,20 @@
         v-if="form.platform === 'openai' && accountCategory === 'apikey'"
         class="space-y-4 border-t border-gray-200 pt-4 dark:border-dark-600"
       >
-        <div class="flex items-center justify-between gap-4">
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <label class="input-label mb-0">{{ t('admin.accounts.openai.responsesMode') }}</label>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="input-label mb-0">{{ t('admin.accounts.openai.responsesMode') }}</span>
+              <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.openaiFollowInbound" :user-id="authStore.user?.id" />
+            </div>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.responsesModeDesc') }}
             </p>
           </div>
-          <div class="w-56">
+          <div class="w-full sm:w-64 sm:shrink-0">
             <Select
               v-model="openAIResponsesMode"
+              :aria-label="t('admin.accounts.openai.responsesMode')"
               :options="openAIResponsesModeOptions"
               :disabled="!openAITextGenerationCapabilityEnabled"
               data-testid="openai-responses-mode-select"
@@ -4379,6 +4397,10 @@
         >
           {{ t('admin.accounts.openai.responsesModeTextDisabledHint') }}
         </p>
+        <p v-if="openAIResponsesMode === 'follow_inbound'" class="text-xs text-gray-600 dark:text-gray-300">
+          {{ t('admin.accounts.openai.responsesFollowInboundHint') }}
+        </p>
+        <OpenAIAzureResponseHeaders v-model="openAIAzureHeaders" :user-id="authStore.user?.id" />
         <div>
           <label class="input-label mb-2 block">{{ t('admin.accounts.openai.endpointCapabilities') }}</label>
           <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -4952,6 +4974,8 @@ import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import MatureProviderImport, { type ProviderSelection } from './MatureProviderImport.vue'
 import GatewayAccountFields from './GatewayAccountFields.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import OpenAIAzureResponseHeaders from './OpenAIAzureResponseHeaders.vue'
+import UpstreamPoolNotice from './UpstreamPoolNotice.vue'
 import OpenAIProxySettings from '@/components/account/OpenAIProxySettings.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import UpstreamRequestIdHeaderField from '@/components/account/UpstreamRequestIdHeaderField.vue'
@@ -5152,6 +5176,7 @@ const props = defineProps<Props>()
 const emit = defineEmits<{
   close: []
   'retry-proxies': []
+  'start-pool': [seed: { kind: 'sub2api' | 'new_api'; name: string; url: string; key: string; concurrency: number; groups: number[]; models: string[] }]
   created: []
 }>()
 
@@ -5751,6 +5776,7 @@ const ignoreDefaultTierDowngrade = computed<boolean>(() =>
 const openAILongContextBillingTouched = ref(false)
 const openAIResponseTierBillingEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
+const openAIAzureHeaders = ref(false)
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 // Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
 const openAIImagesUrlToB64JsonEnabled = ref(false)
@@ -5764,8 +5790,9 @@ const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
 const videoMode = ref<VideoReadMode>('inherit')
 const videoAudio = ref(false)
-const showVideoSettings = computed(() => form.platform === 'openai' && form.type === 'oauth'
-  && !isOpenAIBPSOAuth.value && !openaiPassthroughEnabled.value)
+const showVideoSettings = computed(() => form.platform === 'openai' && (
+  form.type === 'apikey' || (form.type === 'oauth' && !isOpenAIBPSOAuth.value && !openaiPassthroughEnabled.value)
+))
 
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const codexFingerprintMode = ref<CodexFingerprintMode>('off')
@@ -5871,10 +5898,14 @@ const openAICompactModeOptions = computed(() => [
 ])
 const openAIResponsesModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.responsesModeAuto') },
+  { value: 'follow_inbound', label: t('admin.accounts.openai.responsesModeFollowInbound') },
   { value: 'force_responses', label: t('admin.accounts.openai.responsesModeForceResponses') },
   { value: 'force_chat_completions', label: t('admin.accounts.openai.responsesModeForceChatCompletions') }
 ])
 const openAITextEndpointCapabilityLabel = computed(() => {
+  if (openAIResponsesMode.value === 'follow_inbound') {
+    return t('admin.accounts.openai.responsesModeFollowInbound')
+  }
   if (openAIResponsesMode.value === 'force_responses') {
     return t('admin.accounts.openai.capabilityResponses')
   }
@@ -6129,6 +6160,7 @@ const form = reactive({
   priority: 1,
   rate_multiplier: 1,
   group_ids: [] as number[],
+  stream_only: false,
   expires_at: null as number | null
 })
 
@@ -6352,6 +6384,7 @@ watch(
     // 避免上一平台的配置行被提交到新平台账号
     headerOverrideEnabled.value = false
     headerOverrideRows.value = []
+    openAIAzureHeaders.value = false
     openAIImagesUrlToB64JsonEnabled.value = false
     openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
     grokOAuthCustomBaseUrlEnabled.value = false
@@ -6374,6 +6407,9 @@ watch(
       codexCLIOnlyEnabled.value = false
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
+      videoMode.value = category === 'apikey' && platform === 'openai' ? 'disabled' : 'inherit'
+      videoAudio.value = false
+    } else if (platform === 'openai') {
       videoMode.value = 'inherit'
       videoAudio.value = false
     }
@@ -6751,6 +6787,7 @@ async function runChannelCreation<T>(kind: string, payload: unknown, operation: 
  return result
 }
 function createAccountWithUpstream(payload: CreateAccountRequest) {
+ payload = { ...payload, stream_only: form.stream_only }
  if (providerImportMode.value && payload.type === 'apikey' && providerSelection.value) {
    const credentials = { ...payload.credentials }
    delete credentials.api_key
@@ -6848,6 +6885,7 @@ const resetForm = () => {
   autoBPS.reset()
   twoFABusy.value = false
   form.name = ''
+  form.stream_only = false
   openAIRequestTimezone.value = 'Asia/Singapore'
   extraImageModels.value = ''
   extraImageModelPrefixes.value = ''
@@ -6929,6 +6967,7 @@ const resetForm = () => {
   openAIResponseTierBillingEnabled.value = false
   openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
   openAICompactMode.value = 'auto'
+  openAIAzureHeaders.value = false
   openAIResponsesMode.value = 'auto'
   openAIEndpointCapabilities.value = ['chat_completions', 'embeddings']
   openaiOAuthResponsesWebSocketV2Mode.value = OPENAI_WS_MODE_OFF
@@ -6999,6 +7038,13 @@ const resetForm = () => {
   antigravityMixedChannelConfirmed.value = false
   upstreamModelsPreviewed.value = false
   clearMixedChannelDialog()
+}
+
+function openUpstreamPool() {
+  emit('start-pool', {
+    kind: gatewayKind.value, name: form.name.trim(), url: gatewayBaseUrl.value.trim(),
+    key: gatewayApiKey.value.trim(), concurrency: form.concurrency, groups: [...form.group_ids], models: [...allowedModels.value]
+  })
 }
 
 const handleClose = () => {
@@ -7100,7 +7146,8 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     delete extra.codex_request_compression
   }
   if (showVideoSettings.value) {
-    writeVideoReadMode(extra, videoMode.value)
+    if (form.type === 'apikey' && videoMode.value === 'disabled') writeVideoReadMode(extra, 'inherit')
+    else writeVideoReadMode(extra, videoMode.value)
     if (videoAudio.value) extra.codex_video_read_audio = true
   }
   // 收敛是显式 opt-in：off 即默认值，不落键；device/session/full 必须显式写入，
@@ -7124,6 +7171,11 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
     extra.openai_responses_mode = openAIResponsesMode.value
   } else {
     delete extra.openai_responses_mode
+  }
+  if (accountCategory.value === 'apikey' && openAIAzureHeaders.value) {
+    extra.openai_azure_response_headers = true
+  } else {
+    delete extra.openai_azure_response_headers
   }
   if (accountCategory.value === 'apikey' && openAIImagesUrlToB64JsonEnabled.value) {
     extra.images_url_to_b64_json = true

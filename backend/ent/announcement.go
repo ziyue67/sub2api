@@ -31,6 +31,8 @@ type Announcement struct {
 	TickerEnabled bool `json:"ticker_enabled,omitempty"`
 	// 轮播优先级，数值越大越靠前
 	Priority int `json:"priority,omitempty"`
+	// 顶部滚动展示
+	ShowInHeader bool `json:"show_in_header,omitempty"`
 	// 展示条件（JSON 规则）
 	Targeting domain.AnnouncementTargeting `json:"targeting,omitempty"`
 	// 开始展示时间（为空表示立即生效）
@@ -76,7 +78,7 @@ func (*Announcement) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case announcement.FieldTargeting:
 			values[i] = new([]byte)
-		case announcement.FieldTickerEnabled:
+		case announcement.FieldTickerEnabled, announcement.FieldShowInHeader:
 			values[i] = new(sql.NullBool)
 		case announcement.FieldID, announcement.FieldPriority, announcement.FieldCreatedBy, announcement.FieldUpdatedBy:
 			values[i] = new(sql.NullInt64)
@@ -140,6 +142,12 @@ func (_m *Announcement) assignValues(columns []string, values []any) error {
 				return fmt.Errorf("unexpected type %T for field priority", values[i])
 			} else if value.Valid {
 				_m.Priority = int(value.Int64)
+			}
+		case announcement.FieldShowInHeader:
+			if value, ok := values[i].(*sql.NullBool); !ok {
+				return fmt.Errorf("unexpected type %T for field show_in_header", values[i])
+			} else if value.Valid {
+				_m.ShowInHeader = value.Bool
 			}
 		case announcement.FieldTargeting:
 			if value, ok := values[i].(*[]byte); !ok {
@@ -247,6 +255,9 @@ func (_m *Announcement) String() string {
 	builder.WriteString(", ")
 	builder.WriteString("priority=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Priority))
+	builder.WriteString(", ")
+	builder.WriteString("show_in_header=")
+	builder.WriteString(fmt.Sprintf("%v", _m.ShowInHeader))
 	builder.WriteString(", ")
 	builder.WriteString("targeting=")
 	builder.WriteString(fmt.Sprintf("%v", _m.Targeting))

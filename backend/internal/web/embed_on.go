@@ -35,6 +35,11 @@ type PublicSettingsProvider interface {
 	GetPublicSettingsForInjection(ctx context.Context) (any, error)
 }
 
+type PublicTransitPageSettingsProvider interface {
+	PublicSettingsProvider
+	GetPublicTransitRuntime(ctx context.Context) service.PublicTransitRuntime
+}
+
 // FrontendServer serves the embedded frontend with settings injection
 type FrontendServer struct {
 	distFS      fs.FS
@@ -95,13 +100,27 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
+		if strings.TrimRight(path, "/") == service.PublicTransitPagePath {
+			c.Header("Cache-Control", "no-store")
+			if !s.publicTransitPageEnabled(c.Request.Context()) {
+				c.AbortWithStatus(http.StatusNotFound)
+				return
+			}
+			// Do not expose the general SPA config or use its shared HTML cache.
+			config := []byte(`{"public_transit_enabled":true,"public_transit_page_enabled":true}`)
+			page := replaceNoncePlaceholder(s.injectSettings(config), middleware.GetNonceFromContext(c))
+			c.Data(http.StatusOK, "text/html; charset=utf-8", page)
+			c.Abort()
+			return
+		}
+
 		cleanPath := strings.TrimPrefix(path, "/")
 		if cleanPath == "" {
 			cleanPath = "index.html"
 		}
 
-		// For index.html or SPA routes, serve with injected settings
-		if cleanPath == "index.html" || !s.fileExists(cleanPath) {
+		// For index.html, always serve with injected settings
+		if cleanPath == "index.html" {
 			s.serveIndexHTML(c)
 			return
 		}
@@ -111,11 +130,33 @@ func (s *FrontendServer) Middleware() gin.HandlerFunc {
 			return
 		}
 
+		// Missing embedded files: return 404 + no-store for /assets/* so version
+		// transitions never serve or cache index.html as a JS/CSS bundle.
+		if !s.fileExists(cleanPath) {
+			if isEmbeddedAssetPath(cleanPath) {
+				serveMissingAsset(c)
+				return
+			}
+			s.serveIndexHTML(c)
+			return
+		}
+
 		// Serve static files normally (hashed assets get long-lived cache headers)
 		applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
 		s.fileServer.ServeHTTP(c.Writer, c.Request)
 		c.Abort()
 	}
+}
+
+func (s *FrontendServer) publicTransitPageEnabled(ctx context.Context) bool {
+	if s == nil || s.settings == nil {
+		return false
+	}
+	provider, ok := s.settings.(PublicTransitPageSettingsProvider)
+	if !ok {
+		return false
+	}
+	return provider.GetPublicTransitRuntime(ctx).PageEnabled
 }
 
 func (s *FrontendServer) fileExists(path string) bool {
@@ -327,6 +368,10 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
+		if strings.TrimRight(path, "/") == service.PublicTransitPagePath {
+			c.AbortWithStatus(http.StatusNotFound)
+			return
+		}
 
 		if shouldBypassEmbeddedFrontend(path) {
 			c.Next()
@@ -338,20 +383,32 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 			cleanPath = "index.html"
 		}
 
-		if file, err := distFS.Open(cleanPath); err == nil {
-			_ = file.Close()
-			// Try local override first
+		if cleanPath != "index.html" {
 			if tryServeOverrideFile(c, overrideDir, cleanPath) {
 				return
 			}
+		}
+
+		if file, err := distFS.Open(cleanPath); err == nil {
+			_ = file.Close()
 			applyStaticAssetCacheHeaders(c.Writer.Header(), cleanPath)
 			fileServer.ServeHTTP(c.Writer, c.Request)
 			c.Abort()
 			return
 		}
 
+		if cleanPath != "index.html" && isEmbeddedAssetPath(cleanPath) {
+			serveMissingAsset(c)
+			return
+		}
 		serveIndexHTML(c, distFS)
 	}
+}
+
+func serveMissingAsset(c *gin.Context) {
+	c.Header("Cache-Control", missingAssetCacheControl)
+	c.String(http.StatusNotFound, "asset not found")
+	c.Abort()
 }
 
 // tryServeOverrideFile is a standalone version of tryServeOverride for legacy usage.
@@ -375,9 +432,9 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		trimmed == "/.well-known/oauth-protected-resource" ||
 		trimmed == "/.well-known/oauth-protected-resource/api/v1/mcp" ||
 		trimmed == "/.well-known/oauth-authorization-server" ||
+		trimmed == service.PublicTransitWellKnownPath ||
 		strings.HasPrefix(trimmed, "/v1/") ||
 		strings.HasPrefix(trimmed, "/v1beta/") ||
-		strings.HasPrefix(trimmed, "/v3/") ||
 		strings.HasPrefix(trimmed, "/backend-api/") ||
 		strings.HasPrefix(trimmed, "/antigravity/") ||
 		strings.HasPrefix(trimmed, "/setup/") ||

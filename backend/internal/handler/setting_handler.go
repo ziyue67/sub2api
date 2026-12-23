@@ -123,8 +123,11 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		PelicanShowcaseEnabled:   settings.PelicanShowcaseEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
 		APIKeyMultiGroupEnabled:  settings.APIKeyMultiGroupEnabled,
+		PublicTransitEnabled:     settings.PublicTransitEnabled,
+		PublicTransitPageEnabled: settings.PublicTransitPageEnabled,
 
 		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
+		ModelPlazaMode:          settings.ModelPlazaMode,
 		ModelPlazaRequireAuth:   settings.ModelPlazaRequireAuth,
 		PluginManagementEnabled: settings.PluginManagementEnabled,
 

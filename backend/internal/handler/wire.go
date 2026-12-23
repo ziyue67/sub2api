@@ -127,6 +127,14 @@ func ProvideAdminHandlers(
 	}
 }
 
+// ProvideSupportTicketHandler builds the ticket handler with the AI
+// pre-review engine wired into its admin re-review endpoint.
+func ProvideSupportTicketHandler(svc *service.SupportTicketService, review *service.SupportTicketAIReviewService) *SupportTicketHandler {
+	h := NewSupportTicketHandler(svc)
+	h.SetAIReviewService(review)
+	return h
+}
+
 func ProvideGatewayHandler(
 	gatewayService *service.GatewayService,
 	openAIGatewayService *service.OpenAIGatewayService,
@@ -273,6 +281,7 @@ func ProvideHandlers(
 	promptFavoriteHandler *PromptFavoriteHandler,
 	teamHandler *TeamHandler,
 	subsiteHandler *SubsiteHandler,
+	publicTransitHandler *PublicTransitHandler,
 	_ *service.IdempotencyCoordinator,
 	_ *service.IdempotencyCleanupService,
 	_ *service.OpenAIQuotaAutoResetService,
@@ -315,6 +324,7 @@ func ProvideHandlers(
 		PromptFavorite:   promptFavoriteHandler,
 		Team:             teamHandler,
 		Subsite:          subsiteHandler,
+		PublicTransit:    publicTransitHandler,
 	}
 }
 
@@ -350,7 +360,7 @@ var ProviderSet = wire.NewSet(
 	NewAvailableChannelHandler,
 	NewModelSquareHandler,
 	NewPelicanShowcaseHandler,
-	NewSupportTicketHandler,
+	ProvideSupportTicketHandler,
 	NewModelPlazaHandler,
 	NewAsyncImageHandler,
 	ProvideBatchImageHandler,
@@ -358,6 +368,7 @@ var ProviderSet = wire.NewSet(
 	NewCanvasHandler,
 	NewStudioBridgeHandler,
 	NewPromptFavoriteHandler,
+	NewPublicTransitHandler,
 
 	// Admin handlers
 	admin.NewDashboardHandler,

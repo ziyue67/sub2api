@@ -96,7 +96,7 @@ function onVisibilityChange() {
       console.warn('Failed to refresh user after returning to the app:', error)
     })
     void claimLotteryInvitation()
-    announcementStore.fetchAnnouncements()
+    announcementStore.fetchAnnouncements(false, 60_000)
     supportTicketStore.refresh()
   }
 }

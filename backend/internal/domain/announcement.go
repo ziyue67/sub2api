@@ -315,6 +315,7 @@ type Announcement struct {
 	Status        string
 	NotifyMode    string
 	TickerEnabled bool
+	ShowInHeader  bool
 	Priority      int
 	Targeting     AnnouncementTargeting
 	StartsAt      *time.Time

@@ -6,7 +6,7 @@
           :aria-expanded="expanded === entry.name" @click="toggle(entry.name)">
           <Icon name="chevronDown" size="sm" class="shrink-0 text-gray-400 transition-transform" :class="{ 'rotate-180': expanded === entry.name }" />
           <span class="min-w-0 flex-1">
-            <span class="block break-words text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] dark:text-white">{{ entry.name }}</span>
+            <span data-model-name class="block break-words text-sm font-semibold text-gray-900 [overflow-wrap:anywhere] dark:text-white">{{ entry.name }}</span>
             <span class="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-500 dark:text-dark-300">
               <span v-for="platform in platforms(entry)" :key="platform" :class="platformBadgeLightClass(platform)" class="rounded px-1.5 py-0.5">{{ platformLabel(platform) }}</span>
               <span v-if="entry.offers.some(o => o.model.time_pricing?.periods.length)">{{ t('modelPlaza.catalog.timed') }}</span>

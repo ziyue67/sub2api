@@ -18,8 +18,11 @@ export function formatDateTimeRFC3339(date: Date): string {
 }
 
 /** 滚动 24 小时窗口(RFC3339 边界);上界向上对齐到整分钟,避免漏掉当前分钟的数据 */
-export function getLast24HourRange(): { start: string; end: string } {
+export function getLast24HourRange(options: { exact?: boolean } = {}): { start: string; end: string } {
   const end = new Date()
+  if (options.exact) {
+    return { start: new Date(end.getTime() - 24 * 60 * 60 * 1000).toISOString(), end: end.toISOString() }
+  }
   end.setMinutes(end.getMinutes() + 1)
   end.setSeconds(0, 0)
   const start = new Date(end.getTime() - 24 * 60 * 60 * 1000)

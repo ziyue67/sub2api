@@ -38,6 +38,7 @@ type CreateAnnouncementInput struct {
 	Status        string
 	NotifyMode    string
 	TickerEnabled *bool
+	ShowInHeader  bool
 	Priority      int
 	Targeting     AnnouncementTargeting
 	StartsAt      *time.Time
@@ -51,6 +52,7 @@ type UpdateAnnouncementInput struct {
 	Status        *string
 	NotifyMode    *string
 	TickerEnabled *bool
+	ShowInHeader  *bool
 	Priority      *int
 	Targeting     *AnnouncementTargeting
 	StartsAt      **time.Time
@@ -130,6 +132,7 @@ func (s *AnnouncementService) Create(ctx context.Context, input *CreateAnnouncem
 		Status:        status,
 		NotifyMode:    notifyMode,
 		TickerEnabled: tickerEnabled,
+		ShowInHeader:  input.ShowInHeader,
 		Priority:      input.Priority,
 		Targeting:     targeting,
 		StartsAt:      input.StartsAt,
@@ -198,6 +201,10 @@ func (s *AnnouncementService) Update(ctx context.Context, id int64, input *Updat
 			return nil, fmt.Errorf("priority must be between 0 and 100")
 		}
 		a.Priority = *input.Priority
+	}
+
+	if input.ShowInHeader != nil {
+		a.ShowInHeader = *input.ShowInHeader
 	}
 
 	if input.Targeting != nil {

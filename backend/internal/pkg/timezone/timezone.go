@@ -170,7 +170,7 @@ func ParseRangeEndInUserLocation(value, userTZ string) (t time.Time, hasTime boo
 // instants, the original date for whole-day boundaries.
 func FormatRangeStart(t time.Time, hasTime bool) string {
 	if hasTime {
-		return t.Format(time.RFC3339)
+		return t.Format(time.RFC3339Nano)
 	}
 	return t.Format("2006-01-02")
 }
@@ -179,7 +179,7 @@ func FormatRangeStart(t time.Time, hasTime bool) string {
 // instants, the inclusive end date for whole-day boundaries.
 func FormatRangeEnd(t time.Time, hasTime bool) string {
 	if hasTime {
-		return t.Format(time.RFC3339)
+		return t.Format(time.RFC3339Nano)
 	}
 	return t.AddDate(0, 0, -1).Format("2006-01-02")
 }

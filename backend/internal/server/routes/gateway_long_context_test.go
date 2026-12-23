@@ -32,6 +32,8 @@ func TestGatewayRoutesLongContextBlocksBeforeHandler(t *testing.T) {
 func TestGatewayRoutesLongContextIncludesNativeGeminiAndAliases(t *testing.T) {
 	source, err := os.ReadFile("gateway.go")
 	require.NoError(t, err)
+	// Git may check out this source with CRLF on Windows.
+	source = []byte(strings.ReplaceAll(string(source), "\r\n", "\n"))
 	for _, chain := range []string{"gateway", "gemini", "antigravityV1", "antigravityV1Beta"} {
 		require.Contains(t, string(source), chain+".Use(apiKeyLongContext)", "missing admission on %s", chain)
 	}

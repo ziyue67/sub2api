@@ -1067,6 +1067,27 @@ describe('BulkEditAccountModal', () => {
     })
   })
 
+  it('按入站协议转发与 Azure 响应头批量设置互不覆盖', async () => {
+    const targets = { selectedPlatforms: ['openai'], selectedTypes: ['apikey'] }
+    const route = mountModal(targets)
+    await route.get('#bulk-edit-openai-responses-mode-enabled').setValue(true)
+    await route.get('[data-testid="bulk-edit-openai-responses-mode-select"]').setValue('follow_inbound')
+    await route.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith([1, 2], {
+      extra: { openai_responses_mode: 'follow_inbound' }
+    })
+    route.unmount()
+    const headers = mountModal(targets)
+    await headers.get('[data-testid="bulk-apply-azure-headers"]').setValue(true)
+    await headers.get('[data-testid="openai-azure-response-headers"]').trigger('click')
+    await headers.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenLastCalledWith([1, 2], {
+      extra: { openai_azure_response_headers: true }
+    })
+  })
+
   it('Responses 路由独立启用，auto 提交 null，强制模式提交明确值', async () => {
     const autoWrapper = mountModal({
       selectedPlatforms: ['openai'],
@@ -1933,6 +1954,40 @@ describe('BulkEditAccountModal', () => {
       }
     })
     wrapper.unmount()
+
+    // OpenAI API Key 批量编辑仅展示启用/禁用两态：启用写 true，禁用清为 null
+    const apiKeyWrapper = mountModal({
+      selectedPlatforms: ['openai'],
+      selectedTypes: ['apikey']
+    })
+    expect(apiKeyWrapper.find('#bulk-edit-codex-video-read-bridge-enabled').exists()).toBe(true)
+    const apiKeySelect = apiKeyWrapper.get('[data-testid="bulk-codex-video-read-bridge-select"]')
+    expect((apiKeySelect.element as HTMLSelectElement).value).toBe('disabled')
+    expect(apiKeySelect.findAll('option').map(o => o.attributes('value'))).toEqual(['disabled', 'enabled'])
+
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    await apiKeyWrapper.get('#bulk-edit-codex-video-read-bridge-enabled').setValue(true)
+    await apiKeySelect.setValue('enabled')
+    await apiKeyWrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        codex_video_read_bridge: true,
+        codex_video_read_bridge_enabled: null
+      }
+    })
+
+    vi.mocked(adminAPI.accounts.bulkUpdate).mockClear()
+    await apiKeySelect.setValue('disabled')
+    await apiKeyWrapper.get('#bulk-edit-account-form').trigger('submit.prevent')
+    await flushPromises()
+    expect(adminAPI.accounts.bulkUpdate).toHaveBeenCalledWith([1, 2], {
+      extra: {
+        codex_video_read_bridge: null,
+        codex_video_read_bridge_enabled: null
+      }
+    })
+    apiKeyWrapper.unmount()
   })
 })
 

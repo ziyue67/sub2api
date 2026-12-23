@@ -94,6 +94,7 @@ type Handlers struct {
 	PromptFavorite   *PromptFavoriteHandler
 	Team             *TeamHandler
 	Subsite          *SubsiteHandler
+	PublicTransit    *PublicTransitHandler
 }
 
 // BuildInfo contains build-time information

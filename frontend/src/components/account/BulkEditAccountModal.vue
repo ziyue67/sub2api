@@ -1291,6 +1291,7 @@
       <CodexVideoReadSettings
         v-if="showVideoSettings"
         :user-id="authStore.user?.id"
+        :api-key="allOpenAIAPIKey"
         v-model:mode="videoMode"
         v-model:audio="videoAudio"
         v-model:apply-bridge="applyVideoBridge"
@@ -1408,17 +1409,29 @@
         </div>
       </div>
 
+      <div v-if="allOpenAIAPIKey" class="border-t border-gray-200 pt-4 dark:border-dark-600">
+        <OpenAIAzureResponseHeaders
+          v-model="openAIAzureHeaders"
+          v-model:apply="enableOpenAIAzureHeaders"
+          :user-id="authStore.user?.id"
+          bulk
+        />
+      </div>
+
       <!-- OpenAI API Key Responses route -->
       <div v-if="allOpenAIAPIKey" class="border-t border-gray-200 pt-4 dark:border-dark-600">
         <div class="mb-3 flex items-center justify-between gap-4">
           <div class="flex-1">
-            <label
-              id="bulk-edit-openai-responses-mode-label"
-              class="input-label mb-0"
-              for="bulk-edit-openai-responses-mode-enabled"
-            >
-              {{ t('admin.accounts.openai.responsesMode') }}
-            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <label
+                id="bulk-edit-openai-responses-mode-label"
+                class="input-label mb-0"
+                for="bulk-edit-openai-responses-mode-enabled"
+              >
+                {{ t('admin.accounts.openai.responsesMode') }}
+              </label>
+              <NewFeatureBadge v-if="authStore.user?.id != null" :notice-id="NEW_FEATURE_NOTICES.openaiFollowInbound" :user-id="authStore.user?.id" />
+            </div>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
               {{ t('admin.accounts.openai.responsesModeDesc') }}
             </p>
@@ -1444,6 +1457,9 @@
             :options="openAIResponsesModeOptions"
             aria-labelledby="bulk-edit-openai-responses-mode-label"
           />
+          <p v-if="enableOpenAIResponsesMode && openAIResponsesMode === 'follow_inbound'" class="mt-2 text-xs text-gray-600 dark:text-gray-300">
+            {{ t('admin.accounts.openai.responsesFollowInboundHint') }}
+          </p>
           <p
             v-if="enableOpenAIEndpointCapabilities && !openAITextGenerationCapabilityEnabled"
             class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-900/20 dark:text-amber-300"
@@ -1762,6 +1778,7 @@ import { useBatchUpstreamWhitelist } from '@/composables/useBatchUpstreamWhiteli
 import BatchUpstreamWhitelist from './BatchUpstreamWhitelist.vue'
 import BatchUpstreamWhitelistStatus from './BatchUpstreamWhitelistStatus.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import OpenAIAzureResponseHeaders from './OpenAIAzureResponseHeaders.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { DEFAULT_ACCOUNT_COST_MULTIPLIER, isValidAccountCostMultiplier } from '@/utils/accountCost'
 
@@ -2031,6 +2048,7 @@ const enableOpenAILongContextBilling = ref(false)
 const enableOpenAIImageSizeTiers = ref(false)
 const enableOpenAIIgnoreDefaultServiceTierDowngrade = ref(false)
 const enableOpenAIEndpointCapabilities = ref(false)
+const enableOpenAIAzureHeaders = ref(false)
 const enableOpenAIResponsesMode = ref(false)
 const enableOpenAIWSMode = ref(false)
 const enableOpenAIAPIKeyWSMode = ref(false)
@@ -2120,6 +2138,7 @@ const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>([
   'chat_completions',
   'embeddings'
 ])
+const openAIAzureHeaders = ref(false)
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiAPIKeyResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
@@ -2130,9 +2149,12 @@ const videoMode = ref<VideoReadMode>('inherit')
 const videoAudio = ref(false)
 const applyVideoBridge = ref(false)
 const applyVideoAudio = ref(false)
-const showVideoSettings = computed(() => allOpenAIOAuthOnly.value && props.directVideoEligible
+const showVideoSettings = computed(() => (allOpenAIOAuthOnly.value && props.directVideoEligible
   && !(enableOpenAIPassthrough.value && openaiPassthroughEnabled.value)
-  && !(enableExcelBPS.value && excelBPSEnabled.value))
+  && !(enableExcelBPS.value && excelBPSEnabled.value)) || allOpenAIAPIKey.value)
+watch(allOpenAIAPIKey, (isAPIKeyOnly) => {
+  if (isAPIKeyOnly && videoMode.value === 'inherit') videoMode.value = 'disabled'
+}, { immediate: true })
 
 type CodexFingerprintMode = 'off' | 'device' | 'session' | 'full'
 const enableCodexFingerprintMode = ref(false)
@@ -2197,6 +2219,7 @@ const openAICompactModeOptions = computed(() => [
 ])
 const openAIResponsesModeOptions = computed(() => [
   { value: 'auto', label: t('admin.accounts.openai.responsesModeAuto') },
+  { value: 'follow_inbound', label: t('admin.accounts.openai.responsesModeFollowInbound') },
   { value: 'force_responses', label: t('admin.accounts.openai.responsesModeForceResponses') },
   {
     value: 'force_chat_completions',
@@ -2204,6 +2227,9 @@ const openAIResponsesModeOptions = computed(() => [
   }
 ])
 const openAITextEndpointCapabilityLabel = computed(() => {
+  if (openAIResponsesMode.value === 'follow_inbound') {
+    return t('admin.accounts.openai.responsesModeFollowInbound')
+  }
   if (openAIResponsesMode.value === 'force_responses') {
     return t('admin.accounts.openai.capabilityResponses')
   }
@@ -2485,6 +2511,10 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value
   }
 
+  if (enableOpenAIAzureHeaders.value && allOpenAIAPIKey.value) {
+    ensureExtra().openai_azure_response_headers = openAIAzureHeaders.value
+  }
+
   if (applyOpenAIEndpointCapabilities) {
     credentials.openai_capabilities =
       openAIEndpointCapabilities.value.length === 2 && openAIEndpointCapabilities.value.includes('chat_completions') && openAIEndpointCapabilities.value.includes('embeddings')
@@ -2521,7 +2551,7 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
       credentials.model_mapping = modelMapping ?? {}
       credentialsChanged = true
     }
-    if (props.selectedPlatforms.includes('ollama_cloud')) {
+    if (props.selectedPlatforms.includes('ollama_cloud') || props.selectedPlatforms.includes('typesafe')) {
       ensureExtra().allowed_models = null
     }
   }
@@ -2588,7 +2618,13 @@ const buildUpdatePayload = (): Record<string, unknown> | null => {
   }
 
   if (showVideoSettings.value) {
-    if (applyVideoBridge.value) writeVideoReadMode(ensureExtra(), videoMode.value, true)
+    if (applyVideoBridge.value) {
+      if (allOpenAIAPIKey.value && videoMode.value === 'disabled') {
+        writeVideoReadMode(ensureExtra(), 'inherit', true)
+      } else {
+        writeVideoReadMode(ensureExtra(), videoMode.value, true)
+      }
+    }
     if (applyVideoAudio.value) ensureExtra().codex_video_read_audio = videoAudio.value
   }
 
@@ -2748,6 +2784,7 @@ const handleSubmit = async (approvedClearContext?: string) => {
     (enableOpenAIImageSizeTiers.value && allOpenAIPassthroughCapable.value) ||
     (enableOpenAIIgnoreDefaultServiceTierDowngrade.value && allOpenAIAPIKey.value) ||
     (enableOpenAIEndpointCapabilities.value && allOpenAIAPIKey.value) ||
+    (enableOpenAIAzureHeaders.value && allOpenAIAPIKey.value) ||
     (enableOpenAIResponsesMode.value && allOpenAIAPIKey.value) ||
     enableModelRestriction.value ||
     (enableOpenAIModelAliases.value && allOpenAIOAuthOnly.value) ||
@@ -2984,6 +3021,8 @@ watch(
       enableOpenAIImageSizeTiers.value = false
       enableOpenAIIgnoreDefaultServiceTierDowngrade.value = false
       enableOpenAIEndpointCapabilities.value = false
+      enableOpenAIAzureHeaders.value = false
+      openAIAzureHeaders.value = false
       enableOpenAIResponsesMode.value = false
       enableOpenAIWSMode.value = false
       enableOpenAIAPIKeyWSMode.value = false
@@ -2992,7 +3031,7 @@ watch(
       enableCodexCLIOnlyAppServer.value = false
       applyVideoBridge.value = false
       applyVideoAudio.value = false
-      videoMode.value = 'inherit'
+      videoMode.value = allOpenAIAPIKey.value ? 'disabled' : 'inherit'
       videoAudio.value = false
       enableCodexFingerprintMode.value = false
       codexFingerprintMode.value = 'off'

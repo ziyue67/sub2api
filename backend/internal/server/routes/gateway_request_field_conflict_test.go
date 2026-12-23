@@ -22,7 +22,7 @@ import (
 func TestGatewayRoutesRejectConflictingFieldsMountedOnEveryGatewayRoute(t *testing.T) {
 	routeSource, err := os.ReadFile("gateway.go")
 	require.NoError(t, err)
-	source := string(routeSource)
+	source := strings.ReplaceAll(string(routeSource), "\r\n", "\n")
 
 	// Count actual middleware mounts, excluding regional-policy wrapping and definitions.
 	mounts := regexp.MustCompile(`(?m)^[\t ]*(?:\w+\.Use|r\.Handle)\([^\n]*\bgroupModelAllowlist\b[^\n]*`).FindAllString(source, -1)

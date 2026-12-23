@@ -30,6 +30,7 @@ func (r *announcementRepository) Create(ctx context.Context, a *service.Announce
 		SetNotifyMode(a.NotifyMode).
 		SetTickerEnabled(a.TickerEnabled).
 		SetPriority(a.Priority).
+		SetShowInHeader(a.ShowInHeader).
 		SetTargeting(a.Targeting)
 
 	if a.StartsAt != nil {
@@ -73,6 +74,7 @@ func (r *announcementRepository) Update(ctx context.Context, a *service.Announce
 		SetNotifyMode(a.NotifyMode).
 		SetTickerEnabled(a.TickerEnabled).
 		SetPriority(a.Priority).
+		SetShowInHeader(a.ShowInHeader).
 		SetTargeting(a.Targeting)
 
 	if a.StartsAt != nil {
@@ -239,6 +241,7 @@ func announcementEntityToService(m *dbent.Announcement) *service.Announcement {
 		Status:        m.Status,
 		NotifyMode:    m.NotifyMode,
 		TickerEnabled: m.TickerEnabled,
+		ShowInHeader:  m.ShowInHeader,
 		Priority:      m.Priority,
 		Targeting:     m.Targeting,
 		StartsAt:      m.StartsAt,

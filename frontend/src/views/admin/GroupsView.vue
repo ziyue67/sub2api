@@ -836,120 +836,22 @@
             <div>
               <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
                 {{ t("admin.groups.modelAllowlist.title") }}
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.groupPublishedModels" :user-id="authStore.user?.id" />
               </label>
               <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t("admin.groups.modelAllowlist.hint") }}
               </p>
             </div>
-            <Toggle v-model="createModelAllowlistState.enabled" />
+            <Toggle v-model="createModelAllowlistState.enabled" :aria-label="t('admin.groups.modelAllowlist.title')" />
           </div>
-          <div
+          <GroupModelPublication
             v-if="createModelAllowlistState.enabled"
-            class="overflow-hidden rounded-lg border border-gray-200 bg-gray-50/50 dark:border-dark-600 dark:bg-dark-800/40"
-          >
-            <div
-              v-if="!createModelAllowlistLoading && createModelAllowlistState.items.length > 0"
-              class="flex items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 text-xs dark:border-dark-600 dark:bg-dark-800"
-            >
-              <span class="text-gray-500 dark:text-gray-400">
-                {{
-                  t("admin.groups.modelAllowlist.selectedSummary", {
-                    selected: createModelAllowlistSelectedCount,
-                    total: createModelAllowlistState.items.length,
-                  })
-                }}
-              </span>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-primary-600 transition-colors hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
-                  @click="selectAllModelAllowlistItems(createModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.selectAll") }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-                  @click="invertModelAllowlistSelection(createModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.invertSelection") }}
-                </button>
-              </div>
-            </div>
-            <div
-              class="max-h-64 space-y-2 overflow-y-auto p-2"
-            >
-              <p v-if="createModelAllowlistLoading" class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t("admin.groups.modelAllowlist.loading") }}
-              </p>
-              <p
-                v-else-if="createModelAllowlistState.items.length === 0"
-                class="text-xs text-gray-500 dark:text-gray-400"
-              >
-                {{ t("admin.groups.modelAllowlist.empty") }}
-              </p>
-              <div
-                v-for="(item, index) in createModelAllowlistState.items"
-                :key="item.id"
-                class="flex items-center gap-2 rounded border border-gray-200 bg-white px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
-              >
-                <input
-                  v-model="item.selected"
-                  type="checkbox"
-                  class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
-                />
-                <span class="min-w-0 flex-1 break-all text-sm text-gray-700 dark:text-gray-300">
-                  {{ item.id }}
-                  <span
-                    v-if="item.id.includes('*')"
-                    class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-                  >
-                    {{ t("admin.groups.modelAllowlist.wildcardTag") }}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  :disabled="index === 0"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveCreateModelAllowlistItem(index, index - 1)"
-                >
-                  <Icon name="arrowUp" size="sm" />
-                </button>
-                <button
-                  type="button"
-                  :disabled="index === createModelAllowlistState.items.length - 1"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveCreateModelAllowlistItem(index, index + 1)"
-                >
-                  <Icon name="arrowDown" size="sm" />
-                </button>
-              </div>
-            </div>
-            <div class="border-t border-gray-200 px-3 py-2 dark:border-dark-600">
-              <div class="flex items-center gap-2">
-                <input
-                  v-model="createAllowlistCustomEntry"
-                  type="text"
-                  :placeholder="t('admin.groups.modelAllowlist.customPlaceholder')"
-                  class="min-w-0 flex-1 rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-700 focus:border-primary-500 focus:outline-none dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200"
-                  @keydown.enter.prevent="submitCreateAllowlistCustomEntry"
-                />
-                <button
-                  type="button"
-                  class="rounded bg-primary-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-700"
-                  @click="submitCreateAllowlistCustomEntry"
-                >
-                  {{ t("admin.groups.modelAllowlist.addCustom") }}
-                </button>
-              </div>
-              <p
-                v-if="createAllowlistCustomErrorKey"
-                class="mt-1 text-xs text-red-500"
-              >
-                {{ t(createAllowlistCustomErrorKey) }}
-              </p>
-            </div>
-          </div>
+            :key="createForm.platform"
+            :state="createModelAllowlistState"
+            :loading="createModelAllowlistLoading"
+            :unavailable="createAllowlistUnavailable"
+            @retry="loadModelAllowlistCandidates('create', 0, createForm.platform)"
+          />
         </div>
 
         <!-- 图片生成计费配置 -->
@@ -1013,7 +915,7 @@
               placeholder="1"
             />
           </div>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label class="input-label">1K ($)</label>
               <input
@@ -1047,6 +949,17 @@
                 :placeholder="getImagePricePlaceholder(createForm.platform, 'image_price_4k')"
               />
             </div>
+            <div>
+              <label class="input-label">8K ($) <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.geminiImage8kPricing" :user-id="authStore.user?.id" /></label>
+              <input
+                v-model.number="createForm.image_price_8k"
+                type="number"
+                step="0.001"
+                min="0"
+                class="input"
+                :placeholder="getImagePricePlaceholder(createForm.platform, 'image_price_8k')"
+              />
+            </div>
           </div>
           <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
             {{ t(imagePricingI18nKey(createForm.platform, "modeHint")) }}
@@ -1055,7 +968,7 @@
             <div class="mb-1 font-medium">
               {{ t(imagePricingI18nKey(createForm.platform, "finalPricePreview")) }}
             </div>
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div
                 v-for="item in createImageFinalPricePreview"
                 :key="item.label"
@@ -2559,120 +2472,22 @@
             <div>
               <label class="text-sm font-medium text-gray-700 dark:text-gray-300">
                 {{ t("admin.groups.modelAllowlist.title") }}
+                <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.groupPublishedModels" :user-id="authStore.user?.id" />
               </label>
               <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
                 {{ t("admin.groups.modelAllowlist.hint") }}
               </p>
             </div>
-            <Toggle v-model="editModelAllowlistState.enabled" />
+            <Toggle v-model="editModelAllowlistState.enabled" :aria-label="t('admin.groups.modelAllowlist.title')" />
           </div>
-          <div
+          <GroupModelPublication
             v-if="editModelAllowlistState.enabled"
-            class="overflow-hidden rounded-lg border border-gray-200 bg-gray-50/50 dark:border-dark-600 dark:bg-dark-800/40"
-          >
-            <div
-              v-if="!editModelAllowlistLoading && editModelAllowlistState.items.length > 0"
-              class="flex items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-3 py-2 text-xs dark:border-dark-600 dark:bg-dark-800"
-            >
-              <span class="text-gray-500 dark:text-gray-400">
-                {{
-                  t("admin.groups.modelAllowlist.selectedSummary", {
-                    selected: editModelAllowlistSelectedCount,
-                    total: editModelAllowlistState.items.length,
-                  })
-                }}
-              </span>
-              <div class="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-primary-600 transition-colors hover:bg-primary-50 dark:text-primary-400 dark:hover:bg-primary-900/20"
-                  @click="selectAllModelAllowlistItems(editModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.selectAll") }}
-                </button>
-                <button
-                  type="button"
-                  class="rounded px-2 py-1 font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-dark-700"
-                  @click="invertModelAllowlistSelection(editModelAllowlistState)"
-                >
-                  {{ t("admin.groups.modelAllowlist.invertSelection") }}
-                </button>
-              </div>
-            </div>
-            <div
-              class="max-h-64 space-y-2 overflow-y-auto p-2"
-            >
-              <p v-if="editModelAllowlistLoading" class="text-xs text-gray-500 dark:text-gray-400">
-                {{ t("admin.groups.modelAllowlist.loading") }}
-              </p>
-              <p
-                v-else-if="editModelAllowlistState.items.length === 0"
-                class="text-xs text-gray-500 dark:text-gray-400"
-              >
-                {{ t("admin.groups.modelAllowlist.empty") }}
-              </p>
-              <div
-                v-for="(item, index) in editModelAllowlistState.items"
-                :key="item.id"
-                class="flex items-center gap-2 rounded border border-gray-200 bg-white px-3 py-2 dark:border-dark-600 dark:bg-dark-800"
-              >
-                <input
-                  v-model="item.selected"
-                  type="checkbox"
-                  class="h-4 w-4 rounded border-gray-300 text-primary-600 focus:ring-primary-500"
-                />
-                <span class="min-w-0 flex-1 break-all text-sm text-gray-700 dark:text-gray-300">
-                  {{ item.id }}
-                  <span
-                    v-if="item.id.includes('*')"
-                    class="ml-1 rounded bg-primary-50 px-1.5 py-0.5 text-[10px] font-medium text-primary-600 dark:bg-primary-900/30 dark:text-primary-400"
-                  >
-                    {{ t("admin.groups.modelAllowlist.wildcardTag") }}
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  :disabled="index === 0"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveEditModelAllowlistItem(index, index - 1)"
-                >
-                  <Icon name="arrowUp" size="sm" />
-                </button>
-                <button
-                  type="button"
-                  :disabled="index === editModelAllowlistState.items.length - 1"
-                  class="rounded p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 disabled:opacity-40 dark:hover:bg-dark-600 dark:hover:text-gray-200"
-                  @click="moveEditModelAllowlistItem(index, index + 1)"
-                >
-                  <Icon name="arrowDown" size="sm" />
-                </button>
-              </div>
-            </div>
-            <div class="border-t border-gray-200 px-3 py-2 dark:border-dark-600">
-              <div class="flex items-center gap-2">
-                <input
-                  v-model="editAllowlistCustomEntry"
-                  type="text"
-                  :placeholder="t('admin.groups.modelAllowlist.customPlaceholder')"
-                  class="min-w-0 flex-1 rounded border border-gray-300 bg-white px-2 py-1.5 text-sm text-gray-700 focus:border-primary-500 focus:outline-none dark:border-dark-500 dark:bg-dark-700 dark:text-gray-200"
-                  @keydown.enter.prevent="submitEditAllowlistCustomEntry"
-                />
-                <button
-                  type="button"
-                  class="rounded bg-primary-600 px-3 py-1.5 text-sm font-medium text-white transition-colors hover:bg-primary-700"
-                  @click="submitEditAllowlistCustomEntry"
-                >
-                  {{ t("admin.groups.modelAllowlist.addCustom") }}
-                </button>
-              </div>
-              <p
-                v-if="editAllowlistCustomErrorKey"
-                class="mt-1 text-xs text-red-500"
-              >
-                {{ t(editAllowlistCustomErrorKey) }}
-              </p>
-            </div>
-          </div>
+            :key="(editingGroup?.id ?? 0) + ':' + editForm.platform"
+            :state="editModelAllowlistState"
+            :loading="editModelAllowlistLoading"
+            :unavailable="editAllowlistUnavailable"
+            @retry="loadModelAllowlistCandidates('edit', editingGroup?.id ?? 0, editForm.platform)"
+          />
         </div>
 
         <!-- 图片生成计费配置 -->
@@ -2736,7 +2551,7 @@
               placeholder="1"
             />
           </div>
-          <div class="grid grid-cols-3 gap-3">
+          <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
             <div>
               <label class="input-label">1K ($)</label>
               <input
@@ -2770,6 +2585,17 @@
                 :placeholder="getImagePricePlaceholder(editForm.platform, 'image_price_4k')"
               />
             </div>
+            <div>
+              <label class="input-label">8K ($) <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.geminiImage8kPricing" :user-id="authStore.user?.id" /></label>
+              <input
+                v-model.number="editForm.image_price_8k"
+                type="number"
+                step="0.001"
+                min="0"
+                class="input"
+                :placeholder="getImagePricePlaceholder(editForm.platform, 'image_price_8k')"
+              />
+            </div>
           </div>
           <p class="mt-3 text-xs text-gray-500 dark:text-gray-400">
             {{ t(imagePricingI18nKey(editForm.platform, "modeHint")) }}
@@ -2778,7 +2604,7 @@
             <div class="mb-1 font-medium">
               {{ t(imagePricingI18nKey(editForm.platform, "finalPricePreview")) }}
             </div>
-            <div class="grid grid-cols-3 gap-2">
+            <div class="grid grid-cols-2 gap-2 sm:grid-cols-4">
               <div
                 v-for="item in editImageFinalPricePreview"
                 :key="item.label"
@@ -4564,13 +4390,11 @@ import {
   normalizeGroupOpenAIFast,
   supportsGroupOpenAIFast,
 } from "./groupsOpenAIFast";
+import GroupModelPublication from "./GroupModelPublication.vue";
 import {
-  addCustomModelAllowlistItem,
   buildModelAllowlistConfig,
   createModelAllowlistState as createInitialModelAllowlistState,
-  invertModelAllowlistSelection,
-  moveModelAllowlistItem,
-  selectAllModelAllowlistItems,
+  selectedModelAllowlistCount,
   setModelAllowlistCandidates,
 } from "./groupModelAllowlist";
 import { createModelAllowlistCandidatesTracker } from "./modelAllowlistCandidates";
@@ -5186,40 +5010,10 @@ const createCodexManifestDefaults = (): CodexModelsManifestConfig => ({
 const editCodexManifestConfig = ref<CodexModelsManifestConfig>(createCodexManifestDefaults());
 const editCodexManifestAccountNames = ref<Record<number, string>>({});
 const modelAllowlistCandidatesTracker = createModelAllowlistCandidatesTracker();
-const createModelAllowlistSelectedCount = computed(
-  () => createModelAllowlistState.items.filter((item) => item.selected).length,
-);
-const editModelAllowlistSelectedCount = computed(
-  () => editModelAllowlistState.items.filter((item) => item.selected).length,
-);
-const createAllowlistCustomEntry = ref("");
-const editAllowlistCustomEntry = ref("");
-const createAllowlistCustomErrorKey = ref<string | null>(null);
-const editAllowlistCustomErrorKey = ref<string | null>(null);
-const submitCreateAllowlistCustomEntry = () => {
-  const error = addCustomModelAllowlistItem(
-    createModelAllowlistState,
-    createAllowlistCustomEntry.value,
-  );
-  if (error === null) {
-    createAllowlistCustomEntry.value = "";
-    createAllowlistCustomErrorKey.value = null;
-  } else {
-    createAllowlistCustomErrorKey.value = `admin.groups.modelAllowlist.errors.${error}`;
-  }
-};
-const submitEditAllowlistCustomEntry = () => {
-  const error = addCustomModelAllowlistItem(
-    editModelAllowlistState,
-    editAllowlistCustomEntry.value,
-  );
-  if (error === null) {
-    editAllowlistCustomEntry.value = "";
-    editAllowlistCustomErrorKey.value = null;
-  } else {
-    editAllowlistCustomErrorKey.value = `admin.groups.modelAllowlist.errors.${error}`;
-  }
-};
+const createModelAllowlistSelectedCount = computed(() => selectedModelAllowlistCount(createModelAllowlistState));
+const editModelAllowlistSelectedCount = computed(() => selectedModelAllowlistCount(editModelAllowlistState));
+const createAllowlistUnavailable = ref(false);
+const editAllowlistUnavailable = ref(false);
 
 const createForm = reactive({
   name: "",
@@ -5253,6 +5047,7 @@ const createForm = reactive({
   image_price_1k: null as number | null,
   image_price_2k: null as number | null,
   image_price_4k: null as number | null,
+  image_price_8k: null as number | null,
   // 视频生成计费配置（仅 Grok 平台）
   video_rate_independent: false,
   video_rate_multiplier: 1,
@@ -5508,10 +5303,16 @@ const resetModelAllowlistState = (
   state: typeof createModelAllowlistState,
   config?: Parameters<typeof createInitialModelAllowlistState>[0],
 ) => {
-  const fresh = createInitialModelAllowlistState(config);
-  state.enabled = fresh.enabled;
-  state.savedModels = fresh.savedModels;
-  state.items = fresh.items;
+  const creating = state === createModelAllowlistState;
+  modelAllowlistCandidatesTracker.invalidate(creating ? "create" : "edit");
+  Object.assign(state, createInitialModelAllowlistState(config));
+  if (creating) {
+    createAllowlistUnavailable.value = false;
+    createModelAllowlistLoading.value = false;
+  } else {
+    editAllowlistUnavailable.value = false;
+    editModelAllowlistLoading.value = false;
+  }
 };
 
 const loadModelAllowlistCandidates = async (
@@ -5524,7 +5325,9 @@ const loadModelAllowlistCandidates = async (
   const requestID = modelAllowlistCandidatesTracker.next(request);
   const state = mode === "create" ? createModelAllowlistState : editModelAllowlistState;
   const loadingRef = mode === "create" ? createModelAllowlistLoading : editModelAllowlistLoading;
+  const unavailable = mode === "create" ? createAllowlistUnavailable : editAllowlistUnavailable;
   loadingRef.value = true;
+  unavailable.value = false;
   try {
     const models = await adminAPI.groups.getModelAllowlistCandidates(groupID, platform);
     if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
@@ -5535,20 +5338,14 @@ const loadModelAllowlistCandidates = async (
     if (!modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       return;
     }
+    unavailable.value = true;
+    state.candidates = [];
     console.error("Error loading group models list candidates:", error);
   } finally {
     if (modelAllowlistCandidatesTracker.isCurrent(requestID, request)) {
       loadingRef.value = false;
     }
   }
-};
-
-const moveCreateModelAllowlistItem = (fromIndex: number, toIndex: number) => {
-  moveModelAllowlistItem(createModelAllowlistState, fromIndex, toIndex);
-};
-
-const moveEditModelAllowlistItem = (fromIndex: number, toIndex: number) => {
-  moveModelAllowlistItem(editModelAllowlistState, fromIndex, toIndex);
 };
 
 // 将 UI 格式的路由规则转换为 API 格式
@@ -5630,6 +5427,7 @@ const editForm = reactive({
   image_price_1k: null as number | null,
   image_price_2k: null as number | null,
   image_price_4k: null as number | null,
+  image_price_8k: null as number | null,
   // 视频生成计费配置（仅 Grok 平台）
   video_rate_independent: false,
   video_rate_multiplier: 1,
@@ -5699,6 +5497,7 @@ type ImagePricingFormState = {
   image_price_1k: number | string | null;
   image_price_2k: number | string | null;
   image_price_4k: number | string | null;
+  image_price_8k: number | string | null;
   peak_rate_enabled: boolean;
   peak_start: string;
   peak_end: string;
@@ -5716,9 +5515,10 @@ type VideoPricingFormState = {
 };
 
 const imagePricingTiers = [
-  { key: "image_price_1k", label: "1K" },
-  { key: "image_price_2k", label: "2K" },
-  { key: "image_price_4k", label: "4K" },
+  { key: "image_price_1k", label: "1K", optional: false },
+  { key: "image_price_2k", label: "2K", optional: false },
+  { key: "image_price_4k", label: "4K", optional: false },
+  { key: "image_price_8k", label: "8K", optional: true },
 ] as const;
 
 const videoPricingTiers = [
@@ -5770,16 +5570,21 @@ const buildImageFinalPricePreview = (form: ImagePricingFormState) => {
     ? normalizePreviewNumber(form.image_rate_multiplier, 1)
     : normalizePreviewNumber(form.rate_multiplier, 1);
   const multiplier = imageMultiplier;
-  return imagePricingTiers.map((tier) => {
+  return imagePricingTiers.flatMap((tier) => {
     const basePrice =
       parsePreviewPrice(form[tier.key]) ??
       getDefaultImagePreviewPrice(form.platform, tier.key);
-    return {
-      label: tier.label,
-      value: basePrice !== null
-        ? formatImagePricePreview(basePrice * multiplier)
-        : t("admin.groups.imagePricing.notConfigured"),
-    };
+    if (tier.optional && basePrice === null) {
+      return [];
+    }
+    return [
+      {
+        label: tier.label,
+        value: basePrice !== null
+          ? formatImagePricePreview(basePrice * multiplier)
+          : t("admin.groups.imagePricing.notConfigured"),
+      },
+    ];
   });
 };
 
@@ -6116,6 +5921,7 @@ const closeCreateModal = () => {
   createForm.image_price_1k = null;
   createForm.image_price_2k = null;
   createForm.image_price_4k = null;
+  createForm.image_price_8k = null;
   createForm.video_rate_independent = false;
   createForm.video_rate_multiplier = 1;
   createForm.video_price_480p = null;
@@ -6352,6 +6158,7 @@ const handleCreateGroup = async () => {
     requestData.image_price_1k = emptyToNull(requestData.image_price_1k);
     requestData.image_price_2k = emptyToNull(requestData.image_price_2k);
     requestData.image_price_4k = emptyToNull(requestData.image_price_4k);
+    requestData.image_price_8k = emptyToNull(requestData.image_price_8k);
     requestData.video_price_480p = emptyToNull(requestData.video_price_480p);
     requestData.video_price_720p = emptyToNull(requestData.video_price_720p);
     requestData.video_price_1080p = emptyToNull(requestData.video_price_1080p);
@@ -6446,6 +6253,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.image_price_1k = group.image_price_1k;
   editForm.image_price_2k = group.image_price_2k;
   editForm.image_price_4k = group.image_price_4k;
+  editForm.image_price_8k = group.image_price_8k;
   editForm.video_rate_independent = group.video_rate_independent ?? false;
   editForm.video_rate_multiplier = group.video_rate_multiplier ?? 1;
   editForm.video_price_480p = group.video_price_480p;
@@ -6746,6 +6554,7 @@ const handleUpdateGroup = async () => {
     payload.image_price_1k = emptyPriceToClear(payload.image_price_1k);
     payload.image_price_2k = emptyPriceToClear(payload.image_price_2k);
     payload.image_price_4k = emptyPriceToClear(payload.image_price_4k);
+    payload.image_price_8k = emptyPriceToClear(payload.image_price_8k);
     payload.video_price_480p = emptyPriceToClear(payload.video_price_480p);
     payload.video_price_720p = emptyPriceToClear(payload.video_price_720p);
     payload.video_price_1080p = emptyPriceToClear(payload.video_price_1080p);

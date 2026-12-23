@@ -148,7 +148,9 @@ func cialloFailure(message string) string {
 		return "balance"
 	case strings.HasPrefix(message, "API returned 429:"):
 		return "limited"
-	case strings.Contains(message, "Stream ended before"), message == "Ciallo generation incomplete":
+	case message == "Responses test finished without text output", message == "Chat Completions test finished without text output":
+		return "empty"
+	case strings.Contains(message, "Stream ended before"), message == "Ciallo generation incomplete", message == "Responses test ended without a successful completion":
 		return "incomplete"
 	default:
 		return "request_failed"

@@ -121,6 +121,20 @@ func (_u *AnnouncementUpdate) AddPriority(v int) *AnnouncementUpdate {
 	return _u
 }
 
+// SetShowInHeader sets the "show_in_header" field.
+func (_u *AnnouncementUpdate) SetShowInHeader(v bool) *AnnouncementUpdate {
+	_u.mutation.SetShowInHeader(v)
+	return _u
+}
+
+// SetNillableShowInHeader sets the "show_in_header" field if the given value is not nil.
+func (_u *AnnouncementUpdate) SetNillableShowInHeader(v *bool) *AnnouncementUpdate {
+	if v != nil {
+		_u.SetShowInHeader(*v)
+	}
+	return _u
+}
+
 // SetTargeting sets the "targeting" field.
 func (_u *AnnouncementUpdate) SetTargeting(v domain.AnnouncementTargeting) *AnnouncementUpdate {
 	_u.mutation.SetTargeting(v)
@@ -376,6 +390,9 @@ func (_u *AnnouncementUpdate) sqlSave(ctx context.Context) (_node int, err error
 	if value, ok := _u.mutation.AddedPriority(); ok {
 		_spec.AddField(announcement.FieldPriority, field.TypeInt, value)
 	}
+	if value, ok := _u.mutation.ShowInHeader(); ok {
+		_spec.SetField(announcement.FieldShowInHeader, field.TypeBool, value)
+	}
 	if value, ok := _u.mutation.Targeting(); ok {
 		_spec.SetField(announcement.FieldTargeting, field.TypeJSON, value)
 	}
@@ -568,6 +585,20 @@ func (_u *AnnouncementUpdateOne) SetNillablePriority(v *int) *AnnouncementUpdate
 // AddPriority adds value to the "priority" field.
 func (_u *AnnouncementUpdateOne) AddPriority(v int) *AnnouncementUpdateOne {
 	_u.mutation.AddPriority(v)
+	return _u
+}
+
+// SetShowInHeader sets the "show_in_header" field.
+func (_u *AnnouncementUpdateOne) SetShowInHeader(v bool) *AnnouncementUpdateOne {
+	_u.mutation.SetShowInHeader(v)
+	return _u
+}
+
+// SetNillableShowInHeader sets the "show_in_header" field if the given value is not nil.
+func (_u *AnnouncementUpdateOne) SetNillableShowInHeader(v *bool) *AnnouncementUpdateOne {
+	if v != nil {
+		_u.SetShowInHeader(*v)
+	}
 	return _u
 }
 
@@ -855,6 +886,9 @@ func (_u *AnnouncementUpdateOne) sqlSave(ctx context.Context) (_node *Announceme
 	}
 	if value, ok := _u.mutation.AddedPriority(); ok {
 		_spec.AddField(announcement.FieldPriority, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.ShowInHeader(); ok {
+		_spec.SetField(announcement.FieldShowInHeader, field.TypeBool, value)
 	}
 	if value, ok := _u.mutation.Targeting(); ok {
 		_spec.SetField(announcement.FieldTargeting, field.TypeJSON, value)

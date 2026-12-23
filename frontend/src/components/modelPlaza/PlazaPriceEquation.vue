@@ -1,6 +1,6 @@
 <template>
   <span v-if="value != null" class="plaza-formula">
-    <span class="plaza-basis">{{ formatPlazaPrice(value, scale, 'credit', display) }} × {{ rate }} = </span><strong>{{ formatPlazaPrice(value * rate, scale, 'credit', display) }}</strong>
+    <span class="plaza-basis">{{ formatPlazaPrice(value, scale, 'credit', display) }} × {{ Number(rate.toPrecision(12)) }} = </span><strong>{{ formatPlazaPrice(value * rate, scale, 'credit', display) }}</strong>
   </span>
   <template v-else>-</template>
 </template>

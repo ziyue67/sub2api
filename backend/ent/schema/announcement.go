@@ -51,6 +51,9 @@ func (Announcement) Fields() []ent.Field {
 		field.Int("priority").
 			Default(0).
 			Comment("轮播优先级，数值越大越靠前"),
+		field.Bool("show_in_header").
+			Default(false).
+			Comment("顶部滚动展示"),
 		field.JSON("targeting", domain.AnnouncementTargeting{}).
 			Optional().
 			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).

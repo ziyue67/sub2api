@@ -327,6 +327,7 @@ type APIKeyService struct {
 	subsites                  *SubsiteService
 	groupPolicy               APIKeyGroupPolicy
 	groupAntiDistillation     *GroupAntiDistillationService
+	accountAntiDistillation   *AccountAntiDistillationService
 	autoCredit                AutoCreditRepository
 	autoCreditBilling         *BillingCacheService
 	balanceRejectionNotifier  BalanceRejectionNotifier
@@ -1189,8 +1190,12 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 
 // GetByKey 根据Key字符串获取API Key（用于认证）
 func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
+	// Grant revocation retires the key in PostgreSQL, outside the auth cache.
+	if strings.HasPrefix(key, "sk-app.") {
+		return s.GetByKeyUncached(ctx, key)
+	}
 	if strings.HasPrefix(key, "app:") {
-		return nil, ErrAPIKeyNotFound
+		return s.pelicanSelfCredential(ctx, key)
 	}
 	if strings.HasPrefix(key, teamStoredPrefix) {
 		return nil, ErrAPIKeyNotFound
@@ -1280,7 +1285,7 @@ func (s *APIKeyService) getByKey(ctx context.Context, key string) (*APIKey, erro
 // and the caller's admission timeout still apply.
 func (s *APIKeyService) GetByKeyUncached(ctx context.Context, key string) (*APIKey, error) {
 	if strings.HasPrefix(key, "app:") {
-		return nil, ErrAPIKeyNotFound
+		return s.pelicanSelfCredential(ctx, key)
 	}
 	if strings.HasPrefix(key, teamStoredPrefix) {
 		return nil, ErrAPIKeyNotFound
@@ -1341,7 +1346,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	}
 
 	// Team mutations require the team authorization path.
-	if strings.HasPrefix(apiKey.Key, "app:") {
+	if strings.HasPrefix(apiKey.Key, "app:") || strings.HasPrefix(apiKey.Key, "sk-app.") {
 		return nil, ErrInsufficientPerms
 	}
 	if apiKey.TeamID != nil && !int64PointerEqual(apiKey.TeamID, teamIDFromKeyContext(ctx)) {
@@ -1574,7 +1579,7 @@ func (s *APIKeyService) Delete(ctx context.Context, id int64, userID int64) erro
 		return fmt.Errorf("get api key: %w", err)
 	}
 
-	if strings.HasPrefix(key, "app:") {
+	if strings.HasPrefix(key, "sk-app.") || (strings.HasPrefix(key, "app:") && !IsPelicanSelfKey(key, ownerID)) {
 		return ErrInsufficientPerms
 	}
 	if strings.HasPrefix(key, teamStoredPrefix) && teamIDFromKeyContext(ctx) == nil {
