@@ -113,7 +113,7 @@ describe('AnnouncementPopup', () => {
   it('keeps the existing user popup dismissal behavior', async () => {
     const store = useAnnouncementStore()
     store.currentPopup = announcement
-    const dismissPopup = vi.spyOn(store, 'dismissPopup').mockResolvedValue()
+    const dismissPopup = vi.spyOn(store, 'dismissPopup').mockResolvedValue(true)
     const wrapper = mount(AnnouncementPopup)
 
     const dismissButton = document.body.querySelector<HTMLButtonElement>(
