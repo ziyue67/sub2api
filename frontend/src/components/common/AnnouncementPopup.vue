@@ -83,7 +83,7 @@ function render(content: string) {
 const summaries = computed(() => visibleItems.value.map(item => {
   const html = render(item.content)
   // A literal excerpt, never an invented or remotely generated summary.
-  const text = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true }).textContent?.replace(/\s+/g, ' ').trim() || ''
+  const text = DOMPurify.sanitize(html, { RETURN_DOM_FRAGMENT: true })?.textContent?.replace(/\s+/g, ' ').trim() || ''
   const chars = Array.from(text)
   return { ...item, html, summary: chars.slice(0, 140).join('') + (chars.length > 140 ? '…' : '') }
 }))
