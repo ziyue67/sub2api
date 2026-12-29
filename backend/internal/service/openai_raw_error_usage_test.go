@@ -57,8 +57,8 @@ func TestRawChatErrorUsage(t *testing.T) {
 
 func TestRawChatErrorUsageDeadline(t *testing.T) {
 	r, w := io.Pipe()
-	defer r.Close()
-	defer w.Close()
+	defer func() { require.NoError(t, r.Close()) }()
+	defer func() { require.NoError(t, w.Close()) }()
 	pump := newAnthropicNativeLinePump(bufio.NewScanner(r), 0)
 	defer pump.stop()
 	start := time.Now()

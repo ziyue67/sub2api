@@ -165,6 +165,7 @@ func TestOpenAIRequestProxyAccountTestUsesSelectedExit(t *testing.T) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		observed <- id
 		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n")
 		_, _ = io.WriteString(w, bpsRequestCompletedWire)
 	})
 	account.Extra["openai_excel_bps"] = false
