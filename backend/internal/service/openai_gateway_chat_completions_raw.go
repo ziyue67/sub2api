@@ -371,7 +371,8 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	// 启用时由行泵 goroutine 读上游，flush 改在本 goroutine 的读循环里做，
 	// 不能再挂在上游 Read 上（否则与写客户端并发）。
 	streamInterval := anthropicNativeStreamInterval(s.cfg)
-	var upstreamBody io.Reader = &flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient}
+	directReader := &flushBeforeUpstreamRead{r: resp.Body, flush: flushToClient}
+	var upstreamBody io.Reader = directReader
 	if streamInterval > 0 {
 		upstreamBody = resp.Body
 	}
@@ -443,6 +444,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			}
 			payload := strings.Join(pendingErrorData, "\n")
 			if gjson.Valid(payload) && (gjson.Get(payload, "error").IsObject() || gjson.Get(payload, "type").String() == "error") {
+				observeRawErrorUsage(&usage, payload)
 				writeStreamHeaders()
 				for _, pending := range pendingLines {
 					if _, writeErr := c.Writer.WriteString(pending + "\n"); writeErr != nil {
@@ -472,7 +474,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 
 		if payload, ok := extractOpenAISSEDataLine(line); ok {
-			if u := extractCCStreamUsage(payload); u != nil {
+			if u := extractCCStreamUsage(payload); u != nil && gjson.Valid(payload) && (openAIUsageHasTokens(u) || !openAIUsageHasTokens(&usage)) {
 				regionalUsagePayload = []byte(payload)
 				mergeOpenAIProtectionUsageEvidence(usage, u)
 				usage = *u
@@ -492,9 +494,6 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 			if trimmedPayload != "[DONE]" {
 				observer.ObserveOpenAI([]byte(payload), strings.TrimSpace(gjson.Get(payload, "type").String()))
 				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, []byte(payload), requestID)
-				if u := extractCCStreamUsage(payload); u != nil {
-					usage = *u
-				}
 				if firstTokenMs == nil {
 					var chunk apicompat.ChatCompletionsChunk
 					if json.Unmarshal([]byte(payload), &chunk) == nil && openAIChatChunkStartsTTFT(chunk) {
@@ -515,6 +514,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 	}
 
 	var scanErr error
+	var pump *anthropicNativeLinePump
 	if streamInterval <= 0 {
 		for scanner.Scan() {
 			if handleLine(scanner.Text()) {
@@ -523,7 +523,7 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 		}
 		scanErr = scanner.Err()
 	} else {
-		pump := newAnthropicNativeLinePump(scanner, streamInterval)
+		pump = newAnthropicNativeLinePump(scanner, streamInterval)
 		defer pump.stop()
 		for {
 			line, rerr := pump.next()
@@ -605,7 +605,16 @@ func (s *OpenAIGatewayService) streamRawChatCompletions(
 
 	if semanticFailure && clientOutputStarted {
 		MarkResponseCommitted(c)
-		return resultWithUsage(), errors.New("upstream response failed")
+		// Freeze client-visible duration before the bounded accounting-only read.
+		result := resultWithUsage()
+		if pump == nil {
+			// The scanner now belongs to a reader goroutine. Never flush Gin from it.
+			directReader.flush = func() {}
+			pump = newAnthropicNativeLinePump(scanner, 0)
+			defer pump.stop()
+		}
+		drainRawErrorUsage(pump, &result.Usage, 2*time.Second)
+		return result, errors.New("upstream response failed")
 	}
 	if !clientAborted && !terminal.Terminated() {
 		if resetErr, handled := handleOpenAIHTTP2PeerReset(c, account, requestID, scanErr); handled {
