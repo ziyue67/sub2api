@@ -234,7 +234,7 @@ func TestAccountConnectionTimingHandlerHTTP(t *testing.T) {
 				require.Nil(t, last.FirstContent.DurationMS)
 			}
 			expected := "success"
-			if scenario == "upstream-error" || scenario == "incomplete" {
+			if scenario == "upstream-error" || scenario == "incomplete" || scenario == "metadata-only" {
 				expected = "error"
 			}
 			require.Equal(t, expected, last.Outcome)

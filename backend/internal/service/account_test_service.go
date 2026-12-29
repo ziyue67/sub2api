@@ -3734,6 +3734,10 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 				accountTestContent(c, text)
 				s.sendEvent(c, TestEvent{Type: "content", Text: text})
 			}
+			// Only a normal Responses terminal can certify the independent probe.
+			if c.Request != nil && eventType == "response.completed" && response["error"] == nil && response["incomplete_details"] == nil {
+				confirmOAuth429Answer(c.Request.Context(), response["status"] == nil || response["status"] == "completed")
+			}
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
 		case "response.failed":

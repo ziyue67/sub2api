@@ -49,7 +49,7 @@ func (c *updateInstallClient) DownloadFile(_ context.Context, _, dest string, _ 
 }
 
 func (c *updateInstallClient) FetchChecksumFile(context.Context, string) ([]byte, error) {
-	digest := sha256.Sum256([]byte("downloaded release"))
+	digest := sha256.Sum256(c.releaseBytes)
 	return []byte(fmt.Sprintf("%x  %s_%s\n", digest, runtime.GOOS, runtime.GOARCH)), nil
 }
 

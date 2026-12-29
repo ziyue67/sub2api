@@ -150,7 +150,7 @@ func TestIssue817GrokScheduledRecoveryRequiresSavedResult(t *testing.T) {
 						_, _ = w.Write([]byte(`{"error":{"message":"actual concurrent negative"}}`))
 						return
 					}
-					_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
+					_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output_text\":\"ok\"}}\n\n"))
 					return
 				}
 				if tc.response == "available" || tc.response == "exhausted" {
@@ -302,7 +302,7 @@ func TestIssue817GrokManualRecoveryRemainsImmediate(t *testing.T) {
 				_, _ = integrationDB.Exec(`DELETE FROM accounts WHERE id=$1`, id)
 			})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
+				_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output_text\":\"ok\"}}\n\n"))
 			}))
 			t.Cleanup(server.Close)
 			target, err := url.Parse(server.URL)
@@ -367,7 +367,7 @@ func TestIssue817GrokNegativePreservesAdaptiveCooldown(t *testing.T) {
 						_, _ = w.Write([]byte(`{"error":{"message":"offline negative backoff observation"}}`))
 						return
 					}
-					_, _ = w.Write([]byte("data: {\"type\":\"response.completed\"}\n\n"))
+					_, _ = w.Write([]byte("data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output_text\":\"ok\"}}\n\n"))
 				}))
 				t.Cleanup(server.Close)
 				target, err := url.Parse(server.URL)
