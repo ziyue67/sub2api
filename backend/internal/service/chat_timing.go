@@ -3,6 +3,7 @@ package service
 import (
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -74,7 +75,25 @@ func (s *OpenAIGatewayService) ConfigureStreamWarmup(c *gin.Context, group *int6
 	if w.timing.chat {
 		ms = g.ChatWarmupMS
 	}
-	if ms < 350 || ms > 30000 || !streamAllowed(g.StreamWarmupGroups, strconv.FormatInt(*group, 10)) ||
+	if !streamAllowed(g.StreamWarmupGroups, strconv.FormatInt(*group, 10)) {
+		ms = 0
+	}
+	if s.settingService != nil && s.settingService.settingRepo != nil && c.Request != nil {
+		policy, err := s.settingService.groupWarmup(c.Request.Context(), *group, nil)
+		if err != nil || policy.Mode == "off" {
+			return
+		}
+		if policy.Mode == "on" {
+			ms = policy.ResponsesMS
+			if w.timing.chat {
+				ms = policy.ChatMS
+			}
+			if len(policy.AccountIDs) != 0 && !slices.Contains(policy.AccountIDs, account) {
+				return
+			}
+		}
+	}
+	if ms < 350 || ms > 30000 ||
 		(g.StreamWarmupAccounts != "" && !streamAllowed(g.StreamWarmupAccounts, strconv.FormatInt(account, 10))) ||
 		(g.StreamWarmupModels != "" && !streamAllowed(g.StreamWarmupModels, model)) {
 		return
