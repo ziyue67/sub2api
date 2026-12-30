@@ -147,6 +147,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	service.SetOpsLatencyMs(c, service.OpsAuthLatencyMsKey, time.Since(requestStart).Milliseconds())
 	routingStart := time.Now()
 
+	if reqStream {
+		defer service.WrapChatTiming(c, requestStart)()
+	}
 	userReleaseFunc, acquired := h.acquireResponsesUserSlot(c, subject.UserID, subject.Concurrency, apiKey.ID, apiKey.ConcurrencyLimit, reqStream, &streamStarted, reqLog)
 	if !acquired {
 		return
@@ -445,7 +448,8 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		if isPoolAttempt {
 			forwardBody = openAIModelMappedBody(poolPolicyBody, attemptPolicy.Mapping.Mapped, attemptPolicy.Mapping.MappedModel, h.gatewayService.ReplaceModelInBody)
 		}
-		writerSizeBeforeForward := c.Writer.Size()
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
+		h.gatewayService.ConfigureStreamWarmup(c, apiKey.GroupID, account.ID, reqModel)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -461,6 +465,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardCtx = service.WithUpstreamEffectiveEffort(forwardCtx, poolPolicyBody)
 			return h.gatewayService.ForwardAsChatCompletions(rpmAdmission.forwardContext(forwardCtx, account), c, account, forwardBody, promptCacheKey, "")
 		}()
+		streamStarted = service.RecordStreamFlush(c, result) || streamStarted
 		if service.IsUpstreamModerationDenied(err) {
 			return
 		}
@@ -564,7 +569,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 						)
 						return
 					}
-					if c.Writer.Size() != writerSizeBeforeForward {
+					if service.OpenAICompactKeepaliveAdjustedWrittenSize(c) != writerSizeBeforeForward {
 						h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 						h.handleFailoverExhausted(c, failoverErr, true)
 						return

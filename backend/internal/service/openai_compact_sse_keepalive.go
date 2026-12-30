@@ -134,6 +134,10 @@ func startOpenAISSEKeepalive(c *gin.Context, interval time.Duration) func() {
 func (k *openAICompactSSEKeepalive) beat() bool {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	return k.beatLocked()
+}
+
+func (k *openAICompactSSEKeepalive) beatLocked() bool {
 	if k.stopped {
 		return false
 	}

@@ -50,10 +50,12 @@ type usageRecord struct {
 	RateMultiplier        float64   `json:"rate_multiplier"`
 	DurationMs            *int      `json:"duration_ms"`
 	FirstTokenMs          *int      `json:"first_token_ms"`
+	GatewayFirstFlushMS   *int64    `json:"gateway_first_flush_ms,omitempty"`
+	StreamPrewarmed       bool      `json:"stream_prewarmed,omitempty"`
 }
 
 func newUsageRecord(l *dto.UsageLog) usageRecord {
-	return usageRecord{
+	row := usageRecord{
 		ID: l.ID, RequestID: l.RequestID, CreatedAt: l.CreatedAt.UTC(),
 		Model: l.Model, UpstreamResponseModel: l.UpstreamResponseModel, ReasoningEffort: l.ReasoningEffort,
 		InboundEndpoint: l.InboundEndpoint, IPAddress: l.IPAddress, RequestType: l.RequestType, Stream: l.Stream,
@@ -62,6 +64,11 @@ func newUsageRecord(l *dto.UsageLog) usageRecord {
 		TotalCost: l.TotalCost, ActualCost: l.ActualCost, RateMultiplier: l.RateMultiplier,
 		DurationMs: l.DurationMs, FirstTokenMs: l.FirstTokenMs,
 	}
+	if l.QueueTiming != nil {
+		row.GatewayFirstFlushMS = l.QueueTiming.GatewayFirstFlushMS
+		row.StreamPrewarmed = l.QueueTiming.StreamPrewarmed
+	}
+	return row
 }
 
 func usageRecordsError(c *gin.Context, status int, kind, message string) {

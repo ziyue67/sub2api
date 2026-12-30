@@ -1715,10 +1715,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		attemptOutputSizeBefore := OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		upstreamReq = upstreamReq.WithContext(context.WithValue(upstreamReq.Context(), openAIUpstreamReplayStateKey{}, &openAIUpstreamReplayState{}))
 		resp, err := func() (*http.Response, error) {
-			stop := s.startOpenAIHeaderWaitKeepalive(c, reqStream)
+			traced, stop := s.responsesHeaderWait(c, reqStream, upstreamReq)
 			defer stop()
 			nativeHTTPAttempts++
-			return s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+			return s.doOpenAIUpstream(traced, proxyURL, account)
 		}()
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		var phaseTimeout *openAIHTTPPhaseTimeout

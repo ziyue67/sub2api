@@ -743,6 +743,8 @@ const exportToCSV = async () => {
       'Original Cost',
       'First Token (ms)',
       'Duration (ms)',
+      'Gateway First Flush (ms)',
+      'Stream Prewarmed',
     ]
     const rows = allLogs.map((log) => [
       log.created_at,
@@ -766,6 +768,8 @@ const exportToCSV = async () => {
       log.total_cost.toFixed(8),
       log.first_token_ms ?? '',
       log.duration_ms ?? '',
+      log.queue_timing?.gateway_first_flush_ms ?? '',
+      log.queue_timing?.gateway_first_flush_ms == null ? '' : String(!!log.queue_timing.stream_prewarmed),
     ].map(escapeCSVValue))
     const csvContent = [
       headers.map(escapeCSVValue).join(','),

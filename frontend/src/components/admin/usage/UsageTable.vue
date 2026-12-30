@@ -283,6 +283,10 @@
               :style="cacheRateBarStyle(row)"
               aria-hidden="true"
             ></span>
+            <template v-if="row.queue_timing?.gateway_first_flush_ms != null">
+              <span class="col-start-2 text-gray-500 dark:text-gray-400" :title="t('usage.gatewayHint')">{{ t(row.queue_timing.stream_prewarmed ? 'usage.gatewayWarm' : 'usage.gatewayFlush') }}</span>
+              <span data-testid="gateway-flush" class="col-start-3 font-medium tabular-nums" :title="t('usage.gatewayHint')">{{ formatDuration(row.queue_timing.gateway_first_flush_ms) }}</span>
+            </template>
             <span class="col-start-2 row-start-1 text-gray-400 dark:text-gray-500">{{ t(row.queue_timing?.status === 'measured' ? 'usage.latencyFirstToken' : 'requestTiming.legacyFirst') }}</span>
             <span v-if="firstTokenQueueInclusive(row) != null" class="col-start-3 row-start-1 font-medium tabular-nums" :class="LATENCY_TEXT_CLASSES[firstTokenSeverity(firstTokenQueueInclusive(row) ?? 0)]" :title="row.queue_timing?.status === 'measured' ? t('usage.latencyFirstTokenHint') : undefined">
               {{ formatDuration(firstTokenQueueInclusive(row)) }}
