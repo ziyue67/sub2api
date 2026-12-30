@@ -373,6 +373,8 @@ PUT	/api/v1/admin/groups/:id/rate-multipliers	write	admin	none	false	true	-
 DELETE	/api/v1/admin/groups/:id/rpm-overrides	dangerous	admin	none	false	true	-
 PUT	/api/v1/admin/groups/:id/rpm-overrides	write	admin	none	false	true	-
 GET	/api/v1/admin/groups/:id/stats	read	admin	none	false	true	-
+GET	/api/v1/admin/groups/:id/stream-warmup	read	admin	none	false	true	-
+PUT	/api/v1/admin/groups/:id/stream-warmup	write	admin	none	false	true	-
 GET	/api/v1/admin/groups/:id/subscriptions	read	admin	none	false	true	subscriptions.read
 DELETE	/api/v1/admin/groups/:id/user-denied-models	dangerous	admin	none	false	true	-
 PUT	/api/v1/admin/groups/:id/user-denied-models	write	admin	none	false	true	-
