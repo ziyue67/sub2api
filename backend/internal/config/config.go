@@ -1574,7 +1574,12 @@ type GatewayConfig struct {
 	// 0 表示不等待（客户端断开即取消上游请求）。仅 Anthropic 网关入口生效。
 	NonStreamClientDisconnectTimeout int `mapstructure:"non_stream_client_disconnect_timeout"`
 	// StreamKeepaliveInterval: 流式 keepalive 间隔（秒），0表示禁用
-	StreamKeepaliveInterval int `mapstructure:"stream_keepalive_interval"`
+	StreamKeepaliveInterval int    `mapstructure:"stream_keepalive_interval"`
+	ChatWarmupMS            int    `mapstructure:"chat_warmup_ms"`
+	ResponsesWarmupMS       int    `mapstructure:"responses_warmup_ms"`
+	StreamWarmupGroups      string `mapstructure:"stream_warmup_groups"`
+	StreamWarmupAccounts    string `mapstructure:"stream_warmup_accounts"`
+	StreamWarmupModels      string `mapstructure:"stream_warmup_models"`
 	// ImageStreamDataIntervalTimeout: 图片流数据间隔超时（秒），0表示禁用
 	ImageStreamDataIntervalTimeout int `mapstructure:"image_stream_data_interval_timeout"`
 	// ImageStreamKeepaliveInterval: 图片流式 keepalive 间隔（秒），0表示禁用
@@ -3235,6 +3240,11 @@ func setDefaults() {
 	viper.SetDefault("gateway.excel_bps_state_redis_enabled", false)
 	viper.SetDefault("gateway.non_stream_client_disconnect_timeout", 1800)
 	viper.SetDefault("gateway.stream_keepalive_interval", 10)
+	viper.SetDefault("gateway.chat_warmup_ms", 0)
+	viper.SetDefault("gateway.responses_warmup_ms", 0)
+	viper.SetDefault("gateway.stream_warmup_groups", "")
+	viper.SetDefault("gateway.stream_warmup_accounts", "")
+	viper.SetDefault("gateway.stream_warmup_models", "")
 	viper.SetDefault("gateway.image_stream_data_interval_timeout", 900)
 	viper.SetDefault("gateway.image_stream_keepalive_interval", 10)
 	viper.SetDefault("gateway.image_nonstream_keepalive_interval", 0)

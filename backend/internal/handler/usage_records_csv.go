@@ -128,6 +128,7 @@ func usageRecordsCSV(data []usageRecord, keyName string, showModel, showCacheRat
 		header = append(header, "Cache Rate")
 	}
 	header = append(header, "Rate Multiplier", "Billed Cost", "Original Cost", "First Token (ms)", "Duration (ms)")
+	header = append(header, "Gateway First Flush (ms)", "Stream Prewarmed")
 	_ = w.Write(header) // bytes.Buffer writes cannot fail.
 	_, locale := language.MatchStrings(usageCSVLanguages, acceptLanguage)
 	types := map[string]string{"cyber": "Cyber", "live": "Live", "ws_v2": "WS", "stream": "Stream", "sync": "Sync"}
@@ -149,6 +150,12 @@ func usageRecordsCSV(data []usageRecord, keyName string, showModel, showCacheRat
 		cells = append(cells, strconv.FormatFloat(row.RateMultiplier, 'f', -1, 64),
 			usageCSVCost(row.ActualCost), usageCSVCost(row.TotalCost),
 			usageCSVLatency(row.FirstTokenMs), usageCSVLatency(row.DurationMs))
+		flush, warmed := "", ""
+		if row.GatewayFirstFlushMS != nil {
+			flush = strconv.FormatInt(*row.GatewayFirstFlushMS, 10)
+			warmed = strconv.FormatBool(row.StreamPrewarmed)
+		}
+		cells = append(cells, flush, warmed)
 		for i, cell := range cells {
 			if cell != "" && cell != "-" && strings.ContainsRune("=+-@\t\r", rune(cell[0])) {
 				cells[i] = "'" + cell

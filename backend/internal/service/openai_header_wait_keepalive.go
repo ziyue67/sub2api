@@ -37,6 +37,7 @@ func WrapOpenAIResponsesHeaderWait(c *gin.Context, enabled bool) func() {
 
 type openAIHeaderWaitWriter struct {
 	gin.ResponseWriter
+	timing       *streamFlushTiming
 	c            *gin.Context
 	committed    bool
 	errorStatus  int
@@ -80,6 +81,10 @@ func (w *openAIHeaderWaitWriter) FlushError() error {
 		return w.writeErr
 	}
 	err := FlushGatewayResponse(w.ResponseWriter)
+	if err == nil && w.timing != nil && w.timing.first == nil && w.Size() > 0 && w.Status() == http.StatusOK && strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream") {
+		ms := time.Since(w.timing.start).Milliseconds()
+		w.timing.first = &ms
+	}
 	if err != nil {
 		w.writeErr = err
 	}
@@ -114,6 +119,9 @@ func (w *openAIHeaderWaitWriter) writeFailure(body []byte) (int, error) {
 	header.Del("Content-Length")
 	header.Del("Content-Encoding")
 	frame := buildOpenAIResponseFailedSSE("", "", time.Now().Unix(), source, message)
+	if w.timing != nil && w.timing.chat {
+		frame = "data: " + string(source) + "\n\n"
+	}
 	if _, err := w.ResponseWriter.WriteString(frame); err != nil {
 		w.writeErr = err
 		return 0, err

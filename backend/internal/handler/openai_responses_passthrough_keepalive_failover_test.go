@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"strings"
 	"sync"
 	"testing"
@@ -124,6 +125,49 @@ func newOpenAIPassthroughKeepaliveContext(t *testing.T) (*gin.Context, *httptest
 	writer := &openAIPassthroughKeepaliveWriter{ResponseWriter: c.Writer, notify: make(chan struct{})}
 	c.Writer = writer
 	return c, rec, writer
+}
+
+type responsesWarmupUpstream struct {
+	*openAIPassthroughKeepaliveUpstream
+	beat <-chan struct{}
+}
+
+func (u *responsesWarmupUpstream) Do(req *http.Request, proxy string, id int64, slots int) (*http.Response, error) {
+	if id == 1 {
+		trace := httptrace.ContextClientTrace(req.Context())
+		if trace == nil || trace.WroteRequest == nil {
+			return nil, io.ErrUnexpectedEOF
+		}
+		trace.WroteRequest(httptrace.WroteRequestInfo{})
+		select {
+		case <-u.beat:
+		case <-time.After(3 * time.Second):
+			return nil, io.ErrUnexpectedEOF
+		}
+	}
+	return u.openAIPassthroughKeepaliveUpstream.Do(req, proxy, id, slots)
+}
+
+func TestResponsesWarmupFailover429(t *testing.T) {
+	c, rec, writer := newOpenAIPassthroughKeepaliveContext(t)
+	u := &responsesWarmupUpstream{&openAIPassthroughKeepaliveUpstream{responses: []*http.Response{
+		{StatusCode: 429, Header: http.Header{"Content-Type": []string{"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"error":{"message":"rate limit exceeded","type":"rate_limit_error"}}`))},
+		{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(openAIPassthroughKeepaliveOverloadedSSE))},
+		{StatusCode: 200, Header: http.Header{"Content-Type": []string{"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(openAIPassthroughKeepaliveSuccessSSE))},
+	}}, writer.notify}
+	h := newOpenAIPassthroughKeepaliveHandler(t, u)
+	h.cfg.Gateway.StreamKeepaliveInterval = 10
+	h.cfg.Gateway.ResponsesWarmupMS = 350
+	h.cfg.Gateway.StreamWarmupGroups = "3135"
+	h.Responses(c)
+	require.Equal(t, []int64{1, 1, 2}, u.callIDs())
+	body := rec.Body.String()
+	require.True(t, strings.HasPrefix(body, ": keepalive\n\n"))
+	require.Equal(t, 1, strings.Count(body, "event: response.created"))
+	require.Equal(t, 1, strings.Count(body, "event: response.completed"))
+	require.Contains(t, body, "resp_passthrough_ok")
+	require.NotContains(t, body, "response.failed")
+	require.NotContains(t, body, "rate limit exceeded")
 }
 
 func TestOpenAIGatewayHandlerResponsesPassthroughKeepaliveFailoverAcrossAttempts(t *testing.T) {

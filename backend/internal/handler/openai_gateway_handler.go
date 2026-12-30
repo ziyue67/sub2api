@@ -946,7 +946,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return
 	}
-	stopHeaderWait := service.WrapOpenAIResponsesHeaderWait(c, reqStream)
+	stopHeaderWait := service.WrapResponsesTiming(c, reqStream, requestStart)
 	defer stopHeaderWait()
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
 	previousResponseID := ingressFields.PreviousResponseID
@@ -1653,6 +1653,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			attemptBody = append([]byte(nil), attemptBody...)
 		}
 		var videoSlotErr error
+		h.gatewayService.ConfigureStreamWarmup(c, apiKey.GroupID, account.ID, reqModel)
 		result, err := func() (*service.OpenAIForwardResult, error) {
 			defer func() {
 				if accountReleaseFunc != nil {
@@ -1677,6 +1678,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			}
 			return h.gatewayService.Forward(rpmAdmission.forwardContext(forwardCtx, account), c, account, attemptBody)
 		}()
+		service.RecordStreamFlush(c, result)
 		if videoSlotErr != nil {
 			h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "server_error", videoSlotErr.Error(), streamStarted)
 			return

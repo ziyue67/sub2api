@@ -10,6 +10,8 @@ import (
 // QueueTiming keeps explicitly sampled server and forwarding observations apart
 // from protocol-specific legacy duration/first_token fields. It is never client E2E.
 type QueueTiming struct {
+	GatewayFirstFlushMS *int64 `json:"gateway_first_flush_ms,omitempty"`
+	StreamPrewarmed     bool   `json:"stream_prewarmed,omitempty"`
 	Status              string `json:"status"`
 	Source              string `json:"source"`
 	Scope               string `json:"scope"`

@@ -2296,6 +2296,8 @@ export interface UsageLog {
   first_token_ms: number | null
   queue_wait_ms?: number | null
   queue_timing?: {
+    gateway_first_flush_ms?: number
+    stream_prewarmed?: boolean
     status: string; source: string; scope: string; queue_clamped: boolean
     server_first_token_ms: number | null; server_duration_ms: number
     forward_first_token_ms: number | null; forward_duration_ms: number

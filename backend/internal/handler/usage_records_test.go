@@ -211,6 +211,12 @@ func TestUsageRecordsPagesAndVisibility(t *testing.T) {
 	require.Equal(t, float64(11), page.Data[0]["id"])
 }
 
+func TestUsageRecordsChatWarmupColumns(t *testing.T) {
+	flush, token := int64(480), 5200
+	data := usageRecordsCSV([]usageRecord{{FirstTokenMs: &token, GatewayFirstFlushMS: &flush, StreamPrewarmed: true}}, "key", false, false, "en")
+	require.Contains(t, string(data), ",5200,,480,true")
+}
+
 func TestUsageRecordsCSV(t *testing.T) {
 	model, ip := "response", "192.0.2.1"
 	repo := recordsTestRepo{list: func(_, _ int64, start, _ time.Time, pos *service.UsageRecordPosition, _ int) ([]service.UsageLog, error) {
@@ -246,6 +252,8 @@ func TestUsageRecordsCSV(t *testing.T) {
 				row = strings.Replace(row, "public|", "public|response|", 1)
 				row = strings.Replace(row, "|0.5|", "|25.0%|0.5|", 1)
 			}
+			header += "|Gateway First Flush (ms)|Stream Prewarmed"
+			row += "||"
 			require.Equal(t, strings.Split(header, "|"), cells[0])
 			require.Equal(t, strings.Split(row, "|"), cells[1])
 			next := query + "&cursor=" + w.Header().Get("X-Next-Cursor")
