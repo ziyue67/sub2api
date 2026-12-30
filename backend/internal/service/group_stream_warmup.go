@@ -50,7 +50,10 @@ func (s *SettingService) groupWarmup(ctx context.Context, id int64, update *Grou
 	if !ok {
 		value, _ = s.streamWarmupGroups.LoadOrStore(id, &warmupEntry{})
 	}
-	entry := value.(*warmupEntry)
+	entry, ok := value.(*warmupEntry)
+	if !ok || entry == nil {
+		return GroupStreamWarmup{}, errors.New("invalid group warmup cache entry")
+	}
 	entry.Lock()
 	defer entry.Unlock()
 	if update == nil && time.Now().Before(entry.expires) {

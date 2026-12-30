@@ -61,6 +61,13 @@ func TestGroupStreamWarmupHotUpdate(t *testing.T) {
 	check(7, 3, false, 0)
 	check(8, 3, false, 500)
 }
+func TestGroupStreamWarmupInvalidCache(t *testing.T) {
+	settings := &SettingService{settingRepo: &groupWarmupTestRepo{}}
+	settings.streamWarmupGroups.Store(int64(7), "invalid")
+	_, err := settings.groupWarmup(context.Background(), 7, nil)
+	require.Error(t, err)
+}
+
 func TestGroupStreamWarmupValidation(t *testing.T) {
 	for _, p := range []GroupStreamWarmup{{Mode: "unknown"}, {Mode: "on"}, {Mode: "on", ChatMS: 349}, {Mode: "on", ResponsesMS: 30001}, {Mode: "on", ChatMS: 500, AccountIDs: []int64{2, 2}}} {
 		require.False(t, p.Valid())
