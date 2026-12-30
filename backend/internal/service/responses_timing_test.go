@@ -37,7 +37,7 @@ func TestResponsesWarmupRetryAndFrames(t *testing.T) {
 	resp, err := up.Client().Do(req)
 	stop()
 	require.NoError(t, err)
-	resp.Body.Close()
+	require.NoError(t, resp.Body.Close())
 	require.Equal(t, 429, resp.StatusCode)
 	require.Equal(t, before, OpenAICompactKeepaliveAdjustedWrittenSize(c))
 	require.False(t, openAIStreamClientOutputStarted(c, false))
