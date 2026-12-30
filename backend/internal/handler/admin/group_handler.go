@@ -617,6 +617,49 @@ func (h *GroupHandler) GetAll(c *gin.Context) {
 	response.Success(c, outGroups)
 }
 
+// StreamWarmup manages HTTP SSE comments separately from WebSocket settings.
+func (h *GroupHandler) StreamWarmup(c *gin.Context) {
+	if h.rejectUnsupportedSimpleModeOperation(c, "advanced") {
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid group ID")
+		return
+	}
+	ctx := c.Request.Context()
+	group, err := h.adminService.GetGroup(ctx, id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	if group == nil || (group.Platform != "openai" && group.Platform != "composite") {
+		response.BadRequest(c, "Streaming warmup requires an OpenAI or composite group")
+		return
+	}
+	store, ok := h.adminService.(interface {
+		GroupStreamWarmup(context.Context, int64, *service.GroupStreamWarmup) (service.GroupStreamWarmup, error)
+	})
+	if !ok {
+		response.Error(c, 503, "Group warmup unavailable")
+		return
+	}
+	var update *service.GroupStreamWarmup
+	if c.Request.Method == "PUT" {
+		update = &service.GroupStreamWarmup{}
+		if c.ShouldBindJSON(update) != nil || !update.Valid() {
+			response.BadRequest(c, "Invalid warmup mode, delays or account IDs")
+			return
+		}
+	}
+	result, err := store.GroupStreamWarmup(ctx, id, update)
+	if err != nil {
+		response.Error(c, 503, "Group warmup settings unavailable")
+		return
+	}
+	response.Success(c, result)
+}
+
 // GetByID handles getting a group by ID
 // GET /api/v1/admin/groups/:id
 func (h *GroupHandler) GetByID(c *gin.Context) {

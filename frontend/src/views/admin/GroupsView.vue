@@ -2307,6 +2307,13 @@
           />
           <p class="input-hint">{{ t("admin.groups.form.rpmLimitHint") }}</p>
         </div>
+        <GroupStreamWarmup
+          v-if="showEditModal && ['openai', 'composite'].includes(editForm.platform)"
+          :key="editingGroup.id"
+          ref="warmupRef"
+          :group-id="editingGroup.id"
+          :disabled="submitting"
+        />
         <GroupAntiDistillationSettings
           v-if="['openai', 'anthropic'].includes(editForm.platform)"
           :group-id="editingGroup.id"
@@ -4307,6 +4314,7 @@
 
 <script setup lang="ts">
 import NativeCNPlatformsNotice from '@/components/common/NativeCNPlatformsNotice.vue'
+import GroupStreamWarmup from '@/components/admin/group/GroupStreamWarmup.vue'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
@@ -4940,6 +4948,7 @@ let liveCapabilityRequest: Promise<{
 const showSortModal = ref(false);
 const submitting = ref(false);
 const sortSubmitting = ref(false);
+const warmupRef = ref<InstanceType<typeof GroupStreamWarmup> | null>(null);
 const editingGroup = ref<AdminGroup | null>(null);
 const deletingGroup = ref<AdminGroup | null>(null);
 const duplicatingGroupIds = reactive(new Set<number>());
@@ -6401,6 +6410,8 @@ const closeEditModal = () => {
 
 const handleUpdateGroup = async () => {
   if (!editingGroup.value) return;
+  const warmup = warmupRef.value;
+  if (warmup && !warmup.validate()) return;
   if (!editForm.name.trim()) {
     appStore.showError(t("admin.groups.nameRequired"));
     return;
@@ -6587,6 +6598,10 @@ const handleUpdateGroup = async () => {
         }
       : payload;
     await adminAPI.groups.update(editingGroup.value.id, requestData);
+    if (warmup && !(await warmup.save())) {
+      loadGroups();
+      return;
+    }
     appStore.showSuccess(t("admin.groups.groupUpdated"));
     closeEditModal();
     loadGroups();
