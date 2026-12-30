@@ -1,16 +1,16 @@
 <template>
   <section class="space-y-3 border-y border-gray-200 py-4 dark:border-dark-700">
     <div class="flex flex-wrap items-center justify-between gap-2">
-      <label class="input-label" :for="fieldId">{{ t('title') }}</label>
+      <label class="input-label" :for="fieldId">{{ t('admin.groups.form.streamWarmup.title') }}</label>
       <select v-if="ready" :id="fieldId" v-model="mode" :disabled="disabled" class="input !w-auto">
-        <option value="inherit">{{ t('inherit') }}</option>
-        <option value="off">{{ t('off') }}</option>
-        <option value="on">{{ t('on') }}</option>
+        <option value="inherit">{{ t('admin.groups.form.streamWarmup.inherit') }}</option>
+        <option value="off">{{ t('admin.groups.form.streamWarmup.off') }}</option>
+        <option value="on">{{ t('admin.groups.form.streamWarmup.on') }}</option>
       </select>
       <button v-else-if="failed" type="button" class="text-sm text-primary-600 dark:text-primary-400" @click="load">
-        {{ t('retry') }}
+        {{ t('admin.groups.form.streamWarmup.retry') }}
       </button>
-      <span v-else class="input-hint">{{ t('loading') }}</span>
+      <span v-else class="input-hint">{{ t('admin.groups.form.streamWarmup.loading') }}</span>
     </div>
     <fieldset v-if="ready && mode === 'on'" class="space-y-3" :disabled="disabled">
       <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -19,14 +19,14 @@
           <input v-model="delays[field.key]" class="input" type="number" min="0" max="30000" step="1" required />
         </label>
       </div>
-      <p class="input-hint">{{ t('hint') }}</p>
+      <p class="input-hint">{{ t('admin.groups.form.streamWarmup.hint') }}</p>
       <label class="block">
-        <span class="input-label">{{ t('accounts') }}</span>
-        <input v-model="accounts" type="text" class="input" :placeholder="t('all')" />
+        <span class="input-label">{{ t('admin.groups.form.streamWarmup.accounts') }}</span>
+        <input v-model="accounts" type="text" class="input" :placeholder="t('admin.groups.form.streamWarmup.all')" />
       </label>
     </fieldset>
     <p v-if="ready && invalid" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ invalid }}</p>
-    <p v-if="saveFailed" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t('partial') }}</p>
+    <p v-if="saveFailed" role="alert" class="text-sm text-red-600 dark:text-red-400">{{ t('admin.groups.form.streamWarmup.partial') }}</p>
   </section>
 </template>
 
@@ -36,26 +36,7 @@ import { useI18n } from 'vue-i18n'
 import { apiClient } from '@/api/client'
 
 const props = defineProps<{ groupId: number; disabled: boolean }>()
-const { t } = useI18n({ useScope: 'local', messages: {
-  zh: {
-    title: '流式响应预热', inherit: '跟随服务器', off: '关闭', on: '开启',
-    retry: '预热设置读取失败，重试', loading: '读取中…',
-    hint: '350–30000 ms，0 表示关闭该协议。仅 HTTP SSE，不影响 WebSocket。',
-    accounts: '上游账号 ID（逗号分隔）', all: '留空表示全部符合条件的上游',
-    invalid: '延迟须为 0 或 350–30000 的整数，至少开启一个协议。',
-    ids: '最多 100 个账号 ID，请填写不重复的正整数。',
-    partial: '分组已更新，但预热设置未保存，请重试。'
-  },
-  en: {
-    title: 'Stream warm-up', inherit: 'Server default', off: 'Off', on: 'On',
-    retry: 'Load failed. Retry', loading: 'Loading…',
-    hint: '350–30000 ms, or 0 to disable a protocol. HTTP SSE only; WebSocket is unaffected.',
-    accounts: 'Account IDs (comma-separated)', all: 'All eligible accounts',
-    invalid: 'Use 0 or an integer from 350 to 30000. Enable at least one protocol.',
-    ids: 'Enter up to 100 unique positive account IDs.',
-    partial: 'Group updated, but warm-up settings were not saved. Please retry.'
-  }
-} })
+const { t } = useI18n()
 type Policy = { mode: 'inherit' | 'off' | 'on'; responses_ms: number; chat_ms: number; account_ids: number[] }
 const endpoint = '/admin/groups/' + props.groupId + '/stream-warmup'
 const fieldId = 'stream-warmup-' + props.groupId
@@ -71,9 +52,9 @@ const ids = computed(() => accounts.value.trim() ? accounts.value.split(/[,，]/
 const invalid = computed(() => {
   if (mode.value !== 'on') return ''
   const values = Object.values(delays)
-  if (!values.some(Boolean) || values.some(n => !Number.isInteger(n) || (n !== 0 && (n < 350 || n > 30000)))) return t('invalid')
+  if (!values.some(Boolean) || values.some(n => !Number.isInteger(n) || (n !== 0 && (n < 350 || n > 30000)))) return t('admin.groups.form.streamWarmup.invalid')
   const list = ids.value
-  if (list.length > 100 || list.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(list).size !== list.length) return t('ids')
+  if (list.length > 100 || list.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(list).size !== list.length) return t('admin.groups.form.streamWarmup.ids')
   return ''
 })
 function payload(): Policy {
