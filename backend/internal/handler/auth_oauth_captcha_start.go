@@ -30,11 +30,13 @@ func (h *AuthHandler) requireActionCaptchaForOAuthLoginStart(c *gin.Context) boo
 	if c.Request.Method == http.MethodPost {
 		_ = c.ShouldBindJSON(&req)
 	}
-	if err := h.authService.VerifyActionCaptchaIfEnabled(c.Request.Context(), service.CaptchaProof{
-		TurnstileToken: req.TurnstileToken,
-		TencentTicket:  req.TencentCaptchaTicket,
-		TencentRandstr: req.TencentCaptchaRandstr,
-	}, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyScene(c.Request.Context(), "oauth", c.GetHeader("X-Captcha-Proof"), ip.GetClientIP(c), func() error {
+		return h.authService.VerifyActionCaptchaIfEnabled(c.Request.Context(), service.CaptchaProof{
+			TurnstileToken: req.TurnstileToken,
+			TencentTicket:  req.TencentCaptchaTicket,
+			TencentRandstr: req.TencentCaptchaRandstr,
+		}, ip.GetClientIP(c))
+	}); err != nil {
 		response.ErrorFrom(c, err)
 		return false
 	}

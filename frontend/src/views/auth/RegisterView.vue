@@ -473,6 +473,7 @@ const showAgreementModal = ref<boolean>(false)
 // Turnstile
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const turnstileToken = ref<string>('')
+const tencentTicket = ref('')
 const tencentCaptchaRandstr = ref<string>('')
 const aliyunCaptchaReady = computed(
   () =>
@@ -585,17 +586,18 @@ onMounted(async () => {
 
   try {
     const settings = await getPublicSettings()
+    useSceneRules = !!settings.captcha_scenes
     registrationEnabled.value = settings.registration_enabled
     emailVerifyEnabled.value = settings.email_verify_enabled
     promoCodeEnabled.value = settings.promo_code_enabled
     invitationCodeEnabled.value = settings.invitation_code_enabled
     affiliateEnabled.value = settings.affiliate_enabled || settings.agent_reseller_enabled === true
-    turnstileEnabled.value = settings.turnstile_enabled
+    turnstileEnabled.value = !settings.captcha_scenes && settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
-    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
+    tencentCaptchaEnabled.value = !settings.captcha_scenes && settings.tencent_captcha_enabled === true
     tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
     tencentCaptchaRegion.value = settings.tencent_captcha_region || 'cn'
-    aliyunCaptchaEnabled.value = settings.aliyun_captcha_enabled === true
+    aliyunCaptchaEnabled.value = !settings.captcha_scenes && settings.aliyun_captcha_enabled === true
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
@@ -871,12 +873,14 @@ function onTurnstileVerify(token: string, randstr = ''): void {
 
 function onTurnstileExpire(): void {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = t('auth.turnstileExpired')
 }
 
 function onTurnstileError(): void {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = t('auth.turnstileFailed')
 }
@@ -884,6 +888,7 @@ function onTurnstileError(): void {
 function resetCaptchaProof(): void {
   turnstileRef.value?.reset()
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = ''
 }
@@ -894,21 +899,28 @@ async function acquireActionProof(): Promise<boolean> {
   const proof = await turnstileRef.value?.verifyAction()
   if (!proof) return false
 
-  turnstileToken.value = proof.token
+  if (tencentCaptchaEnabled.value) tencentTicket.value = proof.token
+  else turnstileToken.value = proof.token
   tencentCaptchaRandstr.value = proof.randstr
   return true
 }
 
+let useSceneRules = false
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
   if (registrationActionDisabled.value) return
 
-  if (!actionCaptchaEnabled.value) {
+  if (!actionCaptchaEnabled.value && !useSceneRules) {
     window.location.href = buildOAuthLoginStartURL(request)
     return
   }
 
   isLoading.value = true
   try {
+    if (useSceneRules) {
+      const result = await startOAuthLogin(request, {})
+      window.location.href = result.authorize_url
+      return
+    }
     const proof = await turnstileRef.value?.verifyAction()
     if (!proof) return
 
@@ -916,6 +928,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
       request,
       tencentCaptchaEnabled.value
         ? {
+            ...(turnstileEnabled.value ? { turnstile_token: turnstileToken.value } : {}),
             tencent_captcha_ticket: proof.token,
             tencent_captcha_randstr: proof.randstr
           }
@@ -1105,7 +1118,7 @@ async function handleRegister(): Promise<void> {
           password: formData.password,
           turnstile_token:
             turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-          tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
+          tencent_captcha_ticket: tencentCaptchaEnabled.value ? tencentTicket.value : undefined,
           tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
           promo_code: formData.promo_code || undefined,
           invitation_code: formData.invitation_code || undefined,
@@ -1124,7 +1137,7 @@ async function handleRegister(): Promise<void> {
       password: formData.password,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-      tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
+      tencent_captcha_ticket: tencentCaptchaEnabled.value ? tencentTicket.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
       promo_code: formData.promo_code || undefined,
       invitation_code: formData.invitation_code || undefined,

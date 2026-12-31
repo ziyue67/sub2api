@@ -2332,12 +2332,28 @@
                 v-if="captchaMasterEnabled"
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >
+                <div class="mb-4 flex flex-wrap items-center gap-4 text-sm">
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="form.turnstile_enabled" @change="toggleCaptcha('turnstile')" />
+                    {{ t("admin.settings.captcha.providerTurnstile") }}
+                  </label>
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="form.tencent_captcha_enabled" @change="toggleCaptcha('tencent')" />
+                    {{ t("admin.settings.captcha.providerTencent") }}
+                  </label>
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="form.aliyun_captcha_enabled" @change="toggleCaptcha('aliyun')" />
+                    {{ t("admin.settings.captcha.providerAliyun") }}
+                  </label>
+                </div>
+                <CaptchaSceneTable v-model="form.captcha_scenes" :active="activeCaptchaProviders" :probe="form.upload_probe_captcha" />
                 <!-- Provider Selector -->
                 <div class="mb-6">
                   <label
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                   >
                     {{ t("admin.settings.captcha.provider") }}
+                    <span class="ml-2 text-xs text-gray-500">{{ t("admin.settings.captcha.requireAll") }}</span>
                   </label>
                   <div
                     class="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
@@ -2354,6 +2370,7 @@
                       @click="selectCaptchaProvider('turnstile')"
                     >
                       {{ t("admin.settings.captcha.providerTurnstile") }}
+                      <span v-if="form.turnstile_enabled" class="text-emerald-600">✓</span>
                     </button>
                     <button
                       type="button"
@@ -2367,6 +2384,7 @@
                       @click="selectCaptchaProvider('tencent')"
                     >
                       {{ t("admin.settings.captcha.providerTencent") }}
+                      <span v-if="form.tencent_captcha_enabled" class="text-emerald-600">✓</span>
                     </button>
                     <button
                       type="button"
@@ -10287,6 +10305,8 @@
 </template>
 
 <script setup lang="ts">
+import CaptchaSceneTable from "@/components/admin/CaptchaSceneTable.vue";
+import { defaultRules, providers as sceneProviders } from "@/utils/captchaScenes";
 import ModelPlazaCurrencySettings from '@/components/settings/ModelPlazaCurrencySettings.vue'
 import { defaultPlazaCurrencySettings } from '@/utils/plazaCurrency'
 import EncryptedHistory409Settings from "@/components/settings/EncryptedHistory409Settings.vue";
@@ -11263,6 +11283,8 @@ const form = reactive<SettingsForm>({
     sort_order: number;
     hide_open_button?: boolean;
   }>,
+  captcha_scenes: "",
+  upload_probe_captcha: false,
   custom_endpoints: [] as Array<{
     probe_via_default?: boolean;
     upload_probe?: boolean;
@@ -11575,18 +11597,45 @@ const riskControlAllowlistedUserIds = computed<number[]>({
   },
 });
 
+const activeCaptchaProviders = computed(() => sceneProviders.filter(p =>
+  p === "turnstile" ? form.turnstile_enabled : p === "tencent" ? form.tencent_captcha_enabled : form.aliyun_captcha_enabled
+));
 const captchaMasterEnabled = computed({
   get: () =>
     form.turnstile_enabled ||
     form.tencent_captcha_enabled ||
     form.aliyun_captcha_enabled,
-  set: (enabled: boolean) =>
-    applyCaptchaSelection(enabled ? captchaProviderSelection.value : null),
+  set: (enabled: boolean) => {
+    applyCaptchaSelection(enabled ? captchaProviderSelection.value : null);
+    if (!enabled) {
+      form.upload_probe_captcha = false;
+      form.captcha_scenes = "";
+    }
+  },
 });
 
-function selectCaptchaProvider(provider: CaptchaProviderSelection): void {
+function toggleCaptcha(provider: CaptchaProviderSelection): void {
+  if (!form.captcha_scenes) {
+    form.captcha_scenes = JSON.stringify(defaultRules(activeCaptchaProviders.value, !!form.upload_probe_captcha));
+  }
+  if (provider === "aliyun") {
+    applyCaptchaSelection(form.aliyun_captcha_enabled ? null : "aliyun");
+  } else {
+    form.aliyun_captcha_enabled = false;
+    if (provider === "turnstile") form.turnstile_enabled = !form.turnstile_enabled;
+    else form.tencent_captcha_enabled = !form.tencent_captcha_enabled;
+  }
+  if (!captchaMasterEnabled.value) {
+    form.upload_probe_captcha = false;
+    form.captcha_scenes = "";
+  }
   captchaProviderSelection.value = provider;
-  applyCaptchaSelection(provider);
+}
+
+function selectCaptchaProvider(provider: CaptchaProviderSelection): void {
+  // Legacy single-provider selection; scene rules own activation after multi-select.
+  if (!form.captcha_scenes) applyCaptchaSelection(provider);
+  captchaProviderSelection.value = provider;
 }
 
 // 天御中国站与国际站是两套独立账号体系，控制台与文档入口不通用，
@@ -13169,6 +13218,8 @@ async function saveSettings() {
         ...item,
         label: item.label.trim() || item.label_zh?.trim() || item.label_en?.trim() || "",
       })),
+      captcha_scenes: form.captcha_scenes,
+      upload_probe_captcha: form.captcha_scenes ? false : form.upload_probe_captcha,
       custom_endpoints: form.custom_endpoints,
       frontend_url: form.frontend_url,
       smtp_host: form.smtp_host,

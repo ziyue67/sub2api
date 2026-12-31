@@ -194,6 +194,8 @@ type UpdateSettingsRequest struct {
 	CatfkEnabled                *bool                 `json:"catfk_enabled"`
 	CatfkShopURL                *string               `json:"catfk_shop_url"`
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
+	CaptchaScenes               *string               `json:"captcha_scenes"`
+	UploadProbeCaptcha          *bool                 `json:"upload_probe_captcha"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 
 	// 默认配置
@@ -894,14 +896,14 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	if _, sent := sentFields["aliyun_captcha_enabled"]; !sent {
 		aliyunCaptchaEnabled = previousSettings.AliyunCaptchaEnabled
 	}
-	enabledCaptchaProviders := 0
-	for _, enabled := range []bool{turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled} {
-		if enabled {
-			enabledCaptchaProviders++
-		}
+	req.TurnstileEnabled = turnstileEnabled
+	req.TencentCaptchaEnabled = tencentCaptchaEnabled
+	req.AliyunCaptchaEnabled = aliyunCaptchaEnabled
+	if _, sent := sentFields["turnstile_site_key"]; !sent {
+		req.TurnstileSiteKey = previousSettings.TurnstileSiteKey
 	}
-	if enabledCaptchaProviders > 1 {
-		response.BadRequest(c, "Multiple captcha providers (Cloudflare Turnstile / Tencent Captcha / Aliyun Captcha) cannot be enabled at the same time")
+	if aliyunCaptchaEnabled && (turnstileEnabled || tencentCaptchaEnabled) {
+		response.BadRequest(c, "Aliyun Captcha must be used on its own")
 		return
 	}
 	// 阿里云地域 normalize：未发送保留已存值，非法值一律按中国内地落库
@@ -919,8 +921,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		req.TencentCaptchaRegion = service.TencentCaptchaRegionCN
 	}
 
-	// Turnstile 参数验证
-	if req.TurnstileEnabled {
+	// Validate credentials on captcha changes, not unrelated partial updates.
+	captchaChanged := req.CaptchaScenes != nil || req.UploadProbeCaptcha != nil
+	for field := range sentFields {
+		if strings.HasPrefix(field, "turnstile_") || strings.HasPrefix(field, "tencent_captcha_") || strings.HasPrefix(field, "aliyun_captcha_") {
+			captchaChanged = true
+			break
+		}
+	}
+	if captchaChanged && req.TurnstileEnabled {
 		// 检查必填字段
 		if req.TurnstileSiteKey == "" {
 			response.BadRequest(c, "Turnstile Site Key is required when enabled")
@@ -946,7 +955,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
-	if tencentCaptchaEnabled {
+	if captchaChanged && tencentCaptchaEnabled {
 		if _, sent := sentFields["tencent_captcha_app_id"]; !sent {
 			req.TencentCaptchaAppID = previousSettings.TencentCaptchaAppID
 		}
@@ -979,7 +988,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// 阿里云验证码 2.0 参数验证
-	if aliyunCaptchaEnabled {
+	if captchaChanged && aliyunCaptchaEnabled {
 		if _, sent := sentFields["aliyun_captcha_scene_id"]; !sent {
 			req.AliyunCaptchaSceneID = previousSettings.AliyunCaptchaSceneID
 		}
@@ -1660,6 +1669,29 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		maxEndpointDescriptionLen = 200
 	)
 
+	captchaScenes := previousSettings.CaptchaScenes
+	if req.CaptchaScenes != nil {
+		captchaScenes = *req.CaptchaScenes
+	}
+	if captchaScenes == "" && turnstileEnabled && tencentCaptchaEnabled {
+		response.BadRequest(c, "Cloudflare and Tencent cannot be enabled at the same time without captcha scene rules")
+		return
+	}
+	if err := service.ValidateCaptchaScenes(captchaScenes, turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+	probeCaptcha := previousSettings.UploadProbeCaptcha
+	if req.UploadProbeCaptcha != nil {
+		probeCaptcha = *req.UploadProbeCaptcha
+	}
+	if captchaScenes != "" {
+		probeCaptcha = false
+	}
+	if probeCaptcha && !turnstileEnabled && !tencentCaptchaEnabled && !aliyunCaptchaEnabled {
+		response.BadRequest(c, "Upload probe protection requires captcha")
+		return
+	}
 	customEndpointsJSON := previousSettings.CustomEndpoints
 	if req.CustomEndpoints != nil {
 		endpoints := *req.CustomEndpoints
@@ -1972,6 +2004,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CatfkEnabled:                           catfkEnabled,
 		CatfkShopURL:                           catfkShopURL,
 		CustomMenuItems:                        customMenuJSON,
+		CaptchaScenes:                          captchaScenes,
+		UploadProbeCaptcha:                     probeCaptcha,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
 		DefaultBalance:                         req.DefaultBalance,
@@ -2987,6 +3021,8 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CatfkEnabled:                                           updatedSettings.CatfkEnabled,
 		CatfkShopURL:                                           updatedSettings.CatfkShopURL,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
+		CaptchaScenes:                                          updatedSettings.CaptchaScenes,
+		UploadProbeCaptcha:                                     updatedSettings.UploadProbeCaptcha,
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,
 		DefaultBalance:                                         updatedSettings.DefaultBalance,

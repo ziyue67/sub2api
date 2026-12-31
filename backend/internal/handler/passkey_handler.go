@@ -80,11 +80,13 @@ func (h *PasskeyHandler) BeginLogin(c *gin.Context) {
 	}
 	var req passkeyBeginLoginRequest
 	_ = c.ShouldBindJSON(&req)
-	if err := h.authService.VerifyActionCaptchaIfEnabled(c.Request.Context(), service.CaptchaProof{
-		TurnstileToken: req.TurnstileToken,
-		TencentTicket:  req.TencentCaptchaTicket,
-		TencentRandstr: req.TencentCaptchaRandstr,
-	}, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyScene(c.Request.Context(), "login", c.GetHeader("X-Captcha-Proof"), ip.GetClientIP(c), func() error {
+		return h.authService.VerifyActionCaptchaIfEnabled(c.Request.Context(), service.CaptchaProof{
+			TurnstileToken: req.TurnstileToken,
+			TencentTicket:  req.TencentCaptchaTicket,
+			TencentRandstr: req.TencentCaptchaRandstr,
+		}, ip.GetClientIP(c))
+	}); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

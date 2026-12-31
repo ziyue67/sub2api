@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import CaptchaScenePrompt from '@/components/CaptchaScenePrompt.vue'
 import { RouterView, useRouter, useRoute } from 'vue-router'
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
@@ -213,6 +214,7 @@ onMounted(async () => {
 
 <template>
   <NavigationProgress />
+  <CaptchaScenePrompt />
   <RouterView />
   <Toast />
   <AnnouncementPopup />

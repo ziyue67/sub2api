@@ -129,6 +129,26 @@ describe('Tencent captcha action gate', () => {
     })
   })
 
+  it('sends both independent proofs when both providers are selected', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({
+      turnstile_enabled: true, turnstile_site_key: 'cf-site',
+      tencent_captcha_enabled: true, tencent_captcha_app_id: 'tencent-app-id'
+    })
+    const wrapper = mountLogin()
+    await flushPromises()
+    wrapper.getComponent(CaptchaChallengeStub).vm.$emit('verify', 'cf-test-token', '')
+    await wrapper.get('#email').setValue('user@example.com')
+    await wrapper.get('#password').setValue('secret-123')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(loginMock).toHaveBeenCalledWith(expect.objectContaining({
+      turnstile_token: 'cf-test-token',
+      tencent_captcha_ticket: 'ticket-1',
+      tencent_captcha_randstr: '@rand-1'
+    }))
+    wrapper.unmount()
+  })
+
   it('clicking login opens Tencent captcha before calling login', async () => {
     const wrapper = mountLogin()
     await flushPromises()

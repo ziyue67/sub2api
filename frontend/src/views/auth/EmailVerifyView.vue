@@ -252,6 +252,7 @@ type PendingOAuthCreateAccountResponse = {
 const email = ref<string>('')
 const password = ref<string>('')
 const initialTurnstileToken = ref<string>('')
+const initialTencentTicket = ref<string>('')
 const initialTencentCaptchaRandstr = ref<string>('')
 const promoCode = ref<string>('')
 const invitationCode = ref<string>('')
@@ -292,8 +293,10 @@ const emailDomainQuotaEnabled = ref<boolean>(false)
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const createAccountTurnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const resendTurnstileToken = ref<string>('')
+const resendTencentTicket = ref<string>('')
 const resendTencentCaptchaRandstr = ref<string>('')
 const createAccountTurnstileToken = ref<string>('')
+const createAccountTencentTicket = ref<string>('')
 const createAccountTencentCaptchaRandstr = ref<string>('')
 const showResendTurnstile = ref<boolean>(false)
 const aliyunCaptchaReady = computed(
@@ -347,7 +350,8 @@ onMounted(async () => {
       email.value = registerData.email || ''
       password.value = registerData.password || ''
       initialTurnstileToken.value =
-        registerData.tencent_captcha_ticket || registerData.turnstile_token || ''
+        registerData.turnstile_token || ''
+      initialTencentTicket.value = registerData.tencent_captcha_ticket || ''
       initialTencentCaptchaRandstr.value = registerData.tencent_captcha_randstr || ''
       promoCode.value = registerData.promo_code || ''
       invitationCode.value = registerData.invitation_code || ''
@@ -377,12 +381,12 @@ onMounted(async () => {
   try {
     const settings = await getPublicSettings()
     canResetPassword.value = settings.password_reset_enabled === true && !settings.backend_mode_enabled
-    turnstileEnabled.value = settings.turnstile_enabled
+    turnstileEnabled.value = !settings.captcha_scenes && settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
-    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
+    tencentCaptchaEnabled.value = !settings.captcha_scenes && settings.tencent_captcha_enabled === true
     tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
     tencentCaptchaRegion.value = settings.tencent_captcha_region || 'cn'
-    aliyunCaptchaEnabled.value = settings.aliyun_captcha_enabled === true
+    aliyunCaptchaEnabled.value = !settings.captcha_scenes && settings.aliyun_captcha_enabled === true
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
@@ -439,12 +443,14 @@ function onTurnstileVerify(token: string, randstr = ''): void {
 
 function onTurnstileExpire(): void {
   resendTurnstileToken.value = ''
+  resendTencentTicket.value = ''
   resendTencentCaptchaRandstr.value = ''
   errors.value.turnstile = t('auth.turnstileExpired')
 }
 
 function onTurnstileError(): void {
   resendTurnstileToken.value = ''
+  resendTencentTicket.value = ''
   resendTencentCaptchaRandstr.value = ''
   errors.value.turnstile = t('auth.turnstileFailed')
 }
@@ -457,18 +463,21 @@ function onCreateAccountTurnstileVerify(token: string, randstr = ''): void {
 
 function onCreateAccountTurnstileExpire(): void {
   createAccountTurnstileToken.value = ''
+  createAccountTencentTicket.value = ''
   createAccountTencentCaptchaRandstr.value = ''
   errors.value.turnstile = t('auth.turnstileExpired')
 }
 
 function onCreateAccountTurnstileError(): void {
   createAccountTurnstileToken.value = ''
+  createAccountTencentTicket.value = ''
   createAccountTencentCaptchaRandstr.value = ''
   errors.value.turnstile = t('auth.turnstileFailed')
 }
 
 function resetCreateAccountTurnstile(): void {
   createAccountTurnstileToken.value = ''
+  createAccountTencentTicket.value = ''
   createAccountTencentCaptchaRandstr.value = ''
   createAccountTurnstileRef.value?.reset()
 }
@@ -479,7 +488,8 @@ async function acquireResendActionProof(): Promise<boolean> {
   const proof = await turnstileRef.value?.verifyAction()
   if (!proof) return false
 
-  resendTurnstileToken.value = proof.token
+  if (tencentCaptchaEnabled.value) resendTencentTicket.value = proof.token
+  else resendTurnstileToken.value = proof.token
   resendTencentCaptchaRandstr.value = proof.randstr
   return true
 }
@@ -490,7 +500,8 @@ async function acquireCreateAccountActionProof(): Promise<boolean> {
   const proof = await createAccountTurnstileRef.value?.verifyAction()
   if (!proof) return false
 
-  createAccountTurnstileToken.value = proof.token
+  if (tencentCaptchaEnabled.value) createAccountTencentTicket.value = proof.token
+  else createAccountTurnstileToken.value = proof.token
   createAccountTencentCaptchaRandstr.value = proof.randstr
   return true
 }
@@ -564,7 +575,7 @@ async function sendCode(): Promise<void> {
           ? resendTurnstileToken.value || initialTurnstileToken.value || undefined
           : undefined,
       tencent_captcha_ticket: tencentCaptchaEnabled.value
-        ? resendTurnstileToken.value || initialTurnstileToken.value || undefined
+        ? resendTencentTicket.value || initialTencentTicket.value || undefined
         : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value
         ? resendTencentCaptchaRandstr.value || initialTencentCaptchaRandstr.value || undefined
@@ -605,8 +616,10 @@ async function sendCode(): Promise<void> {
     if (captchaProofUsed) {
       clearStoredCaptchaProof()
       initialTurnstileToken.value = ''
+      initialTencentTicket.value = ''
       initialTencentCaptchaRandstr.value = ''
       resendTurnstileToken.value = ''
+      resendTencentTicket.value = ''
       resendTencentCaptchaRandstr.value = ''
       turnstileRef.value?.reset()
       if (!requestSucceeded && turnstileEnabled.value) {
@@ -698,9 +711,9 @@ async function handleVerify(): Promise<void> {
         createAccountTurnstileToken.value
           ? { turnstile_token: createAccountTurnstileToken.value }
           : {}),
-        ...(tencentCaptchaEnabled.value && createAccountTurnstileToken.value
+        ...(tencentCaptchaEnabled.value && createAccountTencentTicket.value
           ? {
-              tencent_captcha_ticket: createAccountTurnstileToken.value,
+              tencent_captcha_ticket: createAccountTencentTicket.value,
               tencent_captcha_randstr: createAccountTencentCaptchaRandstr.value
           }
           : {}),
@@ -743,7 +756,7 @@ async function handleVerify(): Promise<void> {
           turnstileEnabled.value || aliyunCaptchaEnabled.value
             ? initialTurnstileToken.value || undefined
             : undefined,
-        tencent_captcha_ticket: tencentCaptchaEnabled.value ? initialTurnstileToken.value || undefined : undefined,
+        tencent_captcha_ticket: tencentCaptchaEnabled.value ? initialTencentTicket.value || undefined : undefined,
         tencent_captcha_randstr: tencentCaptchaEnabled.value ? initialTencentCaptchaRandstr.value || undefined : undefined,
         promo_code: promoCode.value || undefined,
         invitation_code: invitationCode.value || undefined,
@@ -766,6 +779,7 @@ async function handleVerify(): Promise<void> {
     appStore.showError(errorMessage.value)
   } finally {
     initialTurnstileToken.value = ''
+    initialTencentTicket.value = ''
     initialTencentCaptchaRandstr.value = ''
     if (pendingOAuthCreateCaptchaEnabled.value) {
       resetCreateAccountTurnstile()

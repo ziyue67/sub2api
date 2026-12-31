@@ -14,6 +14,7 @@ import {
 } from './adminUIRequest'
 import { refreshAuthTokens } from './tokenRefresh'
 import { getAPIBaseURL } from './url'
+import { requestSceneProof } from '@/utils/captchaScenes'
 export { buildApiUrl, buildGatewayUrl } from './url'
 
 // ==================== Axios Instance Configuration ====================
@@ -55,7 +56,13 @@ const getUserTimezone = (): string => {
 }
 
 apiClient.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
+  async (config: InternalAxiosRequestConfig) => {
+    config.headers.delete('X-Captcha-Proof')
+    if (config.method?.toLowerCase() === 'post' && config.baseURL === apiClient.defaults.baseURL &&
+        config.url?.startsWith('/') && !config.url.startsWith('//')) {
+      const answer = await requestSceneProof(config.url, config.signal as AbortSignal | undefined)
+      if (answer) config.headers.set('X-Captcha-Proof', answer)
+    }
     // FormData must keep the browser-generated multipart boundary. The client
     // defaults to JSON for ordinary API calls, so clear that default here.
     if (typeof FormData !== 'undefined' && config.data instanceof FormData) {

@@ -152,6 +152,7 @@ const aliyunCaptchaSceneId = ref('')
 const aliyunCaptchaPrefix = ref('')
 const aliyunCaptchaRegion = ref('cn')
 const turnstileToken = ref('')
+const tencentTicket = ref('')
 const tencentCaptchaRandstr = ref('')
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const aliyunCaptchaReady = computed(
@@ -233,6 +234,7 @@ function getRequestErrorMessage(error: unknown, fallback: string): string {
 
 function resetTurnstile() {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   turnstileRef.value?.reset()
 }
@@ -245,12 +247,14 @@ function onTurnstileVerify(token: string, randstr = '') {
 
 function onTurnstileExpire() {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   sendCodeError.value = t('auth.turnstileExpired')
 }
 
 function onTurnstileError() {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   sendCodeError.value = t('auth.turnstileFailed')
 }
@@ -261,7 +265,8 @@ async function acquireActionProof(): Promise<boolean> {
   const proof = await turnstileRef.value?.verifyAction()
   if (!proof) return false
 
-  turnstileToken.value = proof.token
+  if (tencentCaptchaEnabled.value) tencentTicket.value = proof.token
+  else turnstileToken.value = proof.token
   tencentCaptchaRandstr.value = proof.randstr
   return true
 }
@@ -290,7 +295,7 @@ async function handleSendCode() {
       email: trimmedEmail,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-      tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
+      tencent_captcha_ticket: tencentCaptchaEnabled.value ? tencentTicket.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
     })
     if (disposed) return
@@ -331,9 +336,9 @@ async function handleSubmit() {
     ...((turnstileEnabled.value || aliyunCaptchaEnabled.value) && turnstileToken.value
       ? { turnstileToken: turnstileToken.value }
       : {}),
-    ...(tencentCaptchaEnabled.value && turnstileToken.value
+    ...(tencentCaptchaEnabled.value && tencentTicket.value
       ? {
-          tencentCaptchaTicket: turnstileToken.value,
+          tencentCaptchaTicket: tencentTicket.value,
           tencentCaptchaRandstr: tencentCaptchaRandstr.value
         }
       : {}),
@@ -353,12 +358,12 @@ onMounted(async () => {
   try {
     const settings = await getPublicSettings()
     invitationCodeEnabled.value = settings.invitation_code_enabled === true
-    turnstileEnabled.value = settings.turnstile_enabled === true
+    turnstileEnabled.value = !settings.captcha_scenes && settings.turnstile_enabled === true
     turnstileSiteKey.value = settings.turnstile_site_key || ''
-    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
+    tencentCaptchaEnabled.value = !settings.captcha_scenes && settings.tencent_captcha_enabled === true
     tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
     tencentCaptchaRegion.value = settings.tencent_captcha_region || 'cn'
-    aliyunCaptchaEnabled.value = settings.aliyun_captcha_enabled === true
+    aliyunCaptchaEnabled.value = !settings.captcha_scenes && settings.aliyun_captcha_enabled === true
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'

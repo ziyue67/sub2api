@@ -54,7 +54,7 @@ func CORS(cfg config.CORSConfig) gin.HandlerFunc {
 	}
 	allowHeaders := []string{
 		"Content-Type", "Content-Length", "Accept-Encoding", "X-CSRF-Token", "Authorization",
-		"accept", "origin", "Cache-Control", "X-Requested-With", "X-API-Key", "X-Admin-UI-Request", "X-User-UI-Request", "Anthropic-Version", "Anthropic-Beta", "X-Goog-API-Key", "X-Image-Usage",
+		"accept", "origin", "Cache-Control", "X-Requested-With", "X-API-Key", "X-Admin-UI-Request", "X-User-UI-Request", "X-Captcha-Proof", "Anthropic-Version", "Anthropic-Beta", "X-Goog-API-Key", "X-Image-Usage",
 		"MCP-Protocol-Version", "MCP-Session-Id",
 		// Image creator submissions carry a client request key for idempotent retries.
 		"Idempotency-Key",

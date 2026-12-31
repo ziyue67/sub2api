@@ -84,6 +84,8 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
 		CatfkEnabled:                        settings.CatfkEnabled,
 		CustomMenuItems:                     dto.ParseUserVisibleMenuItems(settings.CustomMenuItems),
+		CaptchaScenes:                       settings.CaptchaScenes,
+		UploadProbeCaptcha:                  settings.UploadProbeCaptcha,
 		CustomEndpoints:                     dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		QQOAuthEnabled:                      settings.QQOAuthEnabled,
 		DingTalkOAuthEnabled:                settings.DingTalkOAuthEnabled,

@@ -49,6 +49,7 @@ var (
 	ErrInvitationCodeRequired  = infraerrors.BadRequest("INVITATION_CODE_REQUIRED", "invitation code is required")
 	ErrInvitationCodeInvalid   = infraerrors.BadRequest("INVITATION_CODE_INVALID", "invalid or used invitation code")
 	ErrOAuthInvitationRequired = infraerrors.Forbidden("OAUTH_INVITATION_REQUIRED", "invitation code required to complete oauth registration")
+	ErrSceneVerification       = infraerrors.BadRequest("CAPTCHA_REQUIRED", "Complete the required verification")
 	ErrCaptchaProviderConflict = infraerrors.ServiceUnavailable("CAPTCHA_PROVIDER_CONFLICT", "multiple captcha providers are enabled")
 )
 
@@ -533,45 +534,49 @@ func (s *AuthService) VerifyCaptcha(ctx context.Context, proof CaptchaProof, rem
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Failed to read captcha provider settings")
 		return ErrServiceUnavailable
 	}
-	turnstileEnabled := providerConfig.TurnstileEnabled
-	tencentEnabled := providerConfig.Tencent.Enabled
-	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if captchaProvidersConflict(turnstileEnabled, tencentEnabled, aliyunEnabled) {
+	return s.verifyConfiguredCaptcha(ctx, providerConfig, proof, remoteIP, required)
+}
+
+// VerifyProbeCaptcha always requires a configured provider when probe protection is on.
+func (s *AuthService) VerifyProbeCaptcha(ctx context.Context, proof CaptchaProof, remoteIP string) error {
+	if s == nil || s.settingService == nil {
+		return ErrServiceUnavailable
+	}
+	cfg, err := s.settingService.GetCaptchaProviderConfig(ctx)
+	if err != nil {
+		return ErrServiceUnavailable
+	}
+	return s.verifyConfiguredCaptcha(ctx, cfg, proof, remoteIP, true)
+}
+
+func (s *AuthService) verifyConfiguredCaptcha(ctx context.Context, providerConfig CaptchaProviderConfig, proof CaptchaProof, remoteIP string, required bool) error {
+	if providerConfig.Aliyun.Enabled && (providerConfig.TurnstileEnabled || providerConfig.Tencent.Enabled) {
 		return ErrCaptchaProviderConflict
 	}
-	if tencentEnabled {
-		if s.tencentCaptchaService == nil {
-			return ErrTencentCaptchaNotConfigured
-		}
-		return s.tencentCaptchaService.VerifyTicketWithConfig(ctx, providerConfig.Tencent, proof.TencentTicket, proof.TencentRandstr, remoteIP)
-	}
-	if aliyunEnabled {
+	if providerConfig.Aliyun.Enabled {
 		if s.aliyunCaptchaService == nil {
 			return ErrAliyunCaptchaNotConfigured
 		}
 		return s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
 	}
-	if turnstileEnabled {
+	if providerConfig.TurnstileEnabled {
 		if s.turnstileService == nil || strings.TrimSpace(providerConfig.TurnstileSecretKey) == "" {
 			return ErrTurnstileNotConfigured
 		}
-		return s.turnstileService.VerifyTokenWithSecret(ctx, providerConfig.TurnstileSecretKey, proof.TurnstileToken, remoteIP)
+		if err := s.turnstileService.VerifyTokenWithSecret(ctx, providerConfig.TurnstileSecretKey, proof.TurnstileToken, remoteIP); err != nil {
+			return err
+		}
 	}
-	if required {
+	if providerConfig.Tencent.Enabled {
+		if s.tencentCaptchaService == nil {
+			return ErrTencentCaptchaNotConfigured
+		}
+		return s.tencentCaptchaService.VerifyTicketWithConfig(ctx, providerConfig.Tencent, proof.TencentTicket, proof.TencentRandstr, remoteIP)
+	}
+	if required && !providerConfig.TurnstileEnabled {
 		return ErrTurnstileNotConfigured
 	}
 	return nil
-}
-
-// captchaProvidersConflict 同一时间仅允许启用一家人机验证服务商
-func captchaProvidersConflict(enabled ...bool) bool {
-	count := 0
-	for _, e := range enabled {
-		if e {
-			count++
-		}
-	}
-	return count > 1
 }
 
 // VerifyActionCaptchaIfEnabled 仅保护动作触发的扩展入口（OAuth 登录启动、passkey 登录），
@@ -586,30 +591,10 @@ func (s *AuthService) VerifyActionCaptchaIfEnabled(ctx context.Context, proof Ca
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Failed to read captcha provider settings")
 		return ErrServiceUnavailable
 	}
-	tencentEnabled := providerConfig.Tencent.Enabled
-	aliyunEnabled := providerConfig.Aliyun.Enabled
-	if !tencentEnabled && !aliyunEnabled {
+	if !providerConfig.Tencent.Enabled && !providerConfig.Aliyun.Enabled {
 		return nil
 	}
-	if captchaProvidersConflict(providerConfig.TurnstileEnabled, tencentEnabled, aliyunEnabled) {
-		return ErrCaptchaProviderConflict
-	}
-	if aliyunEnabled {
-		if s.aliyunCaptchaService == nil {
-			return ErrAliyunCaptchaNotConfigured
-		}
-		return s.aliyunCaptchaService.VerifyParamWithConfig(ctx, providerConfig.Aliyun, proof.TurnstileToken)
-	}
-	if s.tencentCaptchaService == nil {
-		return ErrTencentCaptchaNotConfigured
-	}
-	return s.tencentCaptchaService.VerifyTicketWithConfig(
-		ctx,
-		providerConfig.Tencent,
-		proof.TencentTicket,
-		proof.TencentRandstr,
-		remoteIP,
-	)
+	return s.verifyConfiguredCaptcha(ctx, providerConfig, proof, remoteIP, true)
 }
 
 // VerifyTurnstileForRegister 保留旧内部接口，生产 handler 使用 VerifyCaptchaForRegister。

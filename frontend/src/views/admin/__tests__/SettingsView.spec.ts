@@ -2468,6 +2468,27 @@ describe("admin SettingsView payment visible method controls", () => {
     );
   });
 
+  it("启用两家后切换配置面板不改变登录验证", async () => {
+    const wrapper = mountView();
+    await flushPromises();
+    await openSecurityTab(wrapper);
+    await wrapper.get('[data-testid="captcha-enabled-toggle"]').setValue(true);
+    await wrapper.get('[data-testid="captcha-provider-tencent"]').trigger("click");
+    const card = wrapper.findAll(".card").find((node) => node.text().includes("admin.settings.captcha.title"))!;
+    const cf = card.findAll("label").find((label) =>
+      label.text() === "admin.settings.captcha.providerTurnstile" && label.find("input").exists()
+    )!;
+    await cf.get("input").setValue(true);
+    await wrapper.get('[data-testid="captcha-provider-turnstile"]').trigger("click");
+    await wrapper.get('[data-testid="captcha-provider-tencent"]').trigger("click");
+    await wrapper.find("form").trigger("submit.prevent");
+    await flushPromises();
+    const payload = updateSettings.mock.calls[0][0];
+    expect(payload.turnstile_enabled).toBe(true);
+    expect(payload.tencent_captcha_enabled).toBe(true);
+    expect(JSON.parse(payload.captcha_scenes).login.providers).toEqual(["tencent"]);
+  });
+
   it("人机验证切换到阿里云并保存配置", async () => {
     const wrapper = mountView();
     await flushPromises();

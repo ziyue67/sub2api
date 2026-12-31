@@ -453,6 +453,8 @@ func (s *SettingService) buildSystemSettingsUpdates(ctx context.Context, setting
 	updates[SettingKeyCatfkEnabled] = strconv.FormatBool(settings.CatfkEnabled)
 	updates[SettingKeyCatfkShopURL] = settings.CatfkShopURL
 	updates[SettingKeyCustomMenuItems] = settings.CustomMenuItems
+	updates[SettingKeyCaptchaScenes] = settings.CaptchaScenes
+	updates[SettingKeyUploadProbeCaptcha] = strconv.FormatBool(settings.UploadProbeCaptcha)
 	updates[SettingKeyCustomEndpoints] = settings.CustomEndpoints
 
 	// 默认配置
