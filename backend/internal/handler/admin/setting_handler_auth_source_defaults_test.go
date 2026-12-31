@@ -159,6 +159,39 @@ func TestSettingHandler_GetSettings_InjectsAuthSourceDefaults(t *testing.T) {
 	require.Len(t, subscriptions, 1)
 }
 
+func TestSettingHandler_UpdateSettings_UploadEndpoints(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &settingHandlerRepoStub{values: map[string]string{}}
+	svc := service.NewSettingService(repo, &config.Config{Default: config.DefaultConfig{UserConcurrency: 5}})
+	handler := NewSettingHandler(svc, nil, nil, nil, nil, nil, nil)
+	save := func(endpoints string, status int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		body := bytes.NewBufferString(`{"custom_endpoints":` + endpoints + `}`)
+		c.Request = httptest.NewRequest(http.MethodPut, "/api/v1/admin/settings", body)
+		c.Request.Header.Set("Content-Type", "application/json")
+		handler.UpdateSettings(c)
+		require.Equal(t, status, rec.Code)
+		if status == http.StatusOK {
+			require.JSONEq(t, endpoints, repo.values[service.SettingKeyCustomEndpoints])
+		}
+	}
+	const initial = `[{"name":"A","endpoint":"https://a.example","description":"","upload_probe":true}]`
+	save(initial, http.StatusOK)
+	save(`[{"name":"B","endpoint":"http://b.example","upload_probe":true}]`, http.StatusBadRequest)
+	require.JSONEq(t, initial, repo.values[service.SettingKeyCustomEndpoints])
+	const updated = `[{"name":"B","endpoint":"https://b.example/v1","description":"","upload_probe":true},{"name":"A","endpoint":"https://a.example","description":"","hidden":true}]`
+	save(updated, http.StatusOK)
+	settings, err := svc.GetPublicSettings(t.Context())
+	require.NoError(t, err)
+	require.JSONEq(t, `[{"name":"B","endpoint":"https://b.example/v1","description":"","upload_probe":true}]`, settings.CustomEndpoints)
+	save("[]", http.StatusOK)
+	settings, err = svc.GetPublicSettings(t.Context())
+	require.NoError(t, err)
+	require.JSONEq(t, "[]", settings.CustomEndpoints)
+}
+
 func TestSettingHandler_UpdateSettings_PreservesOmittedAuthSourceDefaults(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	repo := &settingHandlerRepoStub{

@@ -5,8 +5,8 @@ import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { apiClient } from '@/api/client'
 
-type Ticket = { origin: string; token: string }
-type Result = { origin: string; state: 'waiting' | 'active' | 'done' | 'failed'; ms?: number; mbps?: number }
+type Ticket = { origin: string; token: string; name?: string; endpoint?: string }
+type Result = { origin: string; name?: string; endpoint: string; state: 'waiting' | 'active' | 'done' | 'failed'; ms?: number; mbps?: number }
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 const results = ref<Result[]>([])
@@ -34,7 +34,9 @@ async function run(bytes: number) {
   try {
     const { data } = await apiClient.post<Ticket[]>('/user/upload-probe/tickets', { bytes }, { signal: batch.signal })
     if (!data.length || data.length > 4) throw new Error()
-    results.value = data.map(({origin}) => ({ origin, state: 'waiting' }))
+    results.value = data.map(({ origin, name, endpoint }) => ({
+      origin, name, endpoint: endpoint || origin, state: 'waiting'
+    }))
     const payload = new Uint8Array(bytes)
     for (let pos = 0; pos < bytes; pos += 65536) crypto.getRandomValues(payload.subarray(pos, pos + 65536))
     for (const [index, ticket] of data.entries()) {
@@ -95,13 +97,14 @@ async function run(bytes: number) {
       <p v-if="results.length" class="py-2 text-gray-500 dark:text-gray-400">{{ t('keys.endpoints.probeNote') }}</p>
       <p v-if="error" class="py-2 text-amber-600 dark:text-amber-400">{{ error }}</p>
       <div v-for="row in results" :key="row.origin" class="flex flex-wrap items-center gap-2 py-2">
-        <span class="break-all font-mono">{{ row.origin }}</span>
+        <span v-if="row.name" class="break-all font-medium">{{ row.name }}</span>
+        <span class="break-all font-mono">{{ row.endpoint }}</span>
         <span v-if="row.origin === fastest" class="font-semibold text-emerald-600 dark:text-emerald-400">{{ t('keys.endpoints.fastest') }}</span>
         <span v-if="row.state === 'done'" class="ml-auto tabular-nums">{{ row.mbps?.toFixed(2) }} Mbps · {{ Math.round(row.ms ?? 0) }} ms</span>
         <span v-else class="ml-auto" :class="row.state === 'failed' ? 'text-amber-600' : 'text-gray-500'">{{ t('keys.endpoints.' + row.state) }}</span>
         <button v-if="row.state === 'done'" type="button" class="p-1 hover:text-primary-500"
           :aria-label="t('keys.endpoints.clickToCopy')" :title="t('keys.endpoints.clickToCopy')"
-          @click="copyToClipboard(row.origin, t('keys.endpoints.copied'))"><Icon name="copy" size="sm" /></button>
+          @click="copyToClipboard(row.endpoint, t('keys.endpoints.copied'))"><Icon name="copy" size="sm" /></button>
       </div>
     </div>
   </div>

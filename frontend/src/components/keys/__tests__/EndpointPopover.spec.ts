@@ -41,6 +41,7 @@ describe('EndpointPopover', () => {
         customEndpoints: [
           {
             name: '备用线路',
+            upload_probe: true,
             endpoint: 'https://backup.example.com/v1',
             description: '自定义说明',
           },
@@ -64,6 +65,7 @@ describe('EndpointPopover', () => {
       },
     })
 
+    expect(wrapper.text()).not.toContain('上传测速')
     await wrapper.find('[role="button"]').trigger('click')
     await flushPromises()
 
