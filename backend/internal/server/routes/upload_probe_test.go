@@ -3,6 +3,7 @@ package routes
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 	"time"
@@ -41,9 +42,15 @@ func TestUploadProbeTargets(t *testing.T) {
 		_, err = service.UploadTargets([]service.CustomEndpoint{ep, {Endpoint: bad, UploadProbe: true}}, "")
 		require.Error(t, err)
 	}
-	_, err = service.UploadTargets([]service.CustomEndpoint{ep, other,
-		{Endpoint: "https://3.example", UploadProbe: true}, {Endpoint: "https://4.example", UploadProbe: true}, {Endpoint: "https://5.example", UploadProbe: true},
-	}, "")
+	entries := []service.CustomEndpoint{ep, other}
+	for i := 3; i <= service.MaxUploadProbeEndpoints; i++ {
+		entries = append(entries, service.CustomEndpoint{Endpoint: fmt.Sprintf("https://%d.example", i), UploadProbe: true})
+	}
+	targets, err = service.UploadTargets(entries, "")
+	require.NoError(t, err)
+	require.Len(t, targets, service.MaxUploadProbeEndpoints)
+	entries = append(entries, service.CustomEndpoint{Endpoint: "https://9.example", UploadProbe: true})
+	_, err = service.UploadTargets(entries, "")
 	require.Error(t, err)
 	targets, err = service.UploadTargets([]service.CustomEndpoint{{Endpoint: "https://off.example"}}, "")
 	require.NoError(t, err)

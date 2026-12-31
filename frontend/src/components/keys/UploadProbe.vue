@@ -6,6 +6,7 @@ import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
 import { apiClient } from '@/api/client'
+import { MAX_UPLOAD_PROBE_ENDPOINTS } from '@/utils/uploadProbeLimits'
 
 type Ticket = { origin: string; token: string; name?: string; endpoint?: string }
 type Result = { origin: string; name?: string; endpoint: string; state: 'waiting' | 'active' | 'done' | 'failed'; ms?: number; mbps?: number; reason?: string }
@@ -65,7 +66,7 @@ async function run(bytes: number) {
     }
     const { data } = await apiClient.post<Ticket[]>('/user/upload-probe/tickets', { bytes, ...proof }, { signal: batch.signal })
     if (!policy.value.recharged) policy.value.exhausted = true
-    if (!data.length || data.length > 4) throw new Error()
+if (!data.length || data.length > MAX_UPLOAD_PROBE_ENDPOINTS) throw new Error()
     results.value = data.map(({ origin, name, endpoint }) => ({
       origin, name, endpoint: endpoint || origin, state: 'waiting'
     }))

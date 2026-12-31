@@ -11,6 +11,7 @@ vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: con
 vi.mock('@/api/client', () => ({ apiClient: { post, get: policyGet } }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({copyToClipboard:copy}) }))
 const tickets = ['a','b','c'].map(c => ({origin: 'https://' + c + '.example', token: c.repeat(64)}))
+const manyTickets = Array.from({length: 8}, (_, i) => ({origin: `https://probe-${i}.example`, token: String(i).repeat(64)}))
 function render() {
   policyGet.mockResolvedValue({data:{recharged:true,exhausted:false}})
   post.mockResolvedValue({data:tickets})
@@ -18,6 +19,17 @@ function render() {
 }
 afterEach(() => { config.upload_probe_captcha = false; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
 describe('upload measurement', () => {
+  it('accepts the expanded eight-route probe batch', async () => {
+    post.mockResolvedValueOnce({ data: manyTickets })
+    const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ bytes: 262144 }) })
+    vi.stubGlobal('fetch', send)
+    const wrapper = render()
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(8)
+    wrapper.unmount()
+  })
   it('requires both challenges before issuing the entire batch', async () => {
     config.upload_probe_captcha = true
     policyGet.mockResolvedValueOnce({ data: { recharged: true, exhausted: false } })
