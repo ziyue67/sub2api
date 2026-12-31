@@ -166,8 +166,10 @@ func readRequestBodyWithBudget(req *http.Request, maxDecodedBytes int64, strict 
 		return requestBodyBuffer{}, err
 	}
 
+	readElapsed := time.Since(startedAt)
 	enc := strings.ToLower(strings.TrimSpace(req.Header.Get("Content-Encoding")))
 	if enc == "" || enc == "identity" {
+		recordUpload(req.Context(), len(raw.data), len(raw.data), enc, readElapsed)
 		retainMessagesPayload(req, raw.data, raw.data, enc)
 		return raw, nil
 	}
@@ -183,6 +185,7 @@ func readRequestBodyWithBudget(req *http.Request, maxDecodedBytes int64, strict 
 		return requestBodyBuffer{}, fmt.Errorf("decode Content-Encoding %q: %w", enc, err)
 	}
 
+	recordUpload(req.Context(), len(raw.data), len(decoded.data), enc, readElapsed)
 	retained = retainMessagesPayload(req, raw.data, decoded.data, enc)
 	req.Header.Del("Content-Encoding")
 	req.Header.Del("Content-Length")

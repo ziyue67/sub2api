@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useClipboard } from '@/composables/useClipboard'
 import type { CustomEndpoint } from '@/types'
+import UploadProbe from './UploadProbe.vue'
 
 const props = defineProps<{
   apiBaseUrl: string
@@ -50,10 +51,6 @@ function tooltipHint(endpoint: string): string {
   return copiedEndpoint.value === endpoint
     ? t('keys.endpoints.copiedHint')
     : t('keys.endpoints.clickToCopy')
-}
-
-function speedTestUrl(endpoint: string): string {
-  return `https://www.tcptest.cn/http/${encodeURIComponent(endpoint)}`
 }
 
 onBeforeUnmount(() => {
@@ -124,18 +121,8 @@ onBeforeUnmount(() => {
           </svg>
         </button>
 
-        <a
-          :href="speedTestUrl(item.endpoint)"
-          target="_blank"
-          rel="noopener noreferrer"
-          class="shrink-0 rounded p-0.5 text-gray-400 transition-colors hover:text-amber-500 dark:text-gray-500 dark:hover:text-amber-400"
-          :title="t('keys.endpoints.speedTest')"
-        >
-          <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-            <path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-        </a>
       </div>
     </div>
+    <UploadProbe />
   </div>
 </template>

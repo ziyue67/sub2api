@@ -9,6 +9,7 @@ import zhTiming from '@/i18n/locales/zh/requestTiming'
 import adminPage from '@/views/admin/UsageView.vue?raw'
 import userPage from '@/views/user/UsageView.vue?raw'
 import { serverLatency } from './fixtures/serverLatency'
+import { observerUsageContext } from '../observerUsageContext'
 
 vi.mock('@/stores/app', () => ({ useAppStore: () => ({}) }))
 
@@ -24,6 +25,33 @@ function global(locale: 'en' | 'zh') {
 }
 
 describe('server latency display without pre-forward wait disclosure', () => {
+  it('restricts request body metrics to administrators and measures encoded bytes', () => {
+    const sample = {
+      ...serverLatency,
+      upload_read: { encoded_bytes: 125000, decoded_bytes: 500000, read_us: 250000, encoding: 'gzip' },
+    }
+    for (const role of ['admin', 'user', 'observer']) {
+      const wrapper = mount(UsageTable, {
+        props: {
+          data: [sample], columns: [{ key: 'latency', label: 'Latency' }],
+          showAccountBilling: role !== 'user',
+        },
+        global: { ...global('zh'), provide: { [observerUsageContext]: role === 'observer' } },
+      })
+      wrappers.push(wrapper)
+      if (role === 'admin') {
+        const details = wrapper.get('details')
+        expect(details.text()).toContain('请求接收')
+        expect(details.text()).toContain('gzip')
+        expect(details.text()).toContain('250.00 ms')
+        expect(details.text()).toContain('4.00 Mbps')
+      } else {
+        expect(wrapper.text()).not.toContain('请求接收')
+        expect(wrapper.text()).not.toContain('gzip')
+      }
+    }
+  })
+
   it('is shared by both admin and user usage pages', () => {
     for (const page of [adminPage, userPage]) {
       expect(page).toContain("import UsageTable from '@/components/admin/usage/UsageTable.vue'")

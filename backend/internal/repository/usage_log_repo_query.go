@@ -677,9 +677,10 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 		log.QueueWaitMs = &value
 	}
 	if queueTimingJSON.Valid && strings.TrimSpace(queueTimingJSON.String) != "" {
-		var timing service.QueueTiming
+		var timing storedQueueTiming
 		if err := json.Unmarshal([]byte(queueTimingJSON.String), &timing); err == nil {
-			log.QueueTiming = &timing
+			timing.QueueTiming.Upload = timing.UploadRead
+			log.QueueTiming = &timing.QueueTiming
 		}
 	}
 	if firstTokenMs.Valid {

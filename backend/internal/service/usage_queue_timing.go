@@ -5,21 +5,31 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 )
 
 // QueueTiming keeps explicitly sampled server and forwarding observations apart
 // from protocol-specific legacy duration/first_token fields. It is never client E2E.
 type QueueTiming struct {
-	GatewayFirstFlushMS *int64 `json:"gateway_first_flush_ms,omitempty"`
-	StreamPrewarmed     bool   `json:"stream_prewarmed,omitempty"`
-	Status              string `json:"status"`
-	Source              string `json:"source"`
-	Scope               string `json:"scope"`
-	ServerFirstTokenMs  *int64 `json:"server_first_token_ms"`
-	ServerDurationMs    int64  `json:"server_duration_ms"`
-	ForwardFirstTokenMs *int64 `json:"forward_first_token_ms"`
-	ForwardDurationMs   int64  `json:"forward_duration_ms"`
-	QueueClamped        bool   `json:"queue_clamped"`
+	Upload              *UploadRead `json:"-"`
+	GatewayFirstFlushMS *int64      `json:"gateway_first_flush_ms,omitempty"`
+	StreamPrewarmed     bool        `json:"stream_prewarmed,omitempty"`
+	Status              string      `json:"status"`
+	Source              string      `json:"source"`
+	Scope               string      `json:"scope"`
+	ServerFirstTokenMs  *int64      `json:"server_first_token_ms"`
+	ServerDurationMs    int64       `json:"server_duration_ms"`
+	ForwardFirstTokenMs *int64      `json:"forward_first_token_ms"`
+	ForwardDurationMs   int64       `json:"forward_duration_ms"`
+	QueueClamped        bool        `json:"queue_clamped"`
+}
+
+type UploadRead = httputil.UploadRead
+
+func captureUpload(r *OpenAIForwardResult, ctx context.Context) {
+	if r != nil && r.QueueTiming != nil {
+		r.QueueTiming.Upload = httputil.UploadFromContext(ctx)
+	}
 }
 
 func openAIIngressStart(ctx context.Context) time.Time {

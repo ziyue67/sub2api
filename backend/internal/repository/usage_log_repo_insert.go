@@ -1483,12 +1483,17 @@ func prepareUsageLogInsert(log *service.UsageLog) usageLogInsertPrepared {
 	}
 }
 
-// nullQueueTimingJSON 把轮次计时快照落成 jsonb；空值写 NULL 以保持历史行语义。
+// Keep upload diagnostics in storage only, outside the public QueueTiming JSON.
+type storedQueueTiming struct {
+	service.QueueTiming
+	UploadRead *service.UploadRead `json:"upload_read,omitempty"`
+}
+
 func nullQueueTimingJSON(timing *service.QueueTiming) any {
 	if timing == nil {
 		return nil
 	}
-	encoded, err := json.Marshal(timing)
+	encoded, err := json.Marshal(storedQueueTiming{QueueTiming: *timing, UploadRead: timing.Upload})
 	if err != nil {
 		return nil
 	}

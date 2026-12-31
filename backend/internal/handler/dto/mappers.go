@@ -892,7 +892,12 @@ func UsageLogFromServiceAdmin(l *service.UsageLog) *AdminUsageLog {
 	}
 	usageLog := usageLogFromServiceUser(l)
 	usageLog.UpstreamEndpoint = l.UpstreamEndpoint
+	var upload *service.UploadRead
+	if l.QueueTiming != nil {
+		upload = l.QueueTiming.Upload
+	}
 	return &AdminUsageLog{
+		UploadRead:              upload,
 		UsageLog:                usageLog,
 		CacheCreationBilling:    l.CacheCreationBilling,
 		UpstreamModel:           l.UpstreamModel,
@@ -917,6 +922,7 @@ func UsageLogFromServiceObserver(l *service.UsageLog) *AdminUsageLog {
 	out := UsageLogFromServiceAdmin(l)
 	if out != nil {
 		out.CacheCreationBilling = nil
+		out.UploadRead = nil
 	}
 	return out
 }

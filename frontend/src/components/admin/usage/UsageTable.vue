@@ -316,6 +316,16 @@
               <span v-else data-testid="latency-cache-rate" class="col-start-3 row-start-4 text-gray-400 dark:text-gray-500">-</span>
             </template>
           </div>
+          <details v-if="showAccountBilling && !observerMode && row.upload_read" class="mt-1 text-xs text-gray-500 dark:text-gray-400">
+            <summary class="cursor-pointer text-primary-600 dark:text-primary-400">{{ t('usage.uploadRead') }}</summary>
+            <dl class="mt-1 grid grid-cols-[max-content_max-content] gap-x-2 gap-y-1 tabular-nums">
+              <dt>{{ t('usage.receivedBytes') }}</dt><dd>{{ row.upload_read.encoded_bytes.toLocaleString() }} B</dd>
+              <dt>{{ t('usage.decodedBytes') }}</dt><dd>{{ row.upload_read.decoded_bytes.toLocaleString() }} B</dd>
+              <dt>{{ t('usage.bodyEncoding') }}</dt><dd>{{ row.upload_read.encoding === 'identity' ? t('usage.noEncoding') : row.upload_read.encoding }}</dd>
+              <dt>{{ t('usage.readTime') }}</dt><dd>{{ (row.upload_read.read_us / 1000).toFixed(2) }} ms</dd>
+              <dt>{{ t('usage.readRate') }}</dt><dd>{{ row.upload_read.read_us >= 1000 ? (row.upload_read.encoded_bytes * 8 / row.upload_read.read_us).toFixed(2) + ' Mbps' : '-' }}</dd>
+            </dl>
+          </details>
         </template>
 
         <template #cell-created_at="{ value }">

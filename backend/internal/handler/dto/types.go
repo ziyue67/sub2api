@@ -757,6 +757,7 @@ type ToolSurcharge struct {
 
 // AdminUsageLog 是管理员接口使用的 usage log DTO（包含管理员字段）。
 type AdminUsageLog struct {
+	UploadRead *service.UploadRead `json:"upload_read,omitempty"`
 	UsageLog
 	CacheCreationBilling *service.CacheCreationBillingAudit `json:"cache_creation_billing,omitempty"`
 

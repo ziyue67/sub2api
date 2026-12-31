@@ -1,0 +1,184 @@
+package routes
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
+	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
+	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
+)
+
+const (
+	probeSmall  = 256 << 10
+	probeLarge  = 4 << 20
+	probePrefix = "upload-probe:v1:"
+)
+
+type probeTicket struct {
+	Origin string `json:"origin"`
+	Token  string `json:"token"`
+}
+
+func probeOrigins(host string, cfg *service.PublicSettings) []string {
+	seen := map[string]bool{}
+	var targets []string
+	add := func(raw string) {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(targets) >= 4 {
+			return
+		}
+		name := "https://" + strings.ToLower(u.Host)
+		if !seen[name] {
+			targets = append(targets, name)
+			seen[name] = true
+		}
+	}
+	add(cfg.APIBaseURL)
+	var custom []struct {
+		Endpoint string `json:"endpoint"`
+	}
+	if json.Unmarshal([]byte(cfg.CustomEndpoints), &custom) == nil {
+		for _, e := range custom {
+			add(e.Endpoint)
+		}
+	}
+	add("https://" + host)
+	return targets
+}
+
+// Issue short-lived, single-use tickets. Raw uploads never carry panel credentials.
+func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware, cfg *service.SettingService, limiter *middleware.PanelRateLimiter, db *redis.Client) {
+	if cfg == nil || db == nil {
+		return
+	}
+	v1.POST("/user/upload-probe/tickets", gin.HandlerFunc(auth), middleware.BackendModeUserGuard(cfg), limiter.Global(), func(c *gin.Context) {
+		subject, ok := middleware.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+		from := c.GetHeader("Origin")
+		if from != "https://"+strings.ToLower(c.Request.Host) {
+			c.AbortWithStatus(http.StatusForbidden)
+			return
+		}
+		var req struct {
+			Bytes int `json:"bytes"`
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+		if c.ShouldBindJSON(&req) != nil || (req.Bytes != probeSmall && req.Bytes != probeLarge) {
+			response.BadRequest(c, "Invalid probe size")
+			return
+		}
+		settings, err := cfg.GetPublicSettings(c.Request.Context())
+		if err != nil || settings == nil {
+			c.AbortWithStatus(503)
+			return
+		}
+		tickets, err := issueUploadTickets(c.Request.Context(), db, subject.UserID, from, probeOrigins(c.Request.Host, settings), req.Bytes)
+		if err != nil {
+			c.AbortWithStatus(503)
+			return
+		}
+		if len(tickets) == 0 {
+			response.Error(c, 429, "Upload test quota reached")
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		response.Success(c, tickets)
+	})
+	v1.POST("/upload-probe", receiveProbe(db))
+}
+
+var reserveProbe = redis.NewScript(`
+local n=tonumber(redis.call('GET', KEYS[1]) or '0')
+if n+tonumber(ARGV[1])>67108864 then return 0 end
+redis.call('INCRBY',KEYS[1],ARGV[1])
+if n==0 then redis.call('EXPIRE',KEYS[1],3600) end
+return 1`)
+
+func issueUploadTickets(ctx context.Context, db *redis.Client, uid int64, from string, origins []string, size int) ([]probeTicket, error) {
+	key := fmt.Sprintf("%s%d", probePrefix, uid)
+	// A quick test can be followed by a large one, sharing the same byte budget.
+	ok, err := db.SetNX(ctx, fmt.Sprintf("%s:cooldown:%d", key, size), 1, 10*time.Second).Result()
+	if !ok || err != nil {
+		return nil, err
+	}
+	allowed, err := reserveProbe.Run(ctx, db, []string{key + ":bytes"}, size*len(origins)).Int()
+	if err != nil || allowed != 1 {
+		return nil, err
+	}
+	tickets := make([]probeTicket, 0, len(origins))
+	for _, origin := range origins {
+		var buf [32]byte
+		if _, err := rand.Read(buf[:]); err != nil {
+			return nil, err
+		}
+		t := probeTicket{Origin: origin, Token: hex.EncodeToString(buf[:])}
+		if err := db.Set(ctx, probePrefix+t.Token, fmt.Sprintf("%s|%s|%d", from, origin, size), 4*time.Minute).Err(); err != nil {
+			return nil, err
+		}
+		tickets = append(tickets, t)
+	}
+	return tickets, nil
+}
+
+func receiveProbe(db *redis.Client) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		req := c.Request
+		if req.ContentLength != probeSmall && req.ContentLength != probeLarge || req.Header.Get("Content-Encoding") != "" {
+			c.AbortWithStatus(400)
+			return
+		}
+		if c.ContentType() != "text/plain" || req.Header.Get("Origin") == "" {
+			c.AbortWithStatus(403)
+			return
+		}
+		rc := http.NewResponseController(c.Writer)
+		if rc.SetReadDeadline(time.Now().Add(50*time.Second)) == nil {
+			defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+		}
+		body := http.MaxBytesReader(c.Writer, req.Body, req.ContentLength)
+		start := time.Now()
+		var prefix [64]byte
+		if _, err := io.ReadFull(body, prefix[:]); err != nil {
+			c.AbortWithStatus(400)
+			return
+		}
+		if _, err := hex.DecodeString(string(prefix[:])); err != nil {
+			c.AbortWithStatus(403)
+			return
+		}
+		val, err := db.GetDel(req.Context(), probePrefix+string(prefix[:])).Result()
+		if err != nil && err != redis.Nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		from := req.Header.Get("Origin")
+		if err != nil || val != fmt.Sprintf("%s|https://%s|%d", from, strings.ToLower(req.Host), req.ContentLength) {
+			c.AbortWithStatus(403)
+			return
+		}
+		n, err := io.Copy(io.Discard, body)
+		if err != nil || n+64 != req.ContentLength {
+			c.AbortWithStatus(400)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		c.Header("Access-Control-Allow-Origin", from)
+		c.Writer.Header().Del("Access-Control-Allow-Credentials")
+		c.Writer.Header().Add("Vary", "Origin")
+		c.JSON(200, gin.H{"bytes": req.ContentLength, "receive_us": time.Since(start).Microseconds()})
+	}
+}

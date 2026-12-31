@@ -264,6 +264,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	defer func() {
 		if result != nil && result.QueueTiming == nil {
 			applyOpenAIQueueTiming(result, openAIIngressStart(ctx), startTime, startTime, "http_ingress_chat_responses", "pre_final_forward")
+			captureUpload(result, ctx)
 		}
 	}()
 
