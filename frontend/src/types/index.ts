@@ -2364,6 +2364,7 @@ export interface CacheCreationBillingAudit {
 }
 
 export interface AdminUsageLog extends UsageLog {
+  upload_read?: { encoded_bytes: number; decoded_bytes: number; encoding: string; read_us: number }
   cache_creation_billing?: CacheCreationBillingAudit | null
   upstream_model?: string | null
   upstream_reasoning_effort?: string | null

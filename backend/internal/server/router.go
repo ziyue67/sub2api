@@ -165,6 +165,7 @@ func registerRoutes(
 		h.PelicanShowcase.BindGateway(r, cfg.TrustForwardedIPForAPIKeyACL())
 	}
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
+	routes.RegisterUploadProbe(v1, jwtAuth, settingService, panelRateLimiter, redisClient)
 	handler.RegisterSubsiteRoutes(v1, h.Subsite, jwtAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterPublicPelicanShowcaseRoutes(v1, h, apiKeyAuth, panelRateLimiter)

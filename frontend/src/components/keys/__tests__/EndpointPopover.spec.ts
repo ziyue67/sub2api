@@ -9,8 +9,11 @@ const messages: Record<string, string> = {
   'keys.endpoints.copied': '已复制',
   'keys.endpoints.copiedHint': '已复制到剪贴板',
   'keys.endpoints.clickToCopy': '点击可复制此端点',
-  'keys.endpoints.speedTest': '测速',
+  'keys.endpoints.uploadTest': '上传测速',
 }
+
+const { post } = vi.hoisted(() => ({ post: vi.fn() }))
+vi.mock('@/api/client', () => ({ apiClient: { post } }))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
@@ -46,6 +49,8 @@ describe('EndpointPopover', () => {
     })
 
     expect(wrapper.text()).toContain('自定义说明')
+    expect(wrapper.text()).toContain('上传测速')
+    expect(post).not.toHaveBeenCalled()
     expect(wrapper.text()).toContain('点击可复制此端点')
     expect(wrapper.find('[role="button"]').attributes('title')).toBeUndefined()
     expect(wrapper.find('[title="自定义说明"]').exists()).toBe(false)

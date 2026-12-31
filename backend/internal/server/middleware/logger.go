@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
@@ -16,7 +17,11 @@ func Logger() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		// 开始时间
 		startTime := time.Now()
-		c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), ctxkey.RequestStartTime, startTime))
+		ctx := context.WithValue(c.Request.Context(), ctxkey.RequestStartTime, startTime)
+		if c.Request.Method == "POST" {
+			ctx = httputil.TrackUpload(ctx)
+		}
+		c.Request = c.Request.WithContext(ctx)
 
 		// 请求路径
 		path := requestLogPath(c.Request.URL.Path)
