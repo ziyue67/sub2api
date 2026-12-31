@@ -679,7 +679,7 @@ func scanUsageLog(scanner interface{ Scan(...any) error }) (*service.UsageLog, e
 	if queueTimingJSON.Valid && strings.TrimSpace(queueTimingJSON.String) != "" {
 		var timing storedQueueTiming
 		if err := json.Unmarshal([]byte(queueTimingJSON.String), &timing); err == nil {
-			timing.QueueTiming.Upload = timing.UploadRead
+			timing.Upload = timing.UploadRead
 			log.QueueTiming = &timing.QueueTiming
 		}
 	}
