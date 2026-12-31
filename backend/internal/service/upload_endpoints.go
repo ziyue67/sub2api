@@ -8,11 +8,12 @@ import (
 )
 
 type CustomEndpoint struct {
-	Name        string `json:"name"`
-	Endpoint    string `json:"endpoint"`
-	Description string `json:"description"`
-	UploadProbe bool   `json:"upload_probe,omitempty"`
-	Hidden      bool   `json:"hidden,omitempty"`
+	Name            string `json:"name"`
+	Endpoint        string `json:"endpoint"`
+	Description     string `json:"description"`
+	UploadProbe     bool   `json:"upload_probe,omitempty"`
+	ProbeViaDefault bool   `json:"probe_via_default,omitempty"`
+	Hidden          bool   `json:"hidden,omitempty"`
 }
 
 func publicCustomEndpoints(raw string) string {
@@ -32,12 +33,24 @@ func publicCustomEndpoints(raw string) string {
 
 type UploadTarget struct {
 	Origin   string
+	Receiver string
 	Endpoint string
 	Name     string
 }
 
-// Validate at save time and again before issuing tickets. Never infer targets from the request host.
-func UploadTargets(endpoints []CustomEndpoint) ([]UploadTarget, error) {
+func probeOrigin(address string) (string, error) {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(address, "?#\\") {
+		return "", errors.New("upload test requires an HTTPS endpoint without credentials, query or fragment")
+	}
+	if u.Port() == "443" {
+		u.Host = strings.TrimSuffix(u.Host, ":443")
+	}
+	return "https://" + strings.ToLower(u.Host), nil
+}
+
+// Only the selected admin-configured receiver may redeem each ticket.
+func UploadTargets(endpoints []CustomEndpoint, apiBaseURL string) ([]UploadTarget, error) {
 	var targets []UploadTarget
 	seen := make(map[string]bool)
 	for _, ep := range endpoints {
@@ -45,14 +58,17 @@ func UploadTargets(endpoints []CustomEndpoint) ([]UploadTarget, error) {
 			continue
 		}
 		address := strings.TrimSpace(ep.Endpoint)
-		u, err := url.Parse(address)
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || strings.ContainsAny(address, "?#\\") {
-			return nil, errors.New("upload test requires an HTTPS endpoint without credentials, query or fragment")
+		origin, err := probeOrigin(address)
+		if err != nil {
+			return nil, err
 		}
-		if u.Port() == "443" {
-			u.Host = strings.TrimSuffix(u.Host, ":443")
+		receiver := origin
+		if ep.ProbeViaDefault {
+			receiver, err = probeOrigin(strings.TrimSpace(apiBaseURL))
+			if err != nil {
+				return nil, errors.New("upload test via default origin requires a valid HTTPS API base URL")
+			}
 		}
-		origin := "https://" + strings.ToLower(u.Host)
 		if seen[origin] {
 			return nil, errors.New("only one upload test endpoint per origin is allowed")
 		}
@@ -60,7 +76,7 @@ func UploadTargets(endpoints []CustomEndpoint) ([]UploadTarget, error) {
 			return nil, errors.New("at most 4 upload test endpoints are allowed")
 		}
 		seen[origin] = true
-		targets = append(targets, UploadTarget{Origin: origin, Endpoint: address, Name: strings.TrimSpace(ep.Name)})
+		targets = append(targets, UploadTarget{Origin: origin, Receiver: receiver, Endpoint: address, Name: strings.TrimSpace(ep.Name)})
 	}
 	return targets, nil
 }

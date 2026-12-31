@@ -7158,6 +7158,10 @@
                           <input type="checkbox" :checked="!ep.hidden && !!ep.upload_probe" :disabled="ep.hidden" @change="ep.upload_probe = !ep.upload_probe" />
                           {{ t('admin.settings.site.customEndpoints.probe') }}
                         </label>
+                        <label v-if="ep.upload_probe && !ep.hidden" class="flex items-center gap-2" :title="form.api_base_url">
+                          <input v-model="ep.probe_via_default" type="checkbox" />
+                          {{ t('admin.settings.site.customEndpoints.viaDefault') }}
+                        </label>
                       </div>
                     </div>
                   </div>
@@ -11260,6 +11264,7 @@ const form = reactive<SettingsForm>({
     hide_open_button?: boolean;
   }>,
   custom_endpoints: [] as Array<{
+    probe_via_default?: boolean;
     upload_probe?: boolean;
     hidden?: boolean;
     name: string;

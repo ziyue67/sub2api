@@ -886,6 +886,7 @@ export default {
         tablePageSizeOptionsFormatError: '可选每页条数格式无效，请输入 {min}-{max} 之间的整数并用英文逗号分隔',
         customEndpoints: {
           probe: '参与上传测速',
+          viaDefault: '测速经默认 API 域名回源',
           visible: '用户可见',
           up: '上移',
           down: '下移',

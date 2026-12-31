@@ -65,7 +65,7 @@ func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware,
 			c.AbortWithStatus(http.StatusServiceUnavailable)
 			return
 		}
-		targets, err := service.UploadTargets(endpoints)
+		targets, err := service.UploadTargets(endpoints, settings.APIBaseURL)
 		if err != nil || len(targets) == 0 {
 			response.BadRequest(c, "No upload endpoints configured")
 			return
@@ -111,7 +111,7 @@ func issueUploadTickets(ctx context.Context, db *redis.Client, uid int64, from s
 			return nil, err
 		}
 		t := probeTicket{Origin: origin, Token: hex.EncodeToString(buf[:]), Name: target.Name, Endpoint: target.Endpoint}
-		if err := db.Set(ctx, probePrefix+t.Token, fmt.Sprintf("%s|%s|%d", from, origin, size), 4*time.Minute).Err(); err != nil {
+		if err := db.Set(ctx, probePrefix+t.Token, fmt.Sprintf("%s|%s|%d", from, target.Receiver, size), 4*time.Minute).Err(); err != nil {
 			return nil, err
 		}
 		tickets = append(tickets, t)
@@ -151,8 +151,18 @@ func receiveProbe(db *redis.Client) gin.HandlerFunc {
 			return
 		}
 		from := req.Header.Get("Origin")
-		if err != nil || val != fmt.Sprintf("%s|https://%s|%d", from, strings.ToLower(req.Host), req.ContentLength) {
+		if err != nil || !strings.HasPrefix(val, from+"|") {
 			c.AbortWithStatus(403)
+			return
+		}
+		// Return readable errors only to the origin authorized on this ticket.
+		c.Header("Cache-Control", "no-store")
+		c.Header("Access-Control-Allow-Origin", from)
+		c.Writer.Header().Del("Access-Control-Allow-Credentials")
+		c.Writer.Header().Add("Vary", "Origin")
+		host := strings.TrimSuffix(strings.ToLower(req.Host), ":443")
+		if val != fmt.Sprintf("%s|https://%s|%d", from, host, req.ContentLength) {
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "probe_route_mismatch"})
 			return
 		}
 		n, err := io.Copy(io.Discard, body)
@@ -160,10 +170,6 @@ func receiveProbe(db *redis.Client) gin.HandlerFunc {
 			c.AbortWithStatus(400)
 			return
 		}
-		c.Header("Cache-Control", "no-store")
-		c.Header("Access-Control-Allow-Origin", from)
-		c.Writer.Header().Del("Access-Control-Allow-Credentials")
-		c.Writer.Header().Add("Vary", "Origin")
 		c.JSON(200, gin.H{"bytes": req.ContentLength, "receive_us": time.Since(start).Microseconds()})
 	}
 }
