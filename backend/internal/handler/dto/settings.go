@@ -22,11 +22,7 @@ type CustomMenuItem struct {
 }
 
 // CustomEndpoint represents an admin-configured API endpoint for quick copy.
-type CustomEndpoint struct {
-	Name        string `json:"name"`
-	Endpoint    string `json:"endpoint"`
-	Description string `json:"description"`
-}
+type CustomEndpoint = service.CustomEndpoint
 
 // SystemSettings represents the admin settings API response payload.
 type SystemSettings struct {

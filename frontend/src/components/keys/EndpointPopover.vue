@@ -27,6 +27,7 @@ const allEndpoints = computed(() => {
     })
   }
   for (const ep of props.customEndpoints) {
+    if (ep.hidden) continue
     items.push({ ...ep, isDefault: false })
   }
   return items
@@ -123,6 +124,6 @@ onBeforeUnmount(() => {
 
       </div>
     </div>
-    <UploadProbe />
+    <UploadProbe v-if="customEndpoints.some(ep => ep.upload_probe && !ep.hidden)" />
   </div>
 </template>

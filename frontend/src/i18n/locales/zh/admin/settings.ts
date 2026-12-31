@@ -885,6 +885,11 @@ export default {
         tableDefaultPageSizeRangeError: '默认每页条数必须在 {min}-{max} 之间',
         tablePageSizeOptionsFormatError: '可选每页条数格式无效，请输入 {min}-{max} 之间的整数并用英文逗号分隔',
         customEndpoints: {
+          probe: '参与上传测速',
+          visible: '用户可见',
+          up: '上移',
+          down: '下移',
+          probeHint: '测速仅限接入本站的 HTTPS 线路，最多 4 个不同入口，按列表顺序测试。',
           title: '自定义端点',
           description: '添加额外的 API 端点地址，用户可在「API Keys」页面快速复制',
           itemLabel: '端点 #{n}',

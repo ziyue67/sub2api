@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -26,35 +25,10 @@ const (
 )
 
 type probeTicket struct {
-	Origin string `json:"origin"`
-	Token  string `json:"token"`
-}
-
-func probeOrigins(host string, cfg *service.PublicSettings) []string {
-	seen := map[string]bool{}
-	var targets []string
-	add := func(raw string) {
-		u, err := url.Parse(strings.TrimSpace(raw))
-		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || len(targets) >= 4 {
-			return
-		}
-		name := "https://" + strings.ToLower(u.Host)
-		if !seen[name] {
-			targets = append(targets, name)
-			seen[name] = true
-		}
-	}
-	add(cfg.APIBaseURL)
-	var custom []struct {
-		Endpoint string `json:"endpoint"`
-	}
-	if json.Unmarshal([]byte(cfg.CustomEndpoints), &custom) == nil {
-		for _, e := range custom {
-			add(e.Endpoint)
-		}
-	}
-	add("https://" + host)
-	return targets
+	Origin   string `json:"origin"`
+	Token    string `json:"token"`
+	Name     string `json:"name"`
+	Endpoint string `json:"endpoint"`
 }
 
 // Issue short-lived, single-use tickets. Raw uploads never carry panel credentials.
@@ -86,7 +60,17 @@ func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware,
 			c.AbortWithStatus(503)
 			return
 		}
-		tickets, err := issueUploadTickets(c.Request.Context(), db, subject.UserID, from, probeOrigins(c.Request.Host, settings), req.Bytes)
+		var endpoints []service.CustomEndpoint
+		if json.Unmarshal([]byte(settings.CustomEndpoints), &endpoints) != nil {
+			c.AbortWithStatus(http.StatusServiceUnavailable)
+			return
+		}
+		targets, err := service.UploadTargets(endpoints)
+		if err != nil || len(targets) == 0 {
+			response.BadRequest(c, "No upload endpoints configured")
+			return
+		}
+		tickets, err := issueUploadTickets(c.Request.Context(), db, subject.UserID, from, targets, req.Bytes)
 		if err != nil {
 			c.AbortWithStatus(503)
 			return
@@ -108,7 +92,7 @@ redis.call('INCRBY',KEYS[1],ARGV[1])
 if n==0 then redis.call('EXPIRE',KEYS[1],3600) end
 return 1`)
 
-func issueUploadTickets(ctx context.Context, db *redis.Client, uid int64, from string, origins []string, size int) ([]probeTicket, error) {
+func issueUploadTickets(ctx context.Context, db *redis.Client, uid int64, from string, origins []service.UploadTarget, size int) ([]probeTicket, error) {
 	key := fmt.Sprintf("%s%d", probePrefix, uid)
 	// A quick test can be followed by a large one, sharing the same byte budget.
 	ok, err := db.SetNX(ctx, fmt.Sprintf("%s:cooldown:%d", key, size), 1, 10*time.Second).Result()
@@ -120,12 +104,13 @@ func issueUploadTickets(ctx context.Context, db *redis.Client, uid int64, from s
 		return nil, err
 	}
 	tickets := make([]probeTicket, 0, len(origins))
-	for _, origin := range origins {
+	for _, target := range origins {
+		origin := target.Origin
 		var buf [32]byte
 		if _, err := rand.Read(buf[:]); err != nil {
 			return nil, err
 		}
-		t := probeTicket{Origin: origin, Token: hex.EncodeToString(buf[:])}
+		t := probeTicket{Origin: origin, Token: hex.EncodeToString(buf[:]), Name: target.Name, Endpoint: target.Endpoint}
 		if err := db.Set(ctx, probePrefix+t.Token, fmt.Sprintf("%s|%s|%d", from, origin, size), 4*time.Minute).Err(); err != nil {
 			return nil, err
 		}

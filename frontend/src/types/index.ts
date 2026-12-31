@@ -218,6 +218,8 @@ export interface CustomMenuItem {
 }
 
 export interface CustomEndpoint {
+  upload_probe?: boolean
+  hidden?: boolean
   name: string
   endpoint: string
   description: string

@@ -1693,6 +1693,10 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return
 			}
 		}
+		if _, err := service.UploadTargets(endpoints); err != nil {
+			response.BadRequest(c, err.Error())
+			return
+		}
 		endpointBytes, err := json.Marshal(endpoints)
 		if err != nil {
 			response.BadRequest(c, "Failed to serialize custom endpoints")

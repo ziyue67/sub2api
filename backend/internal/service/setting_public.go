@@ -364,7 +364,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		TablePageSizeOptions:                tablePageSizeOptions,
 		CatfkEnabled:                        catfkShopURL != "",
 		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
-		CustomEndpoints:                     settings[SettingKeyCustomEndpoints],
+		CustomEndpoints:                     publicCustomEndpoints(settings[SettingKeyCustomEndpoints]),
 		LinuxDoOAuthEnabled:                 linuxDoEnabled,
 		QQOAuthEnabled:                      qq.Enabled && qq.Validate() == nil,
 		DingTalkOAuthEnabled:                dingTalkEnabled,

@@ -7040,6 +7040,7 @@
                 </label>
                 <p class="mb-3 text-xs text-gray-500 dark:text-gray-400">
                   {{ t("admin.settings.site.customEndpoints.description") }}
+                  {{ t("admin.settings.site.customEndpoints.probeHint") }}
                 </p>
 
                 <div class="space-y-3">
@@ -7058,6 +7059,18 @@
                           })
                         }}
                       </span>
+                      <button
+                        v-for="direction in ([-1, 1] as const)"
+                        :key="direction"
+                        type="button"
+                        class="rounded p-2 text-gray-500 hover:text-primary-600 disabled:opacity-30 first-of-type:ml-auto dark:text-gray-300"
+                        :title="t(direction < 0 ? 'admin.settings.site.customEndpoints.up' : 'admin.settings.site.customEndpoints.down')"
+                        :aria-label="t(direction < 0 ? 'admin.settings.site.customEndpoints.up' : 'admin.settings.site.customEndpoints.down')"
+                        :disabled="!form.custom_endpoints[index + direction]"
+                        @click="moveEndpoint(index, direction)"
+                      >
+                        <Icon :name="direction < 0 ? 'arrowUp' : 'arrowDown'" size="sm" />
+                      </button>
                       <button
                         type="button"
                         class="rounded p-1 text-red-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20"
@@ -7135,6 +7148,16 @@
                             )
                           "
                         />
+                      </div>
+                      <div class="flex flex-wrap gap-x-5 gap-y-2 text-sm text-gray-700 sm:col-span-2 dark:text-gray-300">
+                        <label class="flex items-center gap-2">
+                          <input type="checkbox" :checked="!ep.hidden" @change="ep.hidden = !ep.hidden" />
+                          {{ t('admin.settings.site.customEndpoints.visible') }}
+                        </label>
+                        <label class="flex items-center gap-2" :class="{ 'opacity-50': ep.hidden }">
+                          <input type="checkbox" :checked="!ep.hidden && !!ep.upload_probe" :disabled="ep.hidden" @change="ep.upload_probe = !ep.upload_probe" />
+                          {{ t('admin.settings.site.customEndpoints.probe') }}
+                        </label>
                       </div>
                     </div>
                   </div>
@@ -11237,6 +11260,8 @@ const form = reactive<SettingsForm>({
     hide_open_button?: boolean;
   }>,
   custom_endpoints: [] as Array<{
+    upload_probe?: boolean;
+    hidden?: boolean;
     name: string;
     endpoint: string;
     description: string;
@@ -12335,6 +12360,13 @@ function moveMenuItem(index: number, direction: -1 | 1) {
 }
 
 // Custom endpoint management
+function moveEndpoint(index: number, direction: number) {
+  const list = form.custom_endpoints;
+  if (!list[index + direction]) return;
+  const [entry] = list.splice(index, 1);
+  list.splice(index + direction, 0, entry);
+}
+
 function addEndpoint() {
   form.custom_endpoints.push({ name: "", endpoint: "", description: "" });
 }

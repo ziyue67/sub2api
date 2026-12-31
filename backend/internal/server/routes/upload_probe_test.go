@@ -15,10 +15,28 @@ import (
 )
 
 func TestUploadProbeTargets(t *testing.T) {
-	origins := probeOrigins("primary.example", &service.PublicSettings{
-		APIBaseURL: "https://primary.example/v1", CustomEndpoints: `[{"endpoint":"https://primary.example/"},{"endpoint":"http://other.example"},{"endpoint":"https://second.example/"}]`,
+	ep := service.CustomEndpoint{Endpoint: "https://First.example:443/v1", UploadProbe: true}
+	other := service.CustomEndpoint{Name: "Second", Endpoint: "https://second.example", UploadProbe: true}
+	targets, err := service.UploadTargets([]service.CustomEndpoint{
+		{Endpoint: "https://hidden.example", Hidden: true, UploadProbe: true},
+		{Endpoint: "https://off.example"}, other, ep,
 	})
-	require.Equal(t, []string{"https://primary.example", "https://second.example"}, origins)
+	require.NoError(t, err)
+	require.Equal(t, []service.UploadTarget{
+		{Name: "Second", Origin: "https://second.example", Endpoint: other.Endpoint},
+		{Origin: "https://first.example", Endpoint: ep.Endpoint},
+	}, targets)
+	for _, bad := range []string{"https://first.example", "http://other.example", "https://user@other.example", "https://other.example?a=b"} {
+		_, err = service.UploadTargets([]service.CustomEndpoint{ep, {Endpoint: bad, UploadProbe: true}})
+		require.Error(t, err)
+	}
+	_, err = service.UploadTargets([]service.CustomEndpoint{ep, other,
+		{Endpoint: "https://3.example", UploadProbe: true}, {Endpoint: "https://4.example", UploadProbe: true}, {Endpoint: "https://5.example", UploadProbe: true},
+	})
+	require.Error(t, err)
+	targets, err = service.UploadTargets([]service.CustomEndpoint{{Endpoint: "https://off.example"}})
+	require.NoError(t, err)
+	require.Empty(t, targets)
 }
 func TestUploadProbeTicketLifecycle(t *testing.T) {
 	mr := miniredis.RunT(t)
@@ -28,7 +46,7 @@ func TestUploadProbeTicketLifecycle(t *testing.T) {
 	const site = "https://primary.example"
 	const dest = "https://ingress.example"
 	issue := func(uid int64) []probeTicket {
-		list, err := issueUploadTickets(ctx, db, uid, site, []string{dest}, probeSmall)
+		list, err := issueUploadTickets(ctx, db, uid, site, []service.UploadTarget{{Origin: dest, Endpoint: dest + "/v1", Name: "Main"}}, probeSmall)
 		require.NoError(t, err)
 		return list
 	}
@@ -46,8 +64,10 @@ func TestUploadProbeTicketLifecycle(t *testing.T) {
 	}
 	tokens := issue(7)
 	require.Len(t, tokens, 1)
+	require.Equal(t, dest+"/v1", tokens[0].Endpoint)
+	require.Equal(t, "Main", tokens[0].Name)
 	require.Empty(t, issue(7))
-	large, err := issueUploadTickets(ctx, db, 7, site, []string{dest}, probeLarge)
+	large, err := issueUploadTickets(ctx, db, 7, site, []service.UploadTarget{{Origin: dest}}, probeLarge)
 	require.NoError(t, err)
 	require.Len(t, large, 1)
 	require.Equal(t, 200, run(large[0].Token, site, probeLarge).Code)

@@ -41,6 +41,7 @@ describe('upload measurement', () => {
     wrapper.unmount()
   })
   it('measures successful transfers and copies the fastest origin without transmitting session credentials', async () => {
+    post.mockResolvedValueOnce({ data: tickets.map(t => ({ ...t, name: '自定义线路', endpoint: t.origin + '/v1' })) })
     let now = 0
     const clock = vi.spyOn(performance,'now').mockImplementation(()=>now)
     const send = vi.fn(async (url:string, options: RequestInit) => {
@@ -63,7 +64,9 @@ describe('upload measurement', () => {
     expect(buttons).toHaveLength(2)
     expect(buttons[1].element.parentElement?.textContent).toContain('本次最快')
     await buttons[1].trigger('click')
-    expect(copy).toHaveBeenCalledWith(tickets[1].origin,expect.any(String))
+    expect(wrapper.text()).toContain('自定义线路')
+    expect(send.mock.calls[1][0]).toBe(tickets[1].origin + '/api/v1/upload-probe')
+    expect(copy).toHaveBeenCalledWith(tickets[1].origin + '/v1', expect.any(String))
     wrapper.unmount()
   })
   it('aborts an in-flight test and does not start the remaining routes',async()=>{
