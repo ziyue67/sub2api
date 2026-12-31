@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 )
@@ -30,6 +31,8 @@ func publicCustomEndpoints(raw string) string {
 	out, _ := json.Marshal(visible)
 	return string(out)
 }
+
+const MaxUploadProbeEndpoints = 8
 
 type UploadTarget struct {
 	Origin   string
@@ -72,8 +75,8 @@ func UploadTargets(endpoints []CustomEndpoint, apiBaseURL string) ([]UploadTarge
 		if seen[origin] {
 			return nil, errors.New("only one upload test endpoint per origin is allowed")
 		}
-		if len(targets) >= 4 {
-			return nil, errors.New("at most 4 upload test endpoints are allowed")
+		if len(targets) >= MaxUploadProbeEndpoints {
+			return nil, fmt.Errorf("at most %d upload test endpoints are allowed", MaxUploadProbeEndpoints)
 		}
 		seen[origin] = true
 		targets = append(targets, UploadTarget{Origin: origin, Receiver: receiver, Endpoint: address, Name: strings.TrimSpace(ep.Name)})
