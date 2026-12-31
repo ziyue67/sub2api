@@ -921,8 +921,15 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		req.TencentCaptchaRegion = service.TencentCaptchaRegionCN
 	}
 
-	// Turnstile 参数验证
-	if req.TurnstileEnabled {
+	// Validate credentials on captcha changes, not unrelated partial updates.
+	captchaChanged := req.CaptchaScenes != nil || req.UploadProbeCaptcha != nil
+	for field := range sentFields {
+		if strings.HasPrefix(field, "turnstile_") || strings.HasPrefix(field, "tencent_captcha_") || strings.HasPrefix(field, "aliyun_captcha_") {
+			captchaChanged = true
+			break
+		}
+	}
+	if captchaChanged && req.TurnstileEnabled {
 		// 检查必填字段
 		if req.TurnstileSiteKey == "" {
 			response.BadRequest(c, "Turnstile Site Key is required when enabled")
@@ -948,7 +955,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		}
 	}
 
-	if tencentCaptchaEnabled {
+	if captchaChanged && tencentCaptchaEnabled {
 		if _, sent := sentFields["tencent_captcha_app_id"]; !sent {
 			req.TencentCaptchaAppID = previousSettings.TencentCaptchaAppID
 		}
@@ -981,7 +988,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 	}
 
 	// 阿里云验证码 2.0 参数验证
-	if aliyunCaptchaEnabled {
+	if captchaChanged && aliyunCaptchaEnabled {
 		if _, sent := sentFields["aliyun_captcha_scene_id"]; !sent {
 			req.AliyunCaptchaSceneID = previousSettings.AliyunCaptchaSceneID
 		}
