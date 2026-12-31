@@ -13,7 +13,10 @@ const messages: Record<string, string> = {
 }
 
 const { post } = vi.hoisted(() => ({ post: vi.fn() }))
-vi.mock('@/api/client', () => ({ apiClient: { post } }))
+vi.mock('@/api/client', () => ({
+  apiClient: { post, get: vi.fn().mockResolvedValue({ data: { recharged: true, exhausted: false } }) }
+}))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: { upload_probe_captcha: false } }) }))
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
