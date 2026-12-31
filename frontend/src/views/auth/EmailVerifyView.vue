@@ -381,12 +381,12 @@ onMounted(async () => {
   try {
     const settings = await getPublicSettings()
     canResetPassword.value = settings.password_reset_enabled === true && !settings.backend_mode_enabled
-    turnstileEnabled.value = settings.turnstile_enabled
+    turnstileEnabled.value = !settings.captcha_scenes && settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
-    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
+    tencentCaptchaEnabled.value = !settings.captcha_scenes && settings.tencent_captcha_enabled === true
     tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
     tencentCaptchaRegion.value = settings.tencent_captcha_region || 'cn'
-    aliyunCaptchaEnabled.value = settings.aliyun_captcha_enabled === true
+    aliyunCaptchaEnabled.value = !settings.captcha_scenes && settings.aliyun_captcha_enabled === true
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'

@@ -34,7 +34,7 @@ type probeTicket struct {
 
 type uploadProbePolicy interface {
 	HasProbeRecharge(context.Context, int64) (bool, error)
-	VerifyProbeCaptcha(context.Context, service.CaptchaProof, string) error
+	VerifyProbeCaptcha(context.Context, service.CaptchaProof, string, string, bool) error
 }
 
 func probeMonth(uid int64, now time.Time) (string, time.Duration) {
@@ -128,9 +128,9 @@ func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware,
 				return
 			}
 		}
-		if settings.UploadProbeCaptcha {
+		if settings.UploadProbeCaptcha || settings.CaptchaScenes != "" {
 			proof := service.CaptchaProof{TurnstileToken: req.Turnstile, TencentTicket: req.Ticket, TencentRandstr: req.Randstr}
-			if err := policy.VerifyProbeCaptcha(ctx, proof, ip.GetClientIP(c)); err != nil {
+			if err := policy.VerifyProbeCaptcha(ctx, proof, ip.GetClientIP(c), c.GetHeader("X-Captcha-Proof"), settings.UploadProbeCaptcha); err != nil {
 				response.Error(c, 403, "Upload probe verification failed")
 				return
 			}

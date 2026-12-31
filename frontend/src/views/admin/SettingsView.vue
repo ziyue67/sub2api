@@ -2346,10 +2346,7 @@
                     {{ t("admin.settings.captcha.providerAliyun") }}
                   </label>
                 </div>
-                <label class="mb-5 flex items-center gap-2 text-sm">
-                  <input v-model="form.upload_probe_captcha" type="checkbox" />
-                  {{ t("admin.settings.captcha.protectProbe") }}
-                </label>
+                <CaptchaSceneTable v-model="form.captcha_scenes" :active="activeCaptchaProviders" :probe="form.upload_probe_captcha" />
                 <!-- Provider Selector -->
                 <div class="mb-6">
                   <label
@@ -10308,6 +10305,8 @@
 </template>
 
 <script setup lang="ts">
+import CaptchaSceneTable from "@/components/admin/CaptchaSceneTable.vue";
+import { defaultRules, providers as sceneProviders } from "@/utils/captchaScenes";
 import ModelPlazaCurrencySettings from '@/components/settings/ModelPlazaCurrencySettings.vue'
 import { defaultPlazaCurrencySettings } from '@/utils/plazaCurrency'
 import EncryptedHistory409Settings from "@/components/settings/EncryptedHistory409Settings.vue";
@@ -11284,6 +11283,7 @@ const form = reactive<SettingsForm>({
     sort_order: number;
     hide_open_button?: boolean;
   }>,
+  captcha_scenes: "",
   upload_probe_captcha: false,
   custom_endpoints: [] as Array<{
     probe_via_default?: boolean;
@@ -11597,6 +11597,9 @@ const riskControlAllowlistedUserIds = computed<number[]>({
   },
 });
 
+const activeCaptchaProviders = computed(() => sceneProviders.filter(p =>
+  p === "turnstile" ? form.turnstile_enabled : p === "tencent" ? form.tencent_captcha_enabled : form.aliyun_captcha_enabled
+));
 const captchaMasterEnabled = computed({
   get: () =>
     form.turnstile_enabled ||
@@ -11604,11 +11607,17 @@ const captchaMasterEnabled = computed({
     form.aliyun_captcha_enabled,
   set: (enabled: boolean) => {
     applyCaptchaSelection(enabled ? captchaProviderSelection.value : null);
-    if (!enabled) form.upload_probe_captcha = false;
+    if (!enabled) {
+      form.upload_probe_captcha = false;
+      form.captcha_scenes = "";
+    }
   },
 });
 
 function toggleCaptcha(provider: CaptchaProviderSelection): void {
+  if (!form.captcha_scenes) {
+    form.captcha_scenes = JSON.stringify(defaultRules(activeCaptchaProviders.value, !!form.upload_probe_captcha));
+  }
   if (provider === "aliyun") {
     applyCaptchaSelection(form.aliyun_captcha_enabled ? null : "aliyun");
   } else {
@@ -11616,7 +11625,10 @@ function toggleCaptcha(provider: CaptchaProviderSelection): void {
     if (provider === "turnstile") form.turnstile_enabled = !form.turnstile_enabled;
     else form.tencent_captcha_enabled = !form.tencent_captcha_enabled;
   }
-  if (!captchaMasterEnabled.value) form.upload_probe_captcha = false;
+  if (!captchaMasterEnabled.value) {
+    form.upload_probe_captcha = false;
+    form.captcha_scenes = "";
+  }
   captchaProviderSelection.value = provider;
 }
 
@@ -13204,7 +13216,8 @@ async function saveSettings() {
         ...item,
         label: item.label.trim() || item.label_zh?.trim() || item.label_en?.trim() || "",
       })),
-      upload_probe_captcha: form.upload_probe_captcha,
+      captcha_scenes: form.captcha_scenes,
+      upload_probe_captcha: form.captcha_scenes ? false : form.upload_probe_captcha,
       custom_endpoints: form.custom_endpoints,
       frontend_url: form.frontend_url,
       smtp_host: form.smtp_host,

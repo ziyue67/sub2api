@@ -181,6 +181,7 @@ type SystemSettings struct {
 	CatfkEnabled                bool             `json:"catfk_enabled"`
 	CatfkShopURL                string           `json:"catfk_shop_url"`
 	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
+	CaptchaScenes               string           `json:"captcha_scenes"`
 	UploadProbeCaptcha          bool             `json:"upload_probe_captcha"`
 	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
 
@@ -485,6 +486,7 @@ type PublicSettings struct {
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CatfkEnabled                        bool                     `json:"catfk_enabled"`
 	CustomMenuItems                     []CustomMenuItem         `json:"custom_menu_items"`
+	CaptchaScenes                       string                   `json:"captcha_scenes"`
 	UploadProbeCaptcha                  bool                     `json:"upload_probe_captcha"`
 	CustomEndpoints                     []CustomEndpoint         `json:"custom_endpoints"`
 	QQOAuthEnabled                      bool                     `json:"qq_oauth_enabled"`

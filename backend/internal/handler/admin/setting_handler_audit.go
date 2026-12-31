@@ -505,6 +505,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.CustomMenuItems != after.CustomMenuItems {
 		changed = append(changed, "custom_menu_items")
 	}
+	if before.CaptchaScenes != after.CaptchaScenes {
+		changed = append(changed, "captcha_scenes")
+	}
 	if before.UploadProbeCaptcha != after.UploadProbeCaptcha {
 		changed = append(changed, "upload_probe_captcha")
 	}

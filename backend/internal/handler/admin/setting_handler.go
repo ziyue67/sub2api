@@ -278,6 +278,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		CatfkEnabled:                                           settings.CatfkEnabled,
 		CatfkShopURL:                                           settings.CatfkShopURL,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(settings.CustomMenuItems),
+		CaptchaScenes:                                          settings.CaptchaScenes,
 		UploadProbeCaptcha:                                     settings.UploadProbeCaptcha,
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(settings.CustomEndpoints),
 		DefaultConcurrency:                                     settings.DefaultConcurrency,

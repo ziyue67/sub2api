@@ -194,6 +194,7 @@ type UpdateSettingsRequest struct {
 	CatfkEnabled                *bool                 `json:"catfk_enabled"`
 	CatfkShopURL                *string               `json:"catfk_shop_url"`
 	CustomMenuItems             *[]dto.CustomMenuItem `json:"custom_menu_items"`
+	CaptchaScenes               *string               `json:"captcha_scenes"`
 	UploadProbeCaptcha          *bool                 `json:"upload_probe_captcha"`
 	CustomEndpoints             *[]dto.CustomEndpoint `json:"custom_endpoints"`
 
@@ -1661,9 +1662,24 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		maxEndpointDescriptionLen = 200
 	)
 
+	captchaScenes := previousSettings.CaptchaScenes
+	if req.CaptchaScenes != nil {
+		captchaScenes = *req.CaptchaScenes
+	}
+	if captchaScenes == "" && turnstileEnabled && tencentCaptchaEnabled {
+		response.BadRequest(c, "Cloudflare and Tencent cannot be enabled at the same time without captcha scene rules")
+		return
+	}
+	if err := service.ValidateCaptchaScenes(captchaScenes, turnstileEnabled, tencentCaptchaEnabled, aliyunCaptchaEnabled); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
 	probeCaptcha := previousSettings.UploadProbeCaptcha
 	if req.UploadProbeCaptcha != nil {
 		probeCaptcha = *req.UploadProbeCaptcha
+	}
+	if captchaScenes != "" {
+		probeCaptcha = false
 	}
 	if probeCaptcha && !turnstileEnabled && !tencentCaptchaEnabled && !aliyunCaptchaEnabled {
 		response.BadRequest(c, "Upload probe protection requires captcha")
@@ -1981,6 +1997,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CatfkEnabled:                           catfkEnabled,
 		CatfkShopURL:                           catfkShopURL,
 		CustomMenuItems:                        customMenuJSON,
+		CaptchaScenes:                          captchaScenes,
 		UploadProbeCaptcha:                     probeCaptcha,
 		CustomEndpoints:                        customEndpointsJSON,
 		DefaultConcurrency:                     req.DefaultConcurrency,
@@ -2997,6 +3014,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 		CatfkEnabled:                                           updatedSettings.CatfkEnabled,
 		CatfkShopURL:                                           updatedSettings.CatfkShopURL,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(updatedSettings.CustomMenuItems),
+		CaptchaScenes:                                          updatedSettings.CaptchaScenes,
 		UploadProbeCaptcha:                                     updatedSettings.UploadProbeCaptcha,
 		CustomEndpoints:                                        dto.ParseCustomEndpoints(updatedSettings.CustomEndpoints),
 		DefaultConcurrency:                                     updatedSettings.DefaultConcurrency,

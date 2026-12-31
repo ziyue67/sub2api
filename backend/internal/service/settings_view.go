@@ -183,6 +183,7 @@ type SystemSettings struct {
 	CatfkEnabled                bool
 	CatfkShopURL                string
 	CustomMenuItems             string // JSON array of custom menu items
+	CaptchaScenes               string
 	UploadProbeCaptcha          bool
 	CustomEndpoints             string // JSON array of custom endpoints
 
@@ -455,6 +456,7 @@ type PublicSettings struct {
 	TablePageSizeOptions        []int
 	CatfkEnabled                bool
 	CustomMenuItems             string // JSON array of custom menu items
+	CaptchaScenes               string
 	UploadProbeCaptcha          bool
 	CustomEndpoints             string // JSON array of custom endpoints
 

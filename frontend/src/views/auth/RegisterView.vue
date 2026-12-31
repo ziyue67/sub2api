@@ -586,17 +586,18 @@ onMounted(async () => {
 
   try {
     const settings = await getPublicSettings()
+    useSceneRules = !!settings.captcha_scenes
     registrationEnabled.value = settings.registration_enabled
     emailVerifyEnabled.value = settings.email_verify_enabled
     promoCodeEnabled.value = settings.promo_code_enabled
     invitationCodeEnabled.value = settings.invitation_code_enabled
     affiliateEnabled.value = settings.affiliate_enabled || settings.agent_reseller_enabled === true
-    turnstileEnabled.value = settings.turnstile_enabled
+    turnstileEnabled.value = !settings.captcha_scenes && settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
-    tencentCaptchaEnabled.value = settings.tencent_captcha_enabled === true
+    tencentCaptchaEnabled.value = !settings.captcha_scenes && settings.tencent_captcha_enabled === true
     tencentCaptchaAppId.value = settings.tencent_captcha_app_id || ''
     tencentCaptchaRegion.value = settings.tencent_captcha_region || 'cn'
-    aliyunCaptchaEnabled.value = settings.aliyun_captcha_enabled === true
+    aliyunCaptchaEnabled.value = !settings.captcha_scenes && settings.aliyun_captcha_enabled === true
     aliyunCaptchaSceneId.value = settings.aliyun_captcha_scene_id || ''
     aliyunCaptchaPrefix.value = settings.aliyun_captcha_prefix || ''
     aliyunCaptchaRegion.value = settings.aliyun_captcha_region || 'cn'
@@ -904,16 +905,22 @@ async function acquireActionProof(): Promise<boolean> {
   return true
 }
 
+let useSceneRules = false
 async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
   if (registrationActionDisabled.value) return
 
-  if (!actionCaptchaEnabled.value) {
+  if (!actionCaptchaEnabled.value && !useSceneRules) {
     window.location.href = buildOAuthLoginStartURL(request)
     return
   }
 
   isLoading.value = true
   try {
+    if (useSceneRules) {
+      const result = await startOAuthLogin(request, {})
+      window.location.href = result.authorize_url
+      return
+    }
     const proof = await turnstileRef.value?.verifyAction()
     if (!proof) return
 

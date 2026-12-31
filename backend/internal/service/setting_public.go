@@ -198,6 +198,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		SettingKeyCatfkEnabled,
 		SettingKeyCatfkShopURL,
 		SettingKeyCustomMenuItems,
+		SettingKeyCaptchaScenes,
 		SettingKeyUploadProbeCaptcha,
 		SettingKeyCustomEndpoints,
 		SettingKeyLinuxDoConnectEnabled,
@@ -365,6 +366,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		TablePageSizeOptions:                tablePageSizeOptions,
 		CatfkEnabled:                        catfkShopURL != "",
 		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
+		CaptchaScenes:                       settings[SettingKeyCaptchaScenes],
 		UploadProbeCaptcha:                  settings[SettingKeyUploadProbeCaptcha] == "true",
 		CustomEndpoints:                     publicCustomEndpoints(settings[SettingKeyCustomEndpoints]),
 		LinuxDoOAuthEnabled:                 linuxDoEnabled,
@@ -748,6 +750,7 @@ type PublicSettingsInjectionPayload struct {
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CatfkEnabled                        bool                     `json:"catfk_enabled"`
 	CustomMenuItems                     json.RawMessage          `json:"custom_menu_items"`
+	CaptchaScenes                       string                   `json:"captcha_scenes"`
 	UploadProbeCaptcha                  bool                     `json:"upload_probe_captcha"`
 	CustomEndpoints                     json.RawMessage          `json:"custom_endpoints"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
@@ -869,6 +872,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
 		CatfkEnabled:                        settings.CatfkEnabled,
 		CustomMenuItems:                     filterUserVisibleMenuItems(settings.CustomMenuItems),
+		CaptchaScenes:                       settings.CaptchaScenes,
 		UploadProbeCaptcha:                  settings.UploadProbeCaptcha,
 		CustomEndpoints:                     safeRawJSONArray(settings.CustomEndpoints),
 		LinuxDoOAuthEnabled:                 settings.LinuxDoOAuthEnabled,

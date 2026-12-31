@@ -3,6 +3,7 @@
 package admin
 
 import (
+	"encoding/json"
 	"net/http"
 	"testing"
 
@@ -174,6 +175,36 @@ func TestUpdateSettingsRejectsTwoCaptchaProviders(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, rec.Code)
 	require.Contains(t, rec.Body.String(), "cannot be enabled at the same time")
+}
+
+func TestUpdateSettingsRetainsSeparateCaptchaScenes(t *testing.T) {
+	h, repo := newStepUpSwitchTestHandler(t, map[string]string{
+		service.SettingKeyTurnstileSiteKey:             "site-key",
+		service.SettingKeyTurnstileSecretKey:           "turnstile-secret",
+		service.SettingKeyTencentCaptchaAppID:          "123456789",
+		service.SettingKeyTencentCaptchaAppSecretKey:   "stored-app-secret",
+		service.SettingKeyTencentCaptchaCloudSecretID:  "stored-cloud-secret-id",
+		service.SettingKeyTencentCaptchaCloudSecretKey: "stored-cloud-secret-key",
+	})
+	rules := map[string]service.CaptchaRule{}
+	for _, name := range []string{"register", "email", "reset", "oauth", "key", "draw", "redeem"} {
+		rules[name] = service.CaptchaRule{Mode: "all"}
+	}
+	rules["login"] = service.CaptchaRule{Enabled: true, Mode: "all", Providers: []string{"tencent"}}
+	rules["probe"] = service.CaptchaRule{Enabled: true, Mode: "all", Providers: []string{"turnstile", "tencent"}}
+	raw, err := json.Marshal(rules)
+	require.NoError(t, err)
+	rec := doUpdateSettings(t, h, map[string]any{
+		"turnstile_enabled": true, "tencent_captcha_enabled": true,
+		"turnstile_site_key": "site-key", "tencent_captcha_app_id": "123456789",
+		"captcha_scenes": string(raw), "upload_probe_captcha": true,
+	}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, string(raw), repo.values[service.SettingKeyCaptchaScenes])
+	require.Equal(t, "false", repo.values[service.SettingKeyUploadProbeCaptcha])
+	rec = doUpdateSettings(t, h, map[string]any{"risk_control_enabled": true}, nil)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.JSONEq(t, string(raw), repo.values[service.SettingKeyCaptchaScenes])
 }
 
 func TestUpdateSettingsRequiresFourTencentCaptchaCredentialsWhenEnabled(t *testing.T) {

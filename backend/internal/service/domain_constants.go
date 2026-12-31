@@ -438,6 +438,7 @@ const (
 	SettingKeyCatfkEnabled                = "catfk_enabled"
 	SettingKeyCatfkShopURL                = "catfk_shop_url"
 	SettingKeyCustomMenuItems             = "custom_menu_items" // 自定义菜单项（JSON 数组）
+	SettingKeyCaptchaScenes               = "captcha_scenes"
 	SettingKeyUploadProbeCaptcha          = "upload_probe_captcha"
 	SettingKeyCustomEndpoints             = "custom_endpoints" // 自定义端点列表（JSON 数组）
 

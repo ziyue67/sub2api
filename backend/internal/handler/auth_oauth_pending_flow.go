@@ -571,7 +571,7 @@ func (h *AuthHandler) SendPendingOAuthVerifyCode(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyScene(c.Request.Context(), "email", c.GetHeader("X-Captcha-Proof"), ip.GetClientIP(c), func() error { return h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)) }); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -1793,7 +1793,7 @@ func (h *AuthHandler) createPendingOAuthAccount(c *gin.Context, provider string)
 		return
 	}
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)); err != nil {
+	if err := h.authService.VerifyScene(c.Request.Context(), "register", c.GetHeader("X-Captcha-Proof"), ip.GetClientIP(c), func() error { return h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)) }); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

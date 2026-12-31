@@ -48,7 +48,7 @@ func RegisterUserRoutes(
 		lottery.GET("/pools", h.Lottery.Pools)
 		lottery.GET("/pools/:id/invite", h.Lottery.InviteLink)
 		lottery.POST("/invitations/claim", h.Lottery.ClaimInvitation)
-		lottery.POST("/pools/:id/draw", h.Lottery.Draw)
+		lottery.POST("/pools/:id/draw", h.RequireScene("draw"), h.Lottery.Draw)
 		lottery.GET("/records", h.Lottery.Records)
 	}
 	{
@@ -185,7 +185,7 @@ func RegisterUserRoutes(
 			// 必须在动态 /:id 路由之前注册，避免被参数路由吞掉。
 			keys.GET("/concurrency", h.APIKey.GetConcurrencyQueue)
 			keys.GET("/:id", h.APIKey.GetByID)
-			keys.POST("", h.APIKey.Create)
+			keys.POST("", h.RequireScene("key"), h.APIKey.Create)
 			keys.PUT("/:id", h.APIKey.Update)
 			keys.DELETE("/:id", h.APIKey.Delete)
 		}
@@ -270,7 +270,7 @@ func RegisterUserRoutes(
 		// 卡密兑换
 		redeem := authenticated.Group("/redeem")
 		{
-			redeem.POST("", h.Redeem.Redeem)
+			redeem.POST("", h.RequireScene("redeem"), h.Redeem.Redeem)
 			redeem.GET("/history", h.Redeem.GetHistory)
 		}
 
