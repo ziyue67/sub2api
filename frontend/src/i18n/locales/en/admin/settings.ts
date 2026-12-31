@@ -894,6 +894,7 @@ export default {
         tablePageSizeOptionsFormatError: 'Invalid options format. Enter comma-separated integers between {min} and {max}',
         customEndpoints: {
           probe: 'Include in upload test',
+          viaDefault: 'Use default API host at origin for upload tests',
           visible: 'Visible to users',
           up: 'Move up',
           down: 'Move down',

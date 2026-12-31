@@ -20,21 +20,21 @@ func TestUploadProbeTargets(t *testing.T) {
 	targets, err := service.UploadTargets([]service.CustomEndpoint{
 		{Endpoint: "https://hidden.example", Hidden: true, UploadProbe: true},
 		{Endpoint: "https://off.example"}, other, ep,
-	})
+	}, "")
 	require.NoError(t, err)
 	require.Equal(t, []service.UploadTarget{
-		{Name: "Second", Origin: "https://second.example", Endpoint: other.Endpoint},
-		{Origin: "https://first.example", Endpoint: ep.Endpoint},
+		{Name: "Second", Origin: "https://second.example", Receiver: "https://second.example", Endpoint: other.Endpoint},
+		{Origin: "https://first.example", Receiver: "https://first.example", Endpoint: ep.Endpoint},
 	}, targets)
 	for _, bad := range []string{"https://first.example", "http://other.example", "https://user@other.example", "https://other.example?a=b"} {
-		_, err = service.UploadTargets([]service.CustomEndpoint{ep, {Endpoint: bad, UploadProbe: true}})
+		_, err = service.UploadTargets([]service.CustomEndpoint{ep, {Endpoint: bad, UploadProbe: true}}, "")
 		require.Error(t, err)
 	}
 	_, err = service.UploadTargets([]service.CustomEndpoint{ep, other,
 		{Endpoint: "https://3.example", UploadProbe: true}, {Endpoint: "https://4.example", UploadProbe: true}, {Endpoint: "https://5.example", UploadProbe: true},
-	})
+	}, "")
 	require.Error(t, err)
-	targets, err = service.UploadTargets([]service.CustomEndpoint{{Endpoint: "https://off.example"}})
+	targets, err = service.UploadTargets([]service.CustomEndpoint{{Endpoint: "https://off.example"}}, "")
 	require.NoError(t, err)
 	require.Empty(t, targets)
 }
@@ -46,7 +46,7 @@ func TestUploadProbeTicketLifecycle(t *testing.T) {
 	const site = "https://primary.example"
 	const dest = "https://ingress.example"
 	issue := func(uid int64) []probeTicket {
-		list, err := issueUploadTickets(ctx, db, uid, site, []service.UploadTarget{{Origin: dest, Endpoint: dest + "/v1", Name: "Main"}}, probeSmall)
+		list, err := issueUploadTickets(ctx, db, uid, site, []service.UploadTarget{{Origin: dest, Receiver: dest, Endpoint: dest + "/v1", Name: "Main"}}, probeSmall)
 		require.NoError(t, err)
 		return list
 	}
@@ -67,7 +67,7 @@ func TestUploadProbeTicketLifecycle(t *testing.T) {
 	require.Equal(t, dest+"/v1", tokens[0].Endpoint)
 	require.Equal(t, "Main", tokens[0].Name)
 	require.Empty(t, issue(7))
-	large, err := issueUploadTickets(ctx, db, 7, site, []service.UploadTarget{{Origin: dest}}, probeLarge)
+	large, err := issueUploadTickets(ctx, db, 7, site, []service.UploadTarget{{Origin: dest, Receiver: dest}}, probeLarge)
 	require.NoError(t, err)
 	require.Len(t, large, 1)
 	require.Equal(t, 200, run(large[0].Token, site, probeLarge).Code)
@@ -87,4 +87,23 @@ func TestUploadProbeTicketLifecycle(t *testing.T) {
 	require.Equal(t, 403, run(expired, site, probeSmall).Code)
 	require.NoError(t, mr.Set(probePrefix+"10:bytes", "67108864"))
 	require.Empty(t, issue(10))
+	cdn := service.CustomEndpoint{Name: "CDN", Endpoint: "https://cdn.example/v1", UploadProbe: true, ProbeViaDefault: true}
+	_, err = service.UploadTargets([]service.CustomEndpoint{cdn}, "")
+	require.Error(t, err)
+	targets, err := service.UploadTargets([]service.CustomEndpoint{cdn}, dest+"/v1")
+	require.NoError(t, err)
+	cdnTickets, err := issueUploadTickets(ctx, db, 11, site, targets, probeSmall)
+	require.NoError(t, err)
+	require.Equal(t, "https://cdn.example", cdnTickets[0].Origin)
+	require.Equal(t, 200, run(cdnTickets[0].Token, site, probeSmall).Code)
+	require.Equal(t, 403, run(cdnTickets[0].Token, site, probeSmall).Code)
+	cdn.ProbeViaDefault = false
+	targets, err = service.UploadTargets([]service.CustomEndpoint{cdn}, dest)
+	require.NoError(t, err)
+	direct, err := issueUploadTickets(ctx, db, 12, site, targets, probeSmall)
+	require.NoError(t, err)
+	rejected := run(direct[0].Token, site, probeSmall)
+	require.Equal(t, 403, rejected.Code)
+	require.Contains(t, rejected.Body.String(), "probe_route_mismatch")
+	require.Equal(t, site, rejected.Header().Get("Access-Control-Allow-Origin"))
 }

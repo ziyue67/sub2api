@@ -1693,7 +1693,7 @@ func (h *SettingHandler) UpdateSettings(c *gin.Context) {
 				return
 			}
 		}
-		if _, err := service.UploadTargets(endpoints); err != nil {
+		if _, err := service.UploadTargets(endpoints, req.APIBaseURL); err != nil {
 			response.BadRequest(c, err.Error())
 			return
 		}

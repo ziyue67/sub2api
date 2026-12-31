@@ -6,7 +6,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { apiClient } from '@/api/client'
 
 type Ticket = { origin: string; token: string; name?: string; endpoint?: string }
-type Result = { origin: string; name?: string; endpoint: string; state: 'waiting' | 'active' | 'done' | 'failed'; ms?: number; mbps?: number }
+type Result = { origin: string; name?: string; endpoint: string; state: 'waiting' | 'active' | 'done' | 'failed'; ms?: number; mbps?: number; reason?: string }
 const { t } = useI18n()
 const { copyToClipboard } = useClipboard()
 const results = ref<Result[]>([])
@@ -47,22 +47,36 @@ async function run(bytes: number) {
       const stop = () => request.abort()
       batch.signal.addEventListener('abort', stop)
       const timer = setTimeout(stop, 45000)
+      let reason = t('keys.endpoints.invalidProbe')
       try {
         const url = new URL(ticket.origin)
         if (url.protocol !== 'https:' || url.origin !== ticket.origin || !/^[a-f0-9]{64}$/.test(ticket.token)) throw new Error()
         payload.set(new TextEncoder().encode(ticket.token))
+        reason = t('keys.endpoints.networkProbe')
         const start = performance.now()
         const res = await fetch(url.origin + '/api/v1/upload-probe', {
           method: 'POST', body: payload, credentials: 'omit', redirect: 'error', referrerPolicy: 'strict-origin',
           headers: { 'Content-Type': 'text/plain' }, signal: request.signal
         })
-        if (!res.ok || (await res.json()).bytes !== bytes) throw new Error()
+        if (!res.ok) {
+          if (res.status === 404) reason = t('keys.endpoints.missingProbe')
+          else if (res.status === 403) {
+            reason = t('keys.endpoints.rejectedProbe')
+            const errorBody = await res.json()
+            if (errorBody?.error === 'probe_route_mismatch') reason = t('keys.endpoints.routeProbe')
+          } else if (res.status === 429) reason = t('keys.endpoints.limited')
+          else if (res.status) reason = 'HTTP ' + res.status
+          throw new Error()
+        }
+        reason = t('keys.endpoints.invalidProbe')
+        if ((await res.json()).bytes !== bytes) throw new Error()
         const ms = Math.max(1, performance.now() - start)
         row.ms = ms
         row.mbps = bytes * 8 / ms / 1000
         row.state = 'done'
       } catch {
         row.state = 'failed'
+        row.reason = request.signal.aborted ? t('keys.endpoints.timeoutProbe') : reason
       } finally {
         clearTimeout(timer)
         batch.signal.removeEventListener('abort', stop)
@@ -101,7 +115,9 @@ async function run(bytes: number) {
         <span class="break-all font-mono">{{ row.endpoint }}</span>
         <span v-if="row.origin === fastest" class="font-semibold text-emerald-600 dark:text-emerald-400">{{ t('keys.endpoints.fastest') }}</span>
         <span v-if="row.state === 'done'" class="ml-auto tabular-nums">{{ row.mbps?.toFixed(2) }} Mbps · {{ Math.round(row.ms ?? 0) }} ms</span>
-        <span v-else class="ml-auto" :class="row.state === 'failed' ? 'text-amber-600' : 'text-gray-500'">{{ t('keys.endpoints.' + row.state) }}</span>
+        <span v-else class="ml-auto text-right" :class="row.state === 'failed' ? 'text-amber-600 dark:text-amber-400' : 'text-gray-500'">
+          {{ t('keys.endpoints.' + row.state) }}<template v-if="row.reason"> · {{ row.reason }}</template>
+        </span>
         <button v-if="row.state === 'done'" type="button" class="p-1 hover:text-primary-500"
           :aria-label="t('keys.endpoints.clickToCopy')" :title="t('keys.endpoints.clickToCopy')"
           @click="copyToClipboard(row.endpoint, t('keys.endpoints.copied'))"><Icon name="copy" size="sm" /></button>

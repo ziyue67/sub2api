@@ -14,6 +14,20 @@ function render() {
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
 describe('upload measurement', () => {
+  it('reports distinct route errors and never ranks failed transfers', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ error: 'probe_route_mismatch' }) })
+      .mockResolvedValueOnce({ ok: false, status: 404 })
+      .mockRejectedValueOnce(new TypeError('Failed to fetch')))
+    const wrapper = render()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('回源地址或请求大小不匹配 (403)')
+    expect(wrapper.text()).toContain('未找到测速接口 (404)')
+    expect(wrapper.text()).toContain('网络或跨域异常')
+    expect(wrapper.text()).not.toContain('本次最快')
+    wrapper.unmount()
+  })
   it('does not recommend a single successful route or send invalid tickets', async () => {
     post.mockResolvedValueOnce({data:[tickets[0], {...tickets[1], token: 'invalid'}, tickets[2]]})
     const send = vi.fn()
