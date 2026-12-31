@@ -11633,6 +11633,8 @@ function toggleCaptcha(provider: CaptchaProviderSelection): void {
 }
 
 function selectCaptchaProvider(provider: CaptchaProviderSelection): void {
+  // Legacy single-provider selection; scene rules own activation after multi-select.
+  if (!form.captcha_scenes) applyCaptchaSelection(provider);
   captchaProviderSelection.value = provider;
 }
 
