@@ -8,7 +8,7 @@
     @error="emit('error')"
   />
   <TencentCaptchaGate
-    v-else-if="tencentEnabled && tencentAppId"
+    v-if="tencentEnabled && tencentAppId"
     ref="tencentRef"
     :app-id="tencentAppId"
     :region="tencentRegion"

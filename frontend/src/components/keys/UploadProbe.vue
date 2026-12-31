@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import CaptchaChallenge from '@/components/CaptchaChallenge.vue'
+import { useAppStore } from '@/stores/app'
 import { useI18n } from 'vue-i18n'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
@@ -13,6 +15,18 @@ const results = ref<Result[]>([])
 const running = ref(false)
 const error = ref('')
 const size = ref(0)
+const app = useAppStore()
+const cfg = computed(() => app.cachedPublicSettings)
+const challenge = ref<InstanceType<typeof CaptchaChallenge> | null>(null)
+const verifiedToken = ref('')
+const policy = ref<{ recharged: boolean; exhausted: boolean } | null>(null)
+onMounted(async () => {
+  try {
+    policy.value = (await apiClient.get('/user/upload-probe/policy')).data
+  } catch {
+    error.value = t('keys.endpoints.unavailable')
+  }
+})
 let controller: AbortController | undefined
 const fastest = computed(() => {
   const ok = results.value.filter(r => r.state === 'done')
@@ -24,7 +38,7 @@ function cancel() {
 }
 onBeforeUnmount(cancel)
 async function run(bytes: number) {
-  if (running.value) return
+  if (running.value || !policy.value || policy.value.exhausted || (!policy.value.recharged && bytes !== 262144)) return
   running.value = true
   size.value = bytes
   results.value = []
@@ -32,7 +46,25 @@ async function run(bytes: number) {
   const batch = new AbortController()
   controller = batch
   try {
-    const { data } = await apiClient.post<Ticket[]>('/user/upload-probe/tickets', { bytes }, { signal: batch.signal })
+    const proof: Record<string, string> = {}
+    const settings = cfg.value
+    if (settings?.upload_probe_captcha) {
+      if (settings.turnstile_enabled && !verifiedToken.value) {
+        error.value = t('keys.endpoints.verifyProbe')
+        return
+      }
+      if (settings.tencent_captcha_enabled || settings.aliyun_captcha_enabled) {
+        const result = await challenge.value?.verifyAction()
+        if (!result || batch.signal.aborted) return
+        if (settings.tencent_captcha_enabled) {
+          proof.tencent_captcha_ticket = result.token
+          proof.tencent_captcha_randstr = result.randstr
+        } else proof.turnstile_token = result.token
+      }
+      if (settings.turnstile_enabled) proof.turnstile_token = verifiedToken.value
+    }
+    const { data } = await apiClient.post<Ticket[]>('/user/upload-probe/tickets', { bytes, ...proof }, { signal: batch.signal })
+    if (!policy.value.recharged) policy.value.exhausted = true
     if (!data.length || data.length > 4) throw new Error()
     results.value = data.map(({ origin, name, endpoint }) => ({
       origin, name, endpoint: endpoint || origin, state: 'waiting'
@@ -90,6 +122,10 @@ async function run(bytes: number) {
       results.value = []
       error.value = t('keys.endpoints.cancelled')
     }
+    if (cfg.value?.upload_probe_captcha) {
+      verifiedToken.value = ''
+      challenge.value?.reset()
+    }
     controller = undefined
     running.value = false
   }
@@ -101,12 +137,32 @@ async function run(bytes: number) {
     <div class="flex flex-wrap items-center gap-2">
       <Icon name="upload" size="sm" />
       <span class="font-medium">{{ t('keys.endpoints.uploadTest') }}</span>
-      <button v-for="n in [262144,4194304]" :key="n" type="button" :disabled="running"
+      <button v-for="n in policy?.recharged ? [262144,4194304] : [262144]" :key="n" type="button"
+        :disabled="running || !policy || policy.exhausted || (cfg?.upload_probe_captcha && cfg.turnstile_enabled && !verifiedToken)"
         class="rounded border px-2.5 py-1.5 font-medium hover:border-primary-400 disabled:opacity-50 dark:border-dark-600"
         :class="size === n ? 'border-primary-500 text-primary-600 dark:text-primary-400' : 'border-gray-300'"
         @click="run(n)">{{ n === 262144 ? '256 KiB' : '4 MiB' }}</button>
       <button v-if="running" type="button" class="text-primary-600 dark:text-primary-400" @click="cancel">{{ t('common.cancel') }}</button>
     </div>
+    <p v-if="policy && !policy.recharged" class="mt-2 text-gray-500 dark:text-gray-400">
+      {{ policy.exhausted ? t('keys.endpoints.usedProbe') : t('keys.endpoints.monthlyProbe') }}
+    </p>
+    <CaptchaChallenge
+      v-if="policy && !policy.exhausted && cfg?.upload_probe_captcha"
+      ref="challenge"
+      :turnstile-enabled="!!cfg.turnstile_enabled"
+      :turnstile-site-key="cfg.turnstile_site_key || ''"
+      :tencent-enabled="!!cfg.tencent_captcha_enabled"
+      :tencent-app-id="cfg.tencent_captcha_app_id || ''"
+      :tencent-region="cfg.tencent_captcha_region"
+      :aliyun-enabled="cfg.aliyun_captcha_enabled"
+      :aliyun-scene-id="cfg.aliyun_captcha_scene_id"
+      :aliyun-prefix="cfg.aliyun_captcha_prefix"
+      :aliyun-region="cfg.aliyun_captcha_region"
+      @verify="token => verifiedToken = token"
+      @expire="verifiedToken = ''"
+      @error="verifiedToken = ''; error = t('keys.endpoints.verifyProbe')"
+    />
     <div aria-live="polite" class="divide-y divide-gray-100 dark:divide-dark-700">
       <p v-if="results.length" class="py-2 text-gray-500 dark:text-gray-400">{{ t('keys.endpoints.probeNote') }}</p>
       <p v-if="error" class="py-2 text-amber-600 dark:text-amber-400">{{ error }}</p>

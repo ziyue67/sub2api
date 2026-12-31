@@ -92,6 +92,7 @@ func (s *SettingService) InitializeDefaultSettings(ctx context.Context) error {
 		SettingKeyCatfkEnabled:                              "false",
 		SettingKeyCatfkShopURL:                              "",
 		SettingKeyCustomMenuItems:                           "[]",
+		SettingKeyUploadProbeCaptcha:                        "false",
 		SettingKeyCustomEndpoints:                           "[]",
 		SettingKeyWeChatConnectEnabled:                      "false",
 		SettingKeyWeChatConnectAppID:                        "",
@@ -479,6 +480,7 @@ func (s *SettingService) parseSettings(settings map[string]string) *SystemSettin
 		CatfkEnabled:                           settings[SettingKeyCatfkEnabled] == "true",
 		CatfkShopURL:                           settings[SettingKeyCatfkShopURL],
 		CustomMenuItems:                        settings[SettingKeyCustomMenuItems],
+		UploadProbeCaptcha:                     settings[SettingKeyUploadProbeCaptcha] == "true",
 		CustomEndpoints:                        settings[SettingKeyCustomEndpoints],
 		BackendModeEnabled:                     settings[SettingKeyBackendModeEnabled] == "true",
 	}

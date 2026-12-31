@@ -2332,12 +2332,31 @@
                 v-if="captchaMasterEnabled"
                 class="border-t border-gray-100 pt-4 dark:border-dark-700"
               >
+                <div class="mb-4 flex flex-wrap items-center gap-4 text-sm">
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="form.turnstile_enabled" @change="toggleCaptcha('turnstile')" />
+                    {{ t("admin.settings.captcha.providerTurnstile") }}
+                  </label>
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="form.tencent_captcha_enabled" @change="toggleCaptcha('tencent')" />
+                    {{ t("admin.settings.captcha.providerTencent") }}
+                  </label>
+                  <label class="flex items-center gap-2">
+                    <input type="checkbox" :checked="form.aliyun_captcha_enabled" @change="toggleCaptcha('aliyun')" />
+                    {{ t("admin.settings.captcha.providerAliyun") }}
+                  </label>
+                </div>
+                <label class="mb-5 flex items-center gap-2 text-sm">
+                  <input v-model="form.upload_probe_captcha" type="checkbox" />
+                  {{ t("admin.settings.captcha.protectProbe") }}
+                </label>
                 <!-- Provider Selector -->
                 <div class="mb-6">
                   <label
                     class="mb-2 block text-sm font-medium text-gray-700 dark:text-gray-300"
                   >
                     {{ t("admin.settings.captcha.provider") }}
+                    <span class="ml-2 text-xs text-gray-500">{{ t("admin.settings.captcha.requireAll") }}</span>
                   </label>
                   <div
                     class="grid grid-cols-3 gap-2 rounded-lg bg-gray-100 p-1 dark:bg-dark-700"
@@ -2354,6 +2373,7 @@
                       @click="selectCaptchaProvider('turnstile')"
                     >
                       {{ t("admin.settings.captcha.providerTurnstile") }}
+                      <span v-if="form.turnstile_enabled" class="text-emerald-600">✓</span>
                     </button>
                     <button
                       type="button"
@@ -2367,6 +2387,7 @@
                       @click="selectCaptchaProvider('tencent')"
                     >
                       {{ t("admin.settings.captcha.providerTencent") }}
+                      <span v-if="form.tencent_captcha_enabled" class="text-emerald-600">✓</span>
                     </button>
                     <button
                       type="button"
@@ -11263,6 +11284,7 @@ const form = reactive<SettingsForm>({
     sort_order: number;
     hide_open_button?: boolean;
   }>,
+  upload_probe_captcha: false,
   custom_endpoints: [] as Array<{
     probe_via_default?: boolean;
     upload_probe?: boolean;
@@ -11580,13 +11602,26 @@ const captchaMasterEnabled = computed({
     form.turnstile_enabled ||
     form.tencent_captcha_enabled ||
     form.aliyun_captcha_enabled,
-  set: (enabled: boolean) =>
-    applyCaptchaSelection(enabled ? captchaProviderSelection.value : null),
+  set: (enabled: boolean) => {
+    applyCaptchaSelection(enabled ? captchaProviderSelection.value : null);
+    if (!enabled) form.upload_probe_captcha = false;
+  },
 });
+
+function toggleCaptcha(provider: CaptchaProviderSelection): void {
+  if (provider === "aliyun") {
+    applyCaptchaSelection(form.aliyun_captcha_enabled ? null : "aliyun");
+  } else {
+    form.aliyun_captcha_enabled = false;
+    if (provider === "turnstile") form.turnstile_enabled = !form.turnstile_enabled;
+    else form.tencent_captcha_enabled = !form.tencent_captcha_enabled;
+  }
+  if (!captchaMasterEnabled.value) form.upload_probe_captcha = false;
+  captchaProviderSelection.value = provider;
+}
 
 function selectCaptchaProvider(provider: CaptchaProviderSelection): void {
   captchaProviderSelection.value = provider;
-  applyCaptchaSelection(provider);
 }
 
 // 天御中国站与国际站是两套独立账号体系，控制台与文档入口不通用，
@@ -13169,6 +13204,7 @@ async function saveSettings() {
         ...item,
         label: item.label.trim() || item.label_zh?.trim() || item.label_en?.trim() || "",
       })),
+      upload_probe_captcha: form.upload_probe_captcha,
       custom_endpoints: form.custom_endpoints,
       frontend_url: form.frontend_url,
       smtp_host: form.smtp_host,

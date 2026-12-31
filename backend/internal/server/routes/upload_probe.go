@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
@@ -31,11 +32,43 @@ type probeTicket struct {
 	Endpoint string `json:"endpoint"`
 }
 
+type uploadProbePolicy interface {
+	HasProbeRecharge(context.Context, int64) (bool, error)
+	VerifyProbeCaptcha(context.Context, service.CaptchaProof, string) error
+}
+
+func probeMonth(uid int64, now time.Time) (string, time.Duration) {
+	local := now.In(time.FixedZone("UTC+8", 8*3600))
+	next := time.Date(local.Year(), local.Month()+1, 1, 0, 0, 0, 0, local.Location())
+	return fmt.Sprintf("%s%d:month:%s", probePrefix, uid, local.Format("200601")), next.Sub(local) + time.Minute
+}
+
 // Issue short-lived, single-use tickets. Raw uploads never carry panel credentials.
-func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware, cfg *service.SettingService, limiter *middleware.PanelRateLimiter, db *redis.Client) {
+func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware, cfg *service.SettingService, limiter *middleware.PanelRateLimiter, db *redis.Client, policy uploadProbePolicy) {
 	if cfg == nil || db == nil {
 		return
 	}
+	v1.GET("/user/upload-probe/policy", gin.HandlerFunc(auth), middleware.BackendModeUserGuard(cfg), limiter.Global(), func(c *gin.Context) {
+		subject, ok := middleware.GetAuthSubjectFromContext(c)
+		if !ok || subject.UserID <= 0 {
+			c.AbortWithStatus(401)
+			return
+		}
+		ctx := c.Request.Context()
+		paid, err := policy.HasProbeRecharge(ctx, subject.UserID)
+		if err != nil {
+			c.AbortWithStatus(503)
+			return
+		}
+		key, _ := probeMonth(subject.UserID, time.Now())
+		used, err := db.Exists(ctx, key).Result()
+		if err != nil {
+			c.AbortWithStatus(503)
+			return
+		}
+		c.Header("Cache-Control", "no-store")
+		response.Success(c, gin.H{"recharged": paid, "exhausted": !paid && used > 0})
+	})
 	v1.POST("/user/upload-probe/tickets", gin.HandlerFunc(auth), middleware.BackendModeUserGuard(cfg), limiter.Global(), func(c *gin.Context) {
 		subject, ok := middleware.GetAuthSubjectFromContext(c)
 		if !ok || subject.UserID <= 0 {
@@ -48,9 +81,12 @@ func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware,
 			return
 		}
 		var req struct {
-			Bytes int `json:"bytes"`
+			Bytes     int    `json:"bytes"`
+			Turnstile string `json:"turnstile_token"`
+			Ticket    string `json:"tencent_captcha_ticket"`
+			Randstr   string `json:"tencent_captcha_randstr"`
 		}
-		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 		if c.ShouldBindJSON(&req) != nil || (req.Bytes != probeSmall && req.Bytes != probeLarge) {
 			response.BadRequest(c, "Invalid probe size")
 			return
@@ -70,7 +106,36 @@ func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware,
 			response.BadRequest(c, "No upload endpoints configured")
 			return
 		}
-		tickets, err := issueUploadTickets(c.Request.Context(), db, subject.UserID, from, targets, req.Bytes)
+		ctx := c.Request.Context()
+		paid, err := policy.HasProbeRecharge(ctx, subject.UserID)
+		if err != nil {
+			c.AbortWithStatus(503)
+			return
+		}
+		if !paid {
+			if req.Bytes != probeSmall {
+				response.Error(c, 403, "Recharge required for large probe")
+				return
+			}
+			key, _ := probeMonth(subject.UserID, time.Now())
+			used, err := db.Exists(ctx, key).Result()
+			if err != nil {
+				c.AbortWithStatus(503)
+				return
+			}
+			if used > 0 {
+				response.Error(c, 429, "Monthly upload probe used")
+				return
+			}
+		}
+		if settings.UploadProbeCaptcha {
+			proof := service.CaptchaProof{TurnstileToken: req.Turnstile, TencentTicket: req.Ticket, TencentRandstr: req.Randstr}
+			if err := policy.VerifyProbeCaptcha(ctx, proof, ip.GetClientIP(c)); err != nil {
+				response.Error(c, 403, "Upload probe verification failed")
+				return
+			}
+		}
+		tickets, err := issueUploadTickets(ctx, db, subject.UserID, from, targets, req.Bytes)
 		if err != nil {
 			c.AbortWithStatus(503)
 			return
@@ -78,6 +143,18 @@ func RegisterUploadProbe(v1 *gin.RouterGroup, auth middleware.JWTAuthMiddleware,
 		if len(tickets) == 0 {
 			response.Error(c, 429, "Upload test quota reached")
 			return
+		}
+		if !paid {
+			key, ttl := probeMonth(subject.UserID, time.Now())
+			granted, err := db.SetNX(ctx, key, 1, ttl).Result()
+			if err != nil {
+				c.AbortWithStatus(503)
+				return
+			}
+			if !granted {
+				response.Error(c, 429, "Monthly upload probe used")
+				return
+			}
 		}
 		c.Header("Cache-Control", "no-store")
 		response.Success(c, tickets)

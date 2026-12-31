@@ -64,7 +64,7 @@ func TestVerifyCaptchaUsesTencentWhenEnabled(t *testing.T) {
 	require.Equal(t, 1, verifier.calls)
 }
 
-func TestVerifyCaptchaRejectsDirtyDoubleEnabledSettings(t *testing.T) {
+func TestVerifyCaptchaRequiresBothConfiguredProviders(t *testing.T) {
 	settings := tencentCaptchaSettings()
 	settings[SettingKeyTurnstileEnabled] = "true"
 	settings[SettingKeyTurnstileSecretKey] = "turnstile-secret"
@@ -78,9 +78,14 @@ func TestVerifyCaptchaRejectsDirtyDoubleEnabledSettings(t *testing.T) {
 		TencentRandstr: "@rand",
 	}, "203.0.113.10")
 
-	require.ErrorIs(t, err, ErrCaptchaProviderConflict)
-	require.Zero(t, turnstileVerifier.called)
-	require.Zero(t, tencentVerifier.calls)
+	require.NoError(t, err)
+	require.Equal(t, 1, turnstileVerifier.called)
+	require.Equal(t, 1, tencentVerifier.calls)
+	for _, verify := range []func(context.Context, CaptchaProof, string) error{svc.VerifyCaptcha, svc.VerifyActionCaptchaIfEnabled, svc.VerifyProbeCaptcha} {
+		require.Error(t, verify(context.Background(), CaptchaProof{TurnstileToken: "turnstile-token"}, "203.0.113.10"))
+		require.Error(t, verify(context.Background(), CaptchaProof{TencentTicket: "ticket", TencentRandstr: "@rand"}, "203.0.113.10"))
+	}
+	require.Equal(t, 1, tencentVerifier.calls)
 }
 
 func TestVerifyCaptchaRequiredModeAcceptsCompleteTencentProvider(t *testing.T) {

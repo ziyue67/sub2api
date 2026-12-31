@@ -283,6 +283,7 @@ export interface PublicSettings {
   table_page_size_options: number[]
   catfk_enabled?: boolean
   custom_menu_items: CustomMenuItem[]
+  upload_probe_captcha?: boolean
   custom_endpoints: CustomEndpoint[]
   linuxdo_oauth_enabled: boolean
   dingtalk_oauth_enabled?: boolean

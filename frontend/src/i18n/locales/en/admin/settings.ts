@@ -406,6 +406,8 @@ export default {
         enableHint: 'Require human verification on login, registration and related flows',
         provider: 'Provider',
         providerTurnstile: 'Cloudflare Turnstile',
+        requireAll: 'All selected providers must pass. Aliyun is standalone.',
+        protectProbe: 'Require the selected challenges for upload tests',
         providerTencent: 'Tencent Captcha',
         providerAliyun: 'Aliyun Captcha 2.0'
       },

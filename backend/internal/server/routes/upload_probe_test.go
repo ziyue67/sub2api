@@ -14,6 +14,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUploadProbeMonth(t *testing.T) {
+	before := time.Date(2026, 12, 31, 15, 59, 59, 0, time.UTC)
+	key, ttl := probeMonth(7, before)
+	require.Equal(t, probePrefix+"7:month:202612", key)
+	require.Equal(t, time.Minute+time.Second, ttl)
+	next, _ := probeMonth(7, before.Add(time.Second))
+	require.Equal(t, probePrefix+"7:month:202701", next)
+	other, _ := probeMonth(8, before)
+	require.NotEqual(t, key, other)
+}
+
 func TestUploadProbeTargets(t *testing.T) {
 	ep := service.CustomEndpoint{Endpoint: "https://First.example:443/v1", UploadProbe: true}
 	other := service.CustomEndpoint{Name: "Second", Endpoint: "https://second.example", UploadProbe: true}

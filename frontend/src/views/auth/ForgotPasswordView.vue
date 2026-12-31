@@ -167,6 +167,7 @@ const aliyunCaptchaRegion = ref<string>('cn')
 // Turnstile
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const turnstileToken = ref<string>('')
+const tencentTicket = ref('')
 const tencentCaptchaRandstr = ref<string>('')
 const aliyunCaptchaReady = computed(
   () =>
@@ -231,12 +232,14 @@ function onTurnstileVerify(token: string, randstr = ''): void {
 
 function onTurnstileExpire(): void {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = t('auth.turnstileExpired')
 }
 
 function onTurnstileError(): void {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = t('auth.turnstileFailed')
 }
@@ -244,6 +247,7 @@ function onTurnstileError(): void {
 function resetCaptchaProof(): void {
   turnstileRef.value?.reset()
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = ''
 }
@@ -254,7 +258,8 @@ async function acquireActionProof(): Promise<boolean> {
   const proof = await turnstileRef.value?.verifyAction()
   if (!proof) return false
 
-  turnstileToken.value = proof.token
+  if (tencentCaptchaEnabled.value) tencentTicket.value = proof.token
+  else turnstileToken.value = proof.token
   tencentCaptchaRandstr.value = proof.randstr
   return true
 }
@@ -305,7 +310,7 @@ async function handleSubmit(): Promise<void> {
       email: formData.email,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-      tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
+      tencent_captcha_ticket: tencentCaptchaEnabled.value ? tencentTicket.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined
     })
 

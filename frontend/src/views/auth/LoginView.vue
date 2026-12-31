@@ -313,6 +313,7 @@ const showAgreementModal = ref<boolean>(false)
 // Turnstile
 const turnstileRef = ref<InstanceType<typeof TurnstileWidget> | null>(null)
 const turnstileToken = ref<string>('')
+const tencentTicket = ref('')
 const tencentCaptchaRandstr = ref<string>('')
 const aliyunCaptchaReady = computed(
   () =>
@@ -499,12 +500,14 @@ function onTurnstileVerify(token: string, randstr = ''): void {
 
 function onTurnstileExpire(): void {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = t('auth.turnstileExpired')
 }
 
 function onTurnstileError(): void {
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = t('auth.turnstileFailed')
 }
@@ -512,6 +515,7 @@ function onTurnstileError(): void {
 function resetCaptchaProof(): void {
   turnstileRef.value?.reset()
   turnstileToken.value = ''
+  tencentTicket.value = ''
   tencentCaptchaRandstr.value = ''
   errors.turnstile = ''
 }
@@ -522,7 +526,8 @@ async function acquireActionProof(): Promise<boolean> {
   const proof = await turnstileRef.value?.verifyAction()
   if (!proof) return false
 
-  turnstileToken.value = proof.token
+  if (tencentCaptchaEnabled.value) tencentTicket.value = proof.token
+  else turnstileToken.value = proof.token
   tencentCaptchaRandstr.value = proof.randstr
   return true
 }
@@ -596,7 +601,7 @@ async function handleLogin(): Promise<void> {
       password: formData.password,
       turnstile_token:
         turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-      tencent_captcha_ticket: tencentCaptchaEnabled.value ? turnstileToken.value : undefined,
+      tencent_captcha_ticket: tencentCaptchaEnabled.value ? tencentTicket.value : undefined,
       tencent_captcha_randstr: tencentCaptchaEnabled.value
         ? tencentCaptchaRandstr.value
         : undefined
@@ -649,6 +654,7 @@ async function handlePasskeyLogin(): Promise<void> {
       if (!result) return
       proof = tencentCaptchaEnabled.value
         ? {
+            ...(turnstileEnabled.value ? { turnstile_token: turnstileToken.value } : {}),
             tencent_captcha_ticket: result.token,
             tencent_captcha_randstr: result.randstr
           }
@@ -691,6 +697,7 @@ async function handleOAuthStart(request: OAuthLoginStart): Promise<void> {
       request,
       tencentCaptchaEnabled.value
         ? {
+            ...(turnstileEnabled.value ? { turnstile_token: turnstileToken.value } : {}),
             tencent_captcha_ticket: proof.token,
             tencent_captcha_randstr: proof.randstr
           }

@@ -5,21 +5,61 @@ import UploadProbe from '../UploadProbe.vue'
 import dashboard from '@/i18n/locales/zh/dashboard'
 
 const { post, copy } = vi.hoisted(() => ({ post: vi.fn(), copy: vi.fn() }))
-vi.mock('@/api/client', () => ({ apiClient: { post } }))
+const { policyGet } = vi.hoisted(() => ({ policyGet: vi.fn() }))
+const { config } = vi.hoisted(() => ({ config: { upload_probe_captcha: false, turnstile_enabled: true, tencent_captcha_enabled: true } }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ cachedPublicSettings: config }) }))
+vi.mock('@/api/client', () => ({ apiClient: { post, get: policyGet } }))
 vi.mock('@/composables/useClipboard', () => ({ useClipboard: () => ({copyToClipboard:copy}) }))
 const tickets = ['a','b','c'].map(c => ({origin: 'https://' + c + '.example', token: c.repeat(64)}))
 function render() {
+  policyGet.mockResolvedValue({data:{recharged:true,exhausted:false}})
   post.mockResolvedValue({data:tickets})
   return mount(UploadProbe, {global:{plugins:[createI18n({legacy:false,locale:'zh',messages:{zh:{keys:dashboard.keys,common:{cancel:'取消'}}}})]}})
 }
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
+afterEach(() => { config.upload_probe_captcha = false; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
 describe('upload measurement', () => {
+  it('requires both challenges before issuing the entire batch', async () => {
+    config.upload_probe_captcha = true
+    policyGet.mockResolvedValueOnce({ data: { recharged: true, exhausted: false } })
+    post.mockResolvedValueOnce({data:[]})
+    const wrapper = mount(UploadProbe, {global:{
+      plugins:[createI18n({legacy:false,locale:'zh',messages:{zh:{keys:dashboard.keys,common:{cancel:'取消'}}}})],
+      stubs:{CaptchaChallenge:{name:'CaptchaChallenge',template:'<span />',methods:{
+        reset:vi.fn(), verifyAction:async()=>({token:'tencent-test',randstr:'@rand'})
+      }}}
+    }})
+    await flushPromises()
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    wrapper.getComponent({name:'CaptchaChallenge'}).vm.$emit('verify','cf-test','')
+    await flushPromises()
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(post).toHaveBeenCalledWith('/user/upload-probe/tickets', {
+      bytes:262144,turnstile_token:'cf-test',tencent_captcha_ticket:'tencent-test',tencent_captcha_randstr:'@rand'
+    }, expect.anything())
+    wrapper.unmount()
+  })
+  it('only offers one small monthly test to users without a paid recharge', async () => {
+    policyGet.mockResolvedValueOnce({ data: { recharged: false, exhausted: false } })
+    const send = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ bytes: 262144 }) })
+    vi.stubGlobal('fetch', send)
+    const wrapper = render()
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('4 MiB')
+    await wrapper.get('button').trigger('click')
+    await flushPromises()
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(wrapper.text()).toContain('本月测速次数已用完')
+    expect(wrapper.get('button').attributes('disabled')).toBeDefined()
+    wrapper.unmount()
+  })
   it('reports distinct route errors and never ranks failed transfers', async () => {
     vi.stubGlobal('fetch', vi.fn()
       .mockResolvedValueOnce({ ok: false, status: 403, json: async () => ({ error: 'probe_route_mismatch' }) })
       .mockResolvedValueOnce({ ok: false, status: 404 })
       .mockRejectedValueOnce(new TypeError('Failed to fetch')))
     const wrapper = render()
+    await flushPromises()
     await wrapper.get('button').trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('回源地址或请求大小不匹配 (403)')
@@ -35,6 +75,7 @@ describe('upload measurement', () => {
       .mockResolvedValueOnce({ok:false})
     vi.stubGlobal('fetch', send)
     const wrapper = render()
+    await flushPromises()
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
     expect(send).toHaveBeenCalledTimes(2)
@@ -48,6 +89,7 @@ describe('upload measurement', () => {
     const send = vi.fn()
     vi.stubGlobal('fetch', send)
     const wrapper = render()
+    await flushPromises()
     await wrapper.get('button').trigger('click')
     await flushPromises()
     expect(send).not.toHaveBeenCalled()
@@ -68,6 +110,7 @@ describe('upload measurement', () => {
     })
     vi.stubGlobal('fetch',send)
     const wrapper=render()
+    await flushPromises()
     await wrapper.get('button').trigger('click')
     await flushPromises()
     clock.mockRestore()
@@ -89,6 +132,7 @@ describe('upload measurement', () => {
     }))
     vi.stubGlobal('fetch',send)
     const wrapper=render()
+    await flushPromises()
     await wrapper.findAll('button')[1].trigger('click')
     await flushPromises()
     await wrapper.findAll('button')[2].trigger('click')

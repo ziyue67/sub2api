@@ -406,6 +406,8 @@ export default {
         enableHint: '开启后登录、注册等入口需要通过人机验证',
         provider: '验证服务商',
         providerTurnstile: 'Cloudflare Turnstile',
+        requireAll: '所选服务均须通过，阿里云仅支持单独开启',
+        protectProbe: '上传测速也要求通过以上全部验证',
         providerTencent: '腾讯天御验证码',
         providerAliyun: '阿里云验证码 2.0'
       },

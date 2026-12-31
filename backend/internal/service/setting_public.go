@@ -198,6 +198,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		SettingKeyCatfkEnabled,
 		SettingKeyCatfkShopURL,
 		SettingKeyCustomMenuItems,
+		SettingKeyUploadProbeCaptcha,
 		SettingKeyCustomEndpoints,
 		SettingKeyLinuxDoConnectEnabled,
 		SettingKeyDingTalkConnectEnabled,
@@ -364,6 +365,7 @@ func (s *SettingService) getBasePublicSettings(ctx context.Context) (*PublicSett
 		TablePageSizeOptions:                tablePageSizeOptions,
 		CatfkEnabled:                        catfkShopURL != "",
 		CustomMenuItems:                     settings[SettingKeyCustomMenuItems],
+		UploadProbeCaptcha:                  settings[SettingKeyUploadProbeCaptcha] == "true",
 		CustomEndpoints:                     publicCustomEndpoints(settings[SettingKeyCustomEndpoints]),
 		LinuxDoOAuthEnabled:                 linuxDoEnabled,
 		QQOAuthEnabled:                      qq.Enabled && qq.Validate() == nil,
@@ -746,6 +748,7 @@ type PublicSettingsInjectionPayload struct {
 	TablePageSizeOptions                []int                    `json:"table_page_size_options"`
 	CatfkEnabled                        bool                     `json:"catfk_enabled"`
 	CustomMenuItems                     json.RawMessage          `json:"custom_menu_items"`
+	UploadProbeCaptcha                  bool                     `json:"upload_probe_captcha"`
 	CustomEndpoints                     json.RawMessage          `json:"custom_endpoints"`
 	LinuxDoOAuthEnabled                 bool                     `json:"linuxdo_oauth_enabled"`
 	QQOAuthEnabled                      bool                     `json:"qq_oauth_enabled"`
@@ -866,6 +869,7 @@ func (s *SettingService) GetPublicSettingsForInjection(ctx context.Context) (any
 		TablePageSizeOptions:                settings.TablePageSizeOptions,
 		CatfkEnabled:                        settings.CatfkEnabled,
 		CustomMenuItems:                     filterUserVisibleMenuItems(settings.CustomMenuItems),
+		UploadProbeCaptcha:                  settings.UploadProbeCaptcha,
 		CustomEndpoints:                     safeRawJSONArray(settings.CustomEndpoints),
 		LinuxDoOAuthEnabled:                 settings.LinuxDoOAuthEnabled,
 		QQOAuthEnabled:                      settings.QQOAuthEnabled,

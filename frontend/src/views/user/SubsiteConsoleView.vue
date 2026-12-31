@@ -168,7 +168,8 @@ const submitOpening=()=>action(async()=>{
   const proof=await captchaRef.value?.verifyAction()
   if(!proof){error.value=t('companySites.opening.captchaRequired');return}
   if(tencentEnabled.value){tencentTicket=proof.token;tencentRandstr=proof.randstr}else{turnstileToken=proof.token}
- }else if(turnstileEnabled.value){
+ }
+ if(turnstileEnabled.value){
   if(!captchaToken.value){error.value=t('companySites.opening.captchaRequired');return}
   turnstileToken=captchaToken.value
  }
