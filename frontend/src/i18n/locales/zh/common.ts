@@ -313,6 +313,20 @@ export default {
     captchaLoading: '正在加载验证码…',
     captchaClickToVerify: '点击完成人机验证',
     captchaVerifying: '验证中…',
+    captchaPrompt: {
+      verify: '完成验证',
+      reload: '重新加载',
+      retry: '验证未完成，请重新加载后再试。',
+      unavailable: '暂时无法加载验证，请稍后再试或联系站点管理员。',
+      turnstile: 'Cloudflare 验证',
+      tencent: '腾讯验证码',
+      aliyun: '阿里云验证码',
+      scenes: {
+        login: '用户登录', register: '用户注册', email: '发送邮箱验证码',
+        reset: '忘记密码', oauth: '第三方登录', key: '创建 API 密钥',
+        probe: '上传测速', draw: '抽奖活动', redeem: '兑换码兑换'
+      }
+    },
     completeVerification: '请完成验证',
     verifyYourEmail: '验证您的邮箱',
     sessionExpired: '会话已过期',

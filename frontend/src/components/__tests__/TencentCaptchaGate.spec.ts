@@ -1,9 +1,11 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import TencentCaptchaGate from '@/components/TencentCaptchaGate.vue'
 import { loadTencentCaptcha, resetTencentCaptchaLoaderForTest } from '@/utils/tencentCaptcha'
 
 const locale = { value: 'zh' }
+enableAutoUnmount(afterEach)
+afterEach(() => vi.useRealTimers())
 
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({ locale })
@@ -14,6 +16,21 @@ type CaptchaResult = {
   ticket?: string | null
   randstr?: string | null
   errorCode?: number
+}
+
+function stubSdk(region: 'cn' | 'intl' = 'cn') {
+  const callbacks: Array<(result: CaptchaResult) => void> = []
+  const show = vi.fn()
+  const destroy = vi.fn()
+  window.TCaptchaGlobal = region === 'intl'
+  window.TencentCaptcha = class {
+    constructor(...args: unknown[]) {
+      callbacks.push(args[region === 'intl' ? 2 : 1] as (result: CaptchaResult) => void)
+    }
+    show = show
+    destroy = destroy
+  }
+  return { callbacks, show, destroy }
 }
 
 describe('TencentCaptchaGate', () => {
@@ -92,6 +109,117 @@ describe('TencentCaptchaGate', () => {
     callback?.({ ret: 0, ticket: 'trerror_1001_123456789', randstr: '@fallback', errorCode: 1001 })
 
     await expect(resultVerification).rejects.toThrow('Tencent Captcha verification failed')
+  })
+
+  it('discards failed or stalled SDK scripts and retries on the same form', async () => {
+    vi.useFakeTimers()
+    const wrapper = mount(TencentCaptchaGate, { props: { appId: '123456789' } })
+    const getScript = () => document.head.querySelector<HTMLScriptElement>('script[src*="TJCaptcha.js"]')
+    const stalled = wrapper.vm.verify()
+    await flushPromises()
+    const staleScript = getScript()
+    expect(staleScript).not.toBeNull()
+    vi.advanceTimersByTime(12_000)
+    await expect(stalled).rejects.toThrow('SDK load timed out')
+    expect(staleScript?.isConnected).toBe(false)
+    expect(staleScript?.onload).toBeNull()
+    expect(staleScript?.onerror).toBeNull()
+
+    const failed = wrapper.vm.verify()
+    await flushPromises()
+    getScript()?.dispatchEvent(new Event('error'))
+    await expect(failed).rejects.toThrow('Failed to load Tencent Captcha SDK')
+    expect(getScript()).toBeNull()
+
+    const retry = wrapper.vm.verify()
+    await flushPromises()
+    const { callbacks } = stubSdk()
+    getScript()?.dispatchEvent(new Event('load'))
+    await flushPromises()
+    callbacks[0]({ ret: 0, ticket: 'fresh', randstr: 'rand' })
+    await expect(retry).resolves.toEqual({ ticket: 'fresh', randstr: 'rand' })
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('releases the shared script only when its last form is cancelled or unmounted', async () => {
+    vi.useFakeTimers()
+    const first = mount(TencentCaptchaGate, { props: { appId: '123456789' } })
+    const second = mount(TencentCaptchaGate, { props: { appId: '123456789' } })
+    const firstResult = first.vm.verify()
+    const secondResult = second.vm.verify()
+    await flushPromises()
+    const scripts = document.head.querySelectorAll('script[src*="TJCaptcha.js"]')
+    expect(scripts).toHaveLength(1)
+    first.vm.reset()
+    await expect(firstResult).resolves.toBeNull()
+    expect(scripts[0].isConnected).toBe(true)
+    second.unmount()
+    await expect(secondResult).resolves.toBeNull()
+    expect(scripts[0].isConnected).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not inject the SDK if the form is unmounted before the next tick', async () => {
+    const wrapper = mount(TencentCaptchaGate, { props: { appId: '123456789' } })
+    const result = wrapper.vm.verify()
+    wrapper.unmount()
+    await flushPromises()
+    await expect(result).resolves.toBeNull()
+    expect(document.head.querySelector('script[src*="TJCaptcha.js"]')).toBeNull()
+  })
+
+  it('times out a silent popup, ignores late callbacks and retries even when destroy throws', async () => {
+    vi.useFakeTimers()
+    const { callbacks, destroy } = stubSdk()
+    destroy.mockImplementationOnce(() => { throw new Error('SDK cleanup failed') })
+    const wrapper = mount(TencentCaptchaGate, { props: { appId: '123456789' } })
+    const stalled = wrapper.vm.verify()
+    await flushPromises()
+    vi.advanceTimersByTime(90_000)
+    await expect(stalled).rejects.toThrow('verification timed out')
+    expect(destroy).toHaveBeenCalledOnce()
+
+    const retry = wrapper.vm.verify()
+    await flushPromises()
+    callbacks[0]({ ret: 0, ticket: 'stale', randstr: 'rand' })
+    callbacks[1]({ ret: 0, ticket: 'fresh', randstr: 'rand' })
+    await expect(retry).resolves.toEqual({ ticket: 'fresh', randstr: 'rand' })
+    expect(destroy).toHaveBeenCalledTimes(2)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('starts the international timeout on submit, not on page load, and supports retry', async () => {
+    vi.useFakeTimers()
+    const { callbacks, destroy, show } = stubSdk('intl')
+    const wrapper = mount(TencentCaptchaGate, { props: { appId: '123456789', region: 'intl' } })
+    await flushPromises()
+    vi.advanceTimersByTime(180_000)
+    expect(destroy).not.toHaveBeenCalled()
+    expect(show).toHaveBeenCalledOnce()
+
+    const stalled = wrapper.vm.verify()
+    await flushPromises()
+    vi.advanceTimersByTime(90_000)
+    await expect(stalled).rejects.toThrow('verification timed out')
+    expect(destroy).toHaveBeenCalledOnce()
+
+    const retry = wrapper.vm.verify()
+    await flushPromises()
+    callbacks[1]({ ret: 2 })
+    await expect(retry).resolves.toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('recovers when showing a preloaded checkbox throws and rejects non-success results', async () => {
+    const { callbacks, show } = stubSdk('intl')
+    const wrapper = mount(TencentCaptchaGate, { props: { appId: '123456789', region: 'intl' } })
+    await flushPromises()
+    show.mockImplementationOnce(() => { throw new Error('SDK unavailable') })
+    await expect(wrapper.vm.verify()).rejects.toThrow('SDK unavailable')
+    const retry = wrapper.vm.verify()
+    await flushPromises()
+    callbacks[1]({ ret: 1, ticket: 'invalid', randstr: 'rand' })
+    await expect(retry).rejects.toThrow('verification failed')
   })
 
   it('reuses one pending promise for concurrent verify calls', async () => {

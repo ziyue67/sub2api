@@ -314,6 +314,20 @@ export default {
     captchaLoading: 'Loading verification…',
     captchaClickToVerify: 'Click to complete verification',
     captchaVerifying: 'Verifying…',
+    captchaPrompt: {
+      verify: 'Complete verification',
+      reload: 'Reload verification',
+      retry: 'Verification was not completed. Reload and try again.',
+      unavailable: 'Verification is unavailable. Please try again later or contact the site administrator.',
+      turnstile: 'Cloudflare Turnstile',
+      tencent: 'Tencent CAPTCHA',
+      aliyun: 'Alibaba Cloud CAPTCHA',
+      scenes: {
+        login: 'Sign in', register: 'Sign up', email: 'Send verification code',
+        reset: 'Forgot password', oauth: 'Third-party sign-in', key: 'Create API key',
+        probe: 'Upload speed test', draw: 'Lottery', redeem: 'Redeem code'
+      }
+    },
     completeVerification: 'Please complete the verification',
     verifyYourEmail: 'Verify Your Email',
     sessionExpired: 'Session expired',

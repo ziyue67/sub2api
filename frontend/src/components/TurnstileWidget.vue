@@ -11,10 +11,7 @@
   </div>
 </template>
 
-<script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue'
-import { useI18n } from 'vue-i18n'
-
+<script lang="ts">
 interface TurnstileRenderOptions {
   sitekey: string
   callback: (token: string) => void
@@ -36,6 +33,64 @@ declare global {
     onTurnstileLoad?: () => void
   }
 }
+
+const sdkUrl = 'https://challenges.cloudflare.com/turnstile/v0/api.js'
+const sdkTimeoutMs = 12_000
+// Share only the in-flight request. A failed load must not poison future mounts.
+let pendingScript: Promise<void> | undefined
+
+function loadScript(): Promise<void> {
+  if (pendingScript) return pendingScript
+  if (typeof window.turnstile?.render === 'function') return Promise.resolve()
+
+  pendingScript = new Promise<void>((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>(`script[src^="${sdkUrl}"]`)
+    const script = existing ?? document.createElement('script')
+    const timer = window.setTimeout(() => fail('Turnstile SDK load timed out'), sdkTimeoutMs)
+
+    function cleanup() {
+      window.clearTimeout(timer)
+      script.removeEventListener('load', onLoad)
+      script.removeEventListener('error', onError)
+      if (window.onTurnstileLoad === onLoad) delete window.onTurnstileLoad
+    }
+
+    function onLoad() {
+      if (typeof window.turnstile?.render !== 'function') return
+      cleanup()
+      resolve()
+    }
+
+    function fail(message: string) {
+      cleanup()
+      script.remove()
+      reject(new Error(message))
+    }
+
+    function onError() {
+      fail('Failed to load Turnstile script')
+    }
+
+    script.addEventListener('load', onLoad)
+    script.addEventListener('error', onError)
+    if (!window.onTurnstileLoad) window.onTurnstileLoad = onLoad
+    if (!existing) {
+      const callback = window.onTurnstileLoad === onLoad ? '&onload=onTurnstileLoad' : ''
+      script.src = `${sdkUrl}?render=explicit${callback}`
+      script.async = true
+      script.defer = true
+      document.head.appendChild(script)
+    }
+  }).finally(() => {
+    pendingScript = undefined
+  })
+  return pendingScript
+}
+</script>
+
+<script setup lang="ts">
+import { ref, watchPostEffect } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const props = withDefaults(
   defineProps<{
@@ -59,57 +114,21 @@ const { t } = useI18n()
 const loading = ref(true)
 const containerRef = ref<HTMLElement | null>(null)
 const widgetId = ref<string | null>(null)
-const scriptLoaded = ref(false)
 
-const loadScript = (): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    if (window.turnstile) {
-      scriptLoaded.value = true
-      resolve()
-      return
+const removeWidget = () => {
+  if (widgetId.value) {
+    try {
+      window.turnstile?.remove(widgetId.value)
+    } catch {
+      // Ignore errors when removing
     }
-
-    // Check if script is already loading
-    const existingScript = document.querySelector('script[src*="turnstile"]')
-    if (existingScript) {
-      window.onTurnstileLoad = () => {
-        scriptLoaded.value = true
-        resolve()
-      }
-      return
-    }
-
-    const script = document.createElement('script')
-    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?onload=onTurnstileLoad'
-    script.async = true
-    script.defer = true
-
-    window.onTurnstileLoad = () => {
-      scriptLoaded.value = true
-      resolve()
-    }
-
-    script.onerror = () => {
-      reject(new Error('Failed to load Turnstile script'))
-    }
-
-    document.head.appendChild(script)
-  })
+    widgetId.value = null
+  }
 }
 
 const renderWidget = () => {
   if (!window.turnstile || !containerRef.value || !props.siteKey) {
     return
-  }
-
-  // Remove existing widget if any
-  if (widgetId.value) {
-    try {
-      window.turnstile.remove(widgetId.value)
-    } catch {
-      // Ignore errors when removing
-    }
-    widgetId.value = null
   }
 
   // Clear container
@@ -140,41 +159,28 @@ const reset = () => {
 // Expose reset method to parent
 defineExpose({ reset })
 
-onMounted(async () => {
+watchPostEffect(async (onCleanup) => {
   if (!props.siteKey) {
     return
   }
 
+  let active = true
+  onCleanup(() => {
+    active = false
+    removeWidget()
+  })
+  loading.value = true
   try {
     await loadScript()
-    renderWidget()
+    if (active) renderWidget()
   } catch (error) {
+    if (!active) return
     console.error('Failed to initialize Turnstile:', error)
     emit('error')
   } finally {
-    loading.value = false
+    if (active) loading.value = false
   }
 })
-
-onUnmounted(() => {
-  if (window.turnstile && widgetId.value) {
-    try {
-      window.turnstile.remove(widgetId.value)
-    } catch {
-      // Ignore errors when removing
-    }
-  }
-})
-
-// Re-render when siteKey changes
-watch(
-  () => props.siteKey,
-  (newKey) => {
-    if (newKey && scriptLoaded.value) {
-      renderWidget()
-    }
-  }
-)
 </script>
 
 <style scoped>
