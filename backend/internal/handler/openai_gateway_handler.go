@@ -872,6 +872,16 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	ingressBodyChanged := false
+	if !legacyCompact && !nativeV2 && isBareOpenAIResponsesPath(c) {
+		if normalized, counts := normalizeCodexAmbientHTTP(body); counts != (codexAmbientCounts{}) {
+			body = normalized
+			ingressBodyChanged = true
+			reqLog.Info("openai.codex_ambient_context_normalized",
+				zap.Int("browser_tabs", counts.browser),
+				zap.Int("automation_run", counts.automation),
+			)
+		}
+	}
 	if cappedBody, changed, err := applyOpenAIReasoningEffortPolicyForRequestWithFields(
 		c, apiKey, body, reqModel,
 		ingressFields.ReasoningEffort, ingressFields.ReasoningEffortTop, ingressFields.OutputConfigEffort,
