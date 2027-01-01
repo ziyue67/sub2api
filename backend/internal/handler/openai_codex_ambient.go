@@ -1,7 +1,6 @@
 package handler
 
 import (
-	"bytes"
 	"encoding/json"
 	"strings"
 
@@ -24,7 +23,7 @@ func normalizeCodexAmbientHTTP(body []byte) ([]byte, codexAmbientCounts) {
 	if !input.IsArray() {
 		return body, counts
 	}
-	var buf bytes.Buffer
+	var buf []byte
 	offset := 0
 	ok := true
 	input.ForEach(func(_, item gjson.Result) bool {
@@ -36,7 +35,7 @@ func normalizeCodexAmbientHTTP(body []byte) ([]byte, codexAmbientCounts) {
 			if !hasUniqueJSONMembers(body) {
 				return false
 			}
-			buf.Grow(len(body))
+			buf = make([]byte, 0, len(body)+128)
 		}
 		end := item.Index + len(item.Raw)
 		if item.Index < offset || end > len(body) || string(body[item.Index:end]) != item.Raw {
@@ -45,7 +44,7 @@ func normalizeCodexAmbientHTTP(body []byte) ([]byte, codexAmbientCounts) {
 		}
 		// Splice just this item. Other tool history, file inputs and numeric
 		// literals must survive byte-for-byte, including on a retry.
-		buf.Write(body[offset:item.Index])
+		buf = append(buf, body[offset:item.Index]...)
 		offset = end
 		if name == "browser_tabs" {
 			counts.browser++
@@ -57,14 +56,13 @@ func normalizeCodexAmbientHTTP(body []byte) ([]byte, codexAmbientCounts) {
 			"type": "message", "role": "user",
 			"content": []map[string]string{{"type": "input_text", "text": text}},
 		})
-		buf.Write(message)
+		buf = append(buf, message...)
 		return true
 	})
 	if !ok || offset == 0 {
 		return body, codexAmbientCounts{}
 	}
-	buf.Write(body[offset:])
-	return buf.Bytes(), counts
+	return append(buf, body[offset:]...), counts
 }
 
 func codexAmbientEnvelope(item gjson.Result) (string, string) {
