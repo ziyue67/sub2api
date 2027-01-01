@@ -58,7 +58,16 @@ export function normalizeTencentCaptchaRegion(value?: string | null): TencentCap
   return value === 'intl' ? 'intl' : 'cn'
 }
 
-let scriptPromise: Promise<TencentCaptchaConstructor> | null = null
+const scriptTimeoutMs = 12_000
+
+interface ScriptLoad {
+  region: TencentCaptchaRegion
+  promise: Promise<TencentCaptchaConstructor>
+  cancel: () => void
+  consumers: number
+}
+
+let loading: ScriptLoad | null = null
 let loadedRegion: TencentCaptchaRegion | null = null
 
 // existingGlobalRegion 推断页面上已存在的全局构造函数属于哪个站点。
@@ -68,53 +77,76 @@ function existingGlobalRegion(): TencentCaptchaRegion {
   return window.TCaptchaGlobal === true ? 'intl' : 'cn'
 }
 
+function startScriptLoad(region: TencentCaptchaRegion): ScriptLoad {
+  const script = document.createElement('script')
+  script.src = SCRIPT_SRC[region]
+  script.async = true
+  let cancel!: () => void
+  const promise = new Promise<TencentCaptchaConstructor>((resolve, reject) => {
+    const finish = (error?: Error): void => {
+      if (loading?.promise !== promise) return
+      loading = null
+      clearTimeout(timer)
+      script.onload = null
+      script.onerror = null
+
+      // 脚本抛错后仍可能触发 load，必须确认全局构造函数存在且站点匹配。
+      if (!error && typeof window.TencentCaptcha === 'function' && existingGlobalRegion() === region) {
+        loadedRegion = region
+        resolve(window.TencentCaptcha)
+        return
+      }
+      script.remove()
+      reject(error ?? new Error('Tencent Captcha SDK is unavailable'))
+    }
+    const timer = setTimeout(() => finish(new Error('Tencent Captcha SDK load timed out')), scriptTimeoutMs)
+    cancel = () => finish(new Error('Tencent Captcha SDK load cancelled'))
+    script.onload = () => finish()
+    script.onerror = () => finish(new Error('Failed to load Tencent Captcha SDK'))
+  })
+  const load = { region, promise, cancel, consumers: 0 }
+  loading = load
+  try {
+    document.head.appendChild(script)
+  } catch {
+    cancel()
+  }
+  return load
+}
+
 export function loadTencentCaptcha(
-  region: TencentCaptchaRegion = 'cn'
+  region: TencentCaptchaRegion = 'cn',
+  signal?: AbortSignal
 ): Promise<TencentCaptchaConstructor> {
+  if (signal?.aborted) return Promise.reject(signal.reason)
   // 两个站点的 SDK 注册同名全局 TencentCaptcha，缓存必须按站点隔离，
   // 否则管理员切换站点后仍会复用上一个站点的构造函数。
   // loadedRegion 为 null 表示全局不是本模块注入的（如开发期 HMR 后模块状态被重置），
   // 此时靠 TCaptchaGlobal 判定站点，一致才复用。
-  const globalRegion = window.TencentCaptcha ? existingGlobalRegion() : null
-  if (window.TencentCaptcha && (loadedRegion === region || globalRegion === region)) {
-    return Promise.resolve(window.TencentCaptcha)
-  }
-  if (window.TencentCaptcha && loadedRegion !== null && loadedRegion !== region) {
+  if ((loading && loading.region !== region) || (loadedRegion && loadedRegion !== region)) {
     // 两个站点共享 TencentCaptcha 全局且构造签名不兼容，不能在同一页面注入第二份 SDK。
     // 管理员切换区域后由部署流程刷新页面，刷新前直接失败可避免全局构造函数被污染。
     return Promise.reject(new Error('Tencent Captcha region changed; reload the page to apply it'))
   }
-  if (scriptPromise && loadedRegion === region) return scriptPromise
+  if (!loading && typeof window.TencentCaptcha === 'function' && existingGlobalRegion() === region) {
+    return Promise.resolve(window.TencentCaptcha)
+  }
 
-  loadedRegion = region
-  scriptPromise = new Promise((resolve, reject) => {
-    const script = document.createElement('script')
-    script.src = SCRIPT_SRC[region]
-    script.async = true
-    script.onload = () => {
-      // 入口脚本被重复引入时腾讯会在求值阶段抛错（"请勿多次引用腾讯验证码的接入js"），
-      // 此时 onload 仍会触发而全局仍是上一个站点的构造函数。校验站点，避免把
-      // 签名不兼容的构造函数当成本站点的返回出去。
-      if (window.TencentCaptcha && existingGlobalRegion() === region) {
-        resolve(window.TencentCaptcha)
-        return
-      }
-      scriptPromise = null
-      loadedRegion = null
-      reject(new Error('Tencent Captcha SDK is unavailable'))
+  // 多个表单共享脚本；最后一个等待者离开时才取消加载。
+  const load = loading ?? startScriptLoad(region)
+  load.consumers++
+  if (!signal) return load.promise
+  return new Promise((resolve, reject) => {
+    const abort = (): void => {
+      if (--load.consumers === 0) load.cancel()
+      reject(signal.reason)
     }
-    script.onerror = () => {
-      scriptPromise = null
-      loadedRegion = null
-      reject(new Error('Failed to load Tencent Captcha SDK'))
-    }
-    document.head.appendChild(script)
+    signal.addEventListener('abort', abort, { once: true })
+    void load.promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
   })
-
-  return scriptPromise
 }
 
 export function resetTencentCaptchaLoaderForTest(): void {
-  scriptPromise = null
+  loading?.cancel()
   loadedRegion = null
 }
