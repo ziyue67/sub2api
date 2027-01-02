@@ -1109,15 +1109,11 @@ func (s *OpenAIGatewayService) selectAccountForModelWithExclusionsStickyHit(ctx 
 	return hydrated, false, nil
 }
 
-// tryStickySessionHit 尝试从粘性会话获取账号。
+// tryStickySessionHitForTransport 尝试从粘性会话获取账号。
 // 如果命中且账号可用则返回账号；如果账号不可用则清理会话并返回 nil。
 //
-// tryStickySessionHit attempts to get account from sticky session.
+// tryStickySessionHitForTransport attempts to get account from sticky session.
 // Returns account if hit and usable; clears session and returns nil if account is unavailable.
-func (s *OpenAIGatewayService) tryStickySessionHit(ctx context.Context, groupID *int64, platform string, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability) *Account {
-	return s.tryStickySessionHitForTransport(ctx, groupID, platform, sessionHash, requestedModel, excludedIDs, requireCompact, stickyAccountID, requiredCapability, "", OpenAIUpstreamTransportAny)
-}
-
 func (s *OpenAIGatewayService) tryStickySessionHitForTransport(ctx context.Context, groupID *int64, platform string, sessionHash, requestedModel string, excludedIDs map[int64]struct{}, requireCompact bool, stickyAccountID int64, requiredCapability OpenAIEndpointCapability, requiredImageCapability OpenAIImagesCapability, requiredTransport OpenAIUpstreamTransport) *Account {
 	if requiredCapability == OpenAIEndpointCapabilityCodexVideoRead {
 		ctx = s.withOpenAIVideoSchedulingChannelContext(ctx, groupID)

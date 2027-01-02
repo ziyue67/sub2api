@@ -23,6 +23,10 @@ func (initialSelectionGroups) GetByID(context.Context, int64) (*service.Group, e
 	return &service.Group{ID: 2, Platform: service.PlatformOpenAI, Status: service.StatusActive}, nil
 }
 
+func (g initialSelectionGroups) GetByIDLite(ctx context.Context, id int64) (*service.Group, error) {
+	return g.GetByID(ctx, id)
+}
+
 type initialSelectionAccounts struct {
 	service.AdminAccountRepository
 	created []*service.Account

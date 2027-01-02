@@ -376,6 +376,33 @@ func TestHandleOpenAIWSIngressDialFailure_CrossAccountFailoverMatrix(t *testing.
 	})
 }
 
+func TestOpenAIWSPassthroughHandshakePortable(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame    string
+		strict, legacy bool
+	}{
+		{"flat", `{"type":"response.create","input":"hello"}`, true, true},
+		{"nested", `{"type":"response.create","input":"hello","response":{"input":[{"role":"user","content":"hello"}],"client_metadata":{"thread_id":"t"}}}`, true, true},
+		{"assistant history", `{"type":"response.create","input":"hello","response":{"input":[{"role":"assistant","content":"hello"}]}}`, false, true},
+		{"nested continuation", `{"type":"response.create","input":"hello","response":{"input":"hello","previous_response_id":"resp_1"}}`, false, false},
+		{"outer continuation", `{"type":"response.create","input":"hello","conversation_id":"conv_1","response":{"input":"hello"}}`, false, false},
+		{"owned resource", `{"type":"response.create","input":"hello","response":{"input":"hello","metadata":{"file_id":"file_1"}}}`, false, false},
+		{"hosted tool", `{"type":"response.create","input":"hello","response":{"input":"hello","tools":[{"type":"file_search"}]}}`, false, false},
+		{"duplicate", `{"type":"response.create","input":"hello","response":{"input":"hello"},"response":{"input":"other"}}`, false, false},
+		{"malformed", `{"type":"response.create","input":"hello","response":null}`, false, false},
+		{"wrong event", `{"type":"response.cancel","input":"hello","response":{"input":"hello"}}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc := &OpenAIGatewayService{cfg: &config.Config{}}
+			frame := []byte(tc.frame)
+			require.Equal(t, tc.strict, svc.openAIWSPassthroughHandshakePortable(frame))
+			svc.cfg.Gateway.OpenAILegacyCompatibilityMode = true
+			require.Equal(t, tc.legacy, svc.openAIWSPassthroughHandshakePortable(frame))
+			require.Equal(t, tc.frame, string(frame))
+		})
+	}
+}
+
 func TestProxyResponsesWebSocketV2Passthrough_DialFailureTriggersFailover(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
