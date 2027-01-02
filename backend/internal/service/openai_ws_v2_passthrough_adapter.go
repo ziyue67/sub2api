@@ -1097,36 +1097,18 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 			statusCode,
 			truncateOpenAIWSLogValue(err.Error(), openAIWSLogValueMaxLen),
 		)
-		s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
-		if isOpenAIExplicitAccountCredential401(statusCode, handshakeHeaders, responseBody) {
-			failure := s.newOpenAIHTTPAccountFailoverError(account, statusCode, handshakeHeaders, responseBody,
-				"Upstream account credentials rejected", true, false)
-			if ctx.Err() != nil || !OpenAIWSAgentRecoveryCanRetry(ctx) || OpenAIAgentRecoveryNoReplay(ctx) ||
-				!s.openAIWSAccountReplayPayloadPortable(originalFirstClientMessage) ||
-				!s.openAIWSAccountReplayPayloadPortable(firstClientMessage) {
-				return newOpenAIWSCurrentTurnFailoverError(failure, nil)
-			}
-			return failure
-		}
-		if statusCode == http.StatusTooManyRequests {
-			explicit := isOpenAIExplicitQuota429(statusCode, handshakeHeaders, responseBody)
-			var refusal []byte
-			if explicit {
-				refusal = responseBody
-				s.handleOpenAIAccountUpstreamError(ctx, account, statusCode, handshakeHeaders, refusal, capturedSessionModel)
-			} else {
-				s.persistOpenAIWSRateLimitSignal(ctx, account, handshakeHeaders, nil, "rate_limit_exceeded", "rate_limit_error", strings.TrimSpace(err.Error()), capturedSessionModel)
-			}
-			failure := s.newOpenAIWSRateLimitFailoverError(account, handshakeHeaders, refusal, err.Error())
-			if s.openAILegacyCompatibility() && (ctx.Err() != nil || !OpenAIWSAgentRecoveryCanRetry(ctx) ||
-				!s.openAIWSAccountReplayPayloadPortable(originalFirstClientMessage) || !s.openAIWSAccountReplayPayloadPortable(firstClientMessage)) {
-				return newOpenAIWSCurrentTurnFailoverError(failure, nil)
-			}
-			return failure
-		}
 		if _, canFallback := s.canFallbackOpenAIWSIngressHandshakeToHTTP(ctx, account, capturedSessionModel, requestPreviousResponseID, false, false, dialErr); canFallback {
+			s.handleOpenAIWSDialTransientFailure(ctx, account, capturedSessionModel, dialErr)
 			s.markOpenAIWSIngressHandshakeCooldown(account.ID, statusCode)
 			return errOpenAIWSIngressFallbackToHTTPBridge
+		}
+		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
+			var failure *UpstreamFailoverError
+			if errors.As(mappedErr, &failure) && (ctx.Err() != nil || !OpenAIWSAgentRecoveryCanRetry(ctx) || OpenAIAgentRecoveryNoReplay(ctx) ||
+				!s.openAIWSAccountReplayPayloadPortable(originalFirstClientMessage) || !s.openAIWSAccountReplayPayloadPortable(firstClientMessage)) {
+				return newOpenAIWSCurrentTurnFailoverError(mappedErr, nil)
+			}
+			return mappedErr
 		}
 		return s.mapOpenAIWSPassthroughDialError(err, statusCode, handshakeHeaders)
 	}

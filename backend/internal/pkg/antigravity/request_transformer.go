@@ -670,6 +670,10 @@ func buildParts(content json.RawMessage, toolIDToName map[string]string, allowDu
 					response.Parts = append(response.Parts, GeminiFunctionResponsePart{InlineData: part.InlineData})
 				}
 			}
+			// Claude 模型不改：Google 没有写明怎么把 error 转给 Claude。
+			if block.IsError && allowDummyThought {
+				response.Response = map[string]any{"error": resultContent}
+			}
 			toolResults = append(toolResults, GeminiPart{FunctionResponse: response})
 			if !multimodalToolResults {
 				toolMediaParts = append(toolMediaParts, media...)

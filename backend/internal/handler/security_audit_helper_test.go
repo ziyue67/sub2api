@@ -11,6 +11,7 @@ import (
 	middleware2 "github.com/Wei-Shaw/sub2api/internal/server/middleware"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -138,7 +139,7 @@ func TestRunSecurityAuditLogsWebSocketChecksAndCacheHits(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	engine := &turnCountingEngine{mode: securityaudit.ModeBlocking}
 	coordinator := securityaudit.NewCoordinator(nil, engine)
-	core, logs := observer.New(zap.InfoLevel)
+	core, logs := observer.New(zap.DebugLevel)
 	reqLog := zap.New(core)
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -151,10 +152,14 @@ func TestRunSecurityAuditLogsWebSocketChecksAndCacheHits(t *testing.T) {
 
 	startLogs := logs.FilterMessage("security_audit.gateway_check_start").All()
 	require.Len(t, startLogs, 1)
+	assert.Equal(t, zap.DebugLevel, startLogs[0].Level)
 	require.Equal(t, false, startLogs[0].ContextMap()["cached"])
 
 	doneLogs := logs.FilterMessage("security_audit.gateway_check_done").All()
 	require.Len(t, doneLogs, 2)
+	for _, entry := range doneLogs {
+		assert.Equal(t, zap.DebugLevel, entry.Level)
+	}
 	require.Equal(t, false, doneLogs[0].ContextMap()["cached"])
 	require.Equal(t, true, doneLogs[1].ContextMap()["cached"])
 	require.Equal(t, "allow", doneLogs[1].ContextMap()["decision"])
@@ -196,4 +201,16 @@ func TestPenaltyContextKeepsWebSocketConversationWithoutUsingHTTPFallback(t *tes
 	require.NotEqual(t, first.PenaltyContext.RequestID, second.PenaltyContext.RequestID)
 	httpRequest := buildSecurityAuditRequest(c, key, subject, "openai_responses", "model", []byte(`{"input":"separate request"}`), "http")
 	require.Empty(t, httpRequest.PenaltyContext.SessionKey)
+}
+
+func TestSecurityAuditNonAllowLogsAtInfo(t *testing.T) {
+	for _, kind := range []securityaudit.DecisionKind{securityaudit.DecisionBlock, securityaudit.DecisionFlag, securityaudit.DecisionUnavailable, securityaudit.DecisionInvalid} {
+		core, logs := observer.New(zap.DebugLevel)
+		logSecurityAuditDone(zap.New(core), securityaudit.Request{}, securityaudit.Decision{Kind: kind, ErrorCode: "test_code"}, false)
+		entries := logs.FilterMessage("security_audit.gateway_check_done").All()
+		require.Len(t, entries, 1)
+		require.Equal(t, zap.InfoLevel, entries[0].Level)
+		require.Equal(t, string(kind), entries[0].ContextMap()["decision"])
+		require.Equal(t, "test_code", entries[0].ContextMap()["error_code"])
+	}
 }
