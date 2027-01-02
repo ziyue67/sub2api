@@ -5,10 +5,24 @@ package service
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+type legacyAdmissionConcurrencyCache struct {
+	schedulerTestConcurrencyCache
+	onAcquired func(int64)
+}
+
+func (c legacyAdmissionConcurrencyCache) AcquireAccountSlot(ctx context.Context, id int64, maxConcurrency int, requestID string) (bool, error) {
+	acquired, err := c.schedulerTestConcurrencyCache.AcquireAccountSlot(ctx, id, maxConcurrency, requestID)
+	if acquired && err == nil {
+		c.onAcquired(id)
+	}
+	return acquired, err
+}
 
 func TestOpenAILegacyAdmissionRebind(t *testing.T) {
 	for _, batch := range []bool{false, true} {
@@ -32,7 +46,7 @@ func TestOpenAILegacyAdmissionRebind(t *testing.T) {
 				accounts := []Account{
 					{ID: b, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 						Concurrency: 1, Priority: 0, GroupIDs: []int64{groupID},
-						Extra: map[string]any{"openai_apikey_responses_websockets_v2_enabled": false}},
+						Extra: map[string]any{"openai_apikey_responses_websockets_v2_enabled": true}},
 					{ID: c, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Status: StatusActive, Schedulable: true,
 						Concurrency: 1, Priority: 5, GroupIDs: []int64{groupID},
 						Extra: map[string]any{"openai_apikey_responses_websockets_v2_enabled": true}},
@@ -64,8 +78,17 @@ func TestOpenAILegacyAdmissionRebind(t *testing.T) {
 				cfg.Gateway.Scheduling.StickySessionMaxWaiting = 3
 				svc := &OpenAIGatewayService{
 					accountRepo: schedulerTestOpenAIAccountRepo{accounts: accounts}, cache: cache, cfg: cfg,
-					concurrencyService: NewConcurrencyService(concurrency),
 				}
+				// B passes the transport prefilter, then another handshake puts it
+				// into cooldown while we acquire its slot, before final admission.
+				svc.concurrencyService = NewConcurrencyService(legacyAdmissionConcurrencyCache{
+					schedulerTestConcurrencyCache: concurrency,
+					onAcquired: func(id int64) {
+						if id == b {
+							svc.markOpenAIWSIngressHandshakeCooldown(b, http.StatusUpgradeRequired)
+						}
+					},
+				})
 				if scenario == "rpm_spillover" {
 					accounts[len(accounts)-1].Extra["base_rpm"] = 10
 					svc.rpmCache = &openAIRPMTestCache{counts: map[int64]int{a: 8}}

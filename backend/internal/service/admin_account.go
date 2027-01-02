@@ -2540,6 +2540,12 @@ func checkAccountsGroupCompatibility(accounts []*Account, groups []*Group, extra
 		}
 		mixed := accountEffectiveMixedScheduling(account, extraUpdates)
 		for _, group := range groups {
+			if account.IsGateway() || account.Platform == PlatformGateway {
+				if err := ValidateGatewayAccountGroup(account, group); err != nil {
+					return err
+				}
+				continue
+			}
 			if !isAccountPlatformCompatibleWithGroup(account.Platform, mixed, group.Platform) {
 				return infraerrors.BadRequest(
 					"ACCOUNT_GROUP_PLATFORM_MISMATCH",

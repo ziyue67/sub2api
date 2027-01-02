@@ -110,7 +110,7 @@ func TestForwardAsAnthropicForGrokOmitsForcedWebSearchToolChoice(t *testing.T) {
 			body := []byte(`{"model":"grok","max_tokens":32,"stream":false,"messages":[{"role":"user","content":"search"}],"tools":[` + clientReadTool + "," + hostedWebSearchTool + `],"tool_choice":` + forceWebSearch + `}`)
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewReader(body))
-			c.Set("api_key", &APIKey{ID: 5401})
+			c.Set("api_key", &APIKey{ID: 5401, AllowLongContext: true})
 			account := healthyGrokOAuthGatewayTestAccount(54, "access-token")
 			account.Credentials["subscription_tier"] = tier
 			repo := &grokQuotaAccountRepo{mockAccountRepoForPlatform: &mockAccountRepoForPlatform{accountsByID: map[int64]*Account{54: account}}}

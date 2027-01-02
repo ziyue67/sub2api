@@ -301,10 +301,16 @@ func TestAdminServiceBulkUpdateAccounts_RejectsUnscopedGroupUpdates(t *testing.T
 }
 
 func TestAdminServiceBulkUpdateAccounts_ExplicitOAuthIDsDoNotExpandToFilters(t *testing.T) {
-	repo := &accountRepoStubForBulkUpdate{listData: []Account{{ID: 7}, {ID: 11}, {ID: 99}}}
+	repo := &accountRepoStubForBulkUpdate{
+		listData: []Account{{ID: 7}, {ID: 11}, {ID: 99}},
+		getByIDsAccounts: []*Account{
+			{ID: 7, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+			{ID: 11, Platform: PlatformOpenAI, Type: AccountTypeOAuth},
+		},
+	}
 	svc := &adminServiceImpl{
 		accountRepo: repo,
-		groupRepo:   &groupRepoStubForAdmin{getByID: &Group{ID: 10, Name: "target"}},
+		groupRepo:   &groupRepoStubForAdmin{getByID: &Group{ID: 10, Name: "target", Platform: PlatformOpenAI}},
 	}
 	groupIDs := []int64{10}
 	result, err := svc.BulkUpdateAccounts(context.Background(), &BulkUpdateAccountsInput{
@@ -312,6 +318,7 @@ func TestAdminServiceBulkUpdateAccounts_ExplicitOAuthIDsDoNotExpandToFilters(t *
 		GroupIDs: &groupIDs, SkipMixedChannelCheck: true,
 	})
 	require.NoError(t, err)
+	require.Equal(t, []int64{7, 11}, repo.getByIDsIDs)
 	require.Equal(t, []int64{7, 11}, result.SuccessIDs)
 	require.Equal(t, []int64{7, 11}, repo.bindGroupsCalls)
 	require.False(t, repo.listCalled)

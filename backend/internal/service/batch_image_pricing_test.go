@@ -1321,7 +1321,7 @@ func TestBatchImageModelPricingResolver_PrecedenceAndTiers(t *testing.T) {
 		job := testSettlingBatchImageJob("imgbatch_vertex_accounting")
 		job.Provider = BatchImageProviderVertex
 		job.Model = "gemini-3-pro-image"
-		job.PricingSnapshotVersion = 1
+		job.PricingSnapshotVersion = 2
 		job.ItemCount = 10
 		job.SuccessCount = 10
 		job.FailCount = 0
