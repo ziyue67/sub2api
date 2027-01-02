@@ -98,6 +98,12 @@ func TestNativeAnthropicBoundReasoningEffortPolicy(testContext *testing.T) {
 				svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
 				account := nativeAnthropicTestAccount()
 				account.Platform = test.platform
+				if account.IsOpenCodeGo() {
+					// OpenCode selects the upstream protocol by model, not by api_protocol alone.
+					account.Credentials[protocolRulesCredentialKey] = []any{
+						map[string]any{"pattern": "upstream-rewritten-model", "protocol": APIProtocolAnthropic},
+					}
+				}
 				recorder := httptest.NewRecorder()
 				ginContext, _ := gin.CreateTestContext(recorder)
 				ginContext.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", strings.NewReader(string(body))).WithContext(ctx)

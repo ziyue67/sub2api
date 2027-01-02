@@ -35,9 +35,6 @@ func TestRegistrationCodeRequiresEmailVerifyEnabled(t *testing.T) {
 				repo := &userRepoStub{exists: registered}
 				auth, queue := registrationCodeGateService(t, repo, tc.registration, tc.emailVerify, &delivered)
 				want := tc.want
-				if want == nil && registered {
-					want = ErrEmailExists
-				}
 
 				_, asyncErr := auth.SendVerifyCodeAsync(context.Background(), email)
 				if want != nil {
@@ -50,6 +47,12 @@ func TestRegistrationCodeRequiresEmailVerifyEnabled(t *testing.T) {
 				}
 				require.NoError(t, asyncErr)
 				require.Len(t, queue.taskChan, 1)
+				// Only the synchronous path checks membership before returning.
+				if registered {
+					require.ErrorIs(t, auth.SendVerifyCode(context.Background(), email), ErrEmailExists)
+					require.Zero(t, delivered.Load())
+					return
+				}
 				require.NoError(t, auth.SendVerifyCode(context.Background(), email))
 				require.EqualValues(t, 1, delivered.Load())
 			})

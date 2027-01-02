@@ -2150,6 +2150,9 @@ func (a *Account) GetAnthropicProtocolBaseURL() string {
 	if a == nil {
 		return ""
 	}
+	if a.routedProtocol() == APIProtocolAnthropic {
+		return strings.TrimSpace(a.GetCredential("base_url"))
+	}
 	if a.IsOpenAIApiKey() {
 		if !a.IsAdaptiveAPIProtocol() {
 			return ""

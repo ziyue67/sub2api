@@ -938,10 +938,12 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		toolSurchargeCost = addToolSurchargeCost(toolSurchargeCost, searchCost)
 	}
 
-	// Standalone searches have no token charge. Keep resolved image and
-	// per-request billing even when no tokens were reported.
+	// Grok standalone search is billed only by search count. Other providers
+	// retain their per-request charge even when no tokens were reported.
+	grokSearchOnly := result.SearchCount > 0 && result.ImageCount == 0 && apiKey != nil &&
+		apiKey.Group != nil && apiKey.Group.Platform == PlatformGrok
 	if !usageTokensHaveBillableUnits(tokens) && toolSurchargeCost != nil &&
-		(tokenCost == nil || tokenCost.BillingMode == string(BillingModeToken)) {
+		(grokSearchOnly || tokenCost == nil || tokenCost.BillingMode == string(BillingModeToken)) {
 		return toolSurchargeCost, nil
 	}
 
