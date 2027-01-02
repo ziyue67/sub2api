@@ -1031,7 +1031,7 @@ func buildAffiliateRecordWhere(filter service.AffiliateRecordFilter, timeColumn 
 	}
 	search := strings.TrimSpace(filter.Search)
 	if search != "" && len(searchColumns) > 0 {
-		args = append(args, "%"+strings.ToLower(search)+"%")
+		args = append(args, "%"+escapeLikePattern(strings.ToLower(search))+"%")
 		parts := make([]string, 0, len(searchColumns))
 		for _, col := range searchColumns {
 			parts = append(parts, fmt.Sprintf("LOWER(%s) LIKE $%d", col, len(args)))
@@ -1491,7 +1491,7 @@ func (r *affiliateRepository) ListUsersWithCustomSettings(ctx context.Context, f
 		pageSize = 20
 	}
 	offset := (page - 1) * pageSize
-	likePattern := "%" + strings.TrimSpace(filter.Search) + "%"
+	likePattern := "%" + escapeLikePattern(strings.TrimSpace(filter.Search)) + "%"
 
 	const baseFrom = `
 FROM user_affiliates ua

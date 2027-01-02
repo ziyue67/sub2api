@@ -517,41 +517,38 @@ func (s *BillingService) initFallbackPricing() {
 		SupportsCacheBreakdown:     false,
 	}
 
-	// Gemini 3.6 Flash (Google AI pricing: $0.75 input / $3.75 output /
-	// $0.075 cached input per MTok, promotional through 2026-12-31; official
-	// rates double to $1.50/$7.50/$0.15 from 2027-01-01). Antigravity's
+	// Gemini 3.6 Flash (Google AI pricing: $1.50 input / $7.50 output /
+	// $0.15 cached input per MTok; Priority is 1.8x). Antigravity's
 	// -high/-low/-medium/-tiered aliases are matched below so unavailable
 	// remote pricing never records token-bearing requests at $0.
-	s.fallbackPrices["gemini-3.6-flash"] = &ModelPricing{
-		InputPricePerToken:     0.75e-6,
-		OutputPricePerToken:    3.75e-6,
-		CacheReadPricePerToken: 0.075e-6,
+	s.fallbackPrices["gemini-3.6-flash"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     1.5e-6,
+		OutputPricePerToken:    7.5e-6,
+		CacheReadPricePerToken: 0.15e-6,
 		SupportsCacheBreakdown: false,
-	}
+	}, 1.8)
 
-	// Gemini 3.7 Flash (Google AI pricing: $0.75 input / $3.75 output /
-	// $0.075 cached input per MTok, promotional through 2026-12-31; official
-	// rates double to $1.50/$7.50/$0.15 from 2027-01-01). Antigravity's
+	// Gemini 3.7 Flash (Google AI pricing: $1.50 input / $7.50 output /
+	// $0.15 cached input per MTok; Priority is 1.8x). Antigravity's
 	// -high/-low/-medium/-tiered aliases are matched below so unavailable
 	// remote pricing never records token-bearing requests at $0.
-	s.fallbackPrices["gemini-3.7-flash"] = &ModelPricing{
-		InputPricePerToken:     0.75e-6,
-		OutputPricePerToken:    3.75e-6,
-		CacheReadPricePerToken: 0.075e-6,
+	s.fallbackPrices["gemini-3.7-flash"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     1.5e-6,
+		OutputPricePerToken:    7.5e-6,
+		CacheReadPricePerToken: 0.15e-6,
 		SupportsCacheBreakdown: false,
-	}
+	}, 1.8)
 
-	// Gemini 3.8 Flash (Google AI pricing: $0.75 input / $3.75 output /
-	// $0.075 cached input per MTok, promotional through 2026-12-31; official
-	// rates double to $1.50/$7.50/$0.15 from 2027-01-01). Antigravity's
+	// Gemini 3.8 Flash (Google AI pricing: $1.50 input / $7.50 output /
+	// $0.15 cached input per MTok; Priority is 1.8x). Antigravity's
 	// -high/-low/-medium/-tiered aliases are matched below so unavailable
 	// remote pricing never records token-bearing requests at $0.
-	s.fallbackPrices["gemini-3.8-flash"] = &ModelPricing{
-		InputPricePerToken:     0.75e-6,
-		OutputPricePerToken:    3.75e-6,
-		CacheReadPricePerToken: 0.075e-6,
+	s.fallbackPrices["gemini-3.8-flash"] = pricingWithPriorityMultiplier(&ModelPricing{
+		InputPricePerToken:     1.5e-6,
+		OutputPricePerToken:    7.5e-6,
+		CacheReadPricePerToken: 0.15e-6,
 		SupportsCacheBreakdown: false,
-	}
+	}, 1.8)
 
 	// Gemini 4 Argon (Google AI pricing: $4 input / $20 output / $0.20 cached
 	// input per MTok; Priority is 1.8x). One rate covers every prompt length.
@@ -3020,8 +3017,62 @@ func (s *BillingService) calculateVideoCost(ctx context.Context, model string, r
 	}
 }
 
+// knownBatchImageUnitPrice 返回目录或内置生图模型表中显式已知的单张图片价格及原币种。
+// 入参 bareModel 必须为已剥除资源路径的裸模型 ID；对无已知按张图片价的模型不回退到通用 $0.134，
+// 供批量生图严格区分"已定价生图模型"与"未知/非生图模型" fail-closed 使用。
+func (s *BillingService) knownBatchImageUnitPrice(bareModel string, imageSize string) (float64, string, bool) {
+	if strings.TrimSpace(bareModel) == "" || strings.Contains(bareModel, "/") {
+		return 0, "", false
+	}
+	return s.knownImageUnitPrice(bareModel, imageSize)
+}
+
+func isCatalogImageGenerationPricing(pricing *LiteLLMModelPricing) bool {
+	if pricing == nil || pricing.OutputCostPerImage <= 0 {
+		return false
+	}
+	// 上游 LiteLLM 目录曾在纯文本 chat 条目（如 gemini-3.1-pro*）误填了 token 级
+	// output_cost_per_image=0.00012；仅接受生图模式（image_generation）或未填 mode 的覆盖条目。
+	mode := strings.TrimSpace(pricing.Mode)
+	return mode == "" || strings.EqualFold(mode, "image_generation")
+}
+
+func (s *BillingService) isKnownNonImageCatalogModel(bareModel string) bool {
+	if s == nil || strings.TrimSpace(bareModel) == "" {
+		return false
+	}
+	if _, matched := getDefaultGrokImagineImagePrice(bareModel, ImageBillingSize1K); matched {
+		return false
+	}
+	if _, matched := getDefaultGeminiNanoBanana3ImagePrice(bareModel, ImageBillingSize1K); matched {
+		return false
+	}
+	if s.pricingService != nil {
+		if pricing := s.pricingService.GetModelPricing(bareModel); pricing != nil {
+			mode := strings.TrimSpace(pricing.Mode)
+			return mode != "" && !strings.EqualFold(mode, "image_generation")
+		}
+	}
+	return false
+}
+
+func scaleImageBasePriceBySize(basePrice float64, imageSize string) float64 {
+	switch imageSize {
+	case ImageBillingSize2K:
+		return basePrice * 1.5
+	case ImageBillingSize4K:
+		return basePrice * 2
+	case ImageBillingSize8K:
+		return basePrice * 4
+	default:
+		return basePrice
+	}
+}
+
 func isGeminiNanoBanana3Model(model string) bool {
-	normalized := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(model)), "models/")
+	normalized := strings.ToLower(strings.TrimSpace(model))
+	normalized = strings.TrimPrefix(normalized, "publishers/google/models/")
+	normalized = strings.TrimPrefix(normalized, "models/")
 	return normalized == "gemini-nano-banana-3" || strings.HasPrefix(normalized, "gemini-nano-banana-3-")
 }
 

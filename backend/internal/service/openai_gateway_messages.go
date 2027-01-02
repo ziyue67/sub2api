@@ -235,6 +235,7 @@ func (s *OpenAIGatewayService) forwardAsAnthropic(
 		PreserveFileIDs:                supportsDeepSeekFileIDs(account),
 		MinOutputTokens:                configuredMinOutputTokens(s.cfg),
 		DeferReasoningEffortValidation: true,
+		FunctionToolChoiceOnly:         account.Platform == PlatformGrok,
 	})
 	if err != nil {
 		return nil, rejectGatewayRequest(c, writeAnthropicError, err.Error(), fmt.Errorf("convert anthropic to responses: %w", err))

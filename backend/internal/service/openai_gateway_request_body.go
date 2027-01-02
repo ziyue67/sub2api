@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -92,6 +93,28 @@ func shouldPreserveOpenAIResponsesNoneReasoningEffort(account *Account, model st
 	}
 	baseURL := strings.TrimSpace(account.GetCredential("base_url"))
 	return baseURL == "" || isOfficialOpenAIModelsBaseURL(baseURL)
+}
+
+// acceptsOpenAIPromptCacheOptions reports whether the upstream is known to take
+// prompt_cache_options. Compatible upstreams may reject it (#4417), and so do
+// OpenAI models before GPT-5.6.
+func acceptsOpenAIPromptCacheOptions(account *Account, upstreamModel string) bool {
+	if !account.IsOpenAIApiKey() || (!isOpenAIGPT56Model(upstreamModel) && !isOpenAIGPT6Model(upstreamModel)) {
+		return false
+	}
+	baseURL := account.GetOpenAIBaseURL()
+	if isOfficialOpenAIModelsBaseURL(baseURL) {
+		return true
+	}
+	parsed, err := url.Parse(baseURL)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	return strings.HasSuffix(host, ".api.openai.com") ||
+		strings.HasSuffix(host, ".openai.azure.com") ||
+		strings.HasSuffix(host, ".services.ai.azure.com") ||
+		strings.HasSuffix(host, ".cognitiveservices.azure.com")
 }
 
 const openAIRequestBodyJSONValidatedKey = "openai_request_body_json_validated"

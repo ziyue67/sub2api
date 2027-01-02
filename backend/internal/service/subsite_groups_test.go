@@ -95,13 +95,13 @@ func TestSubsiteCatalogVisibilityBindingAndSalePriceAgree(t *testing.T) {
 
 func TestSubsiteBatchImageAppliesAbsoluteSaleOnce(t *testing.T) {
 	svc, _, _, _, _ := newTestBatchImagePublicService(true)
-	group := &Group{ID: 7, RateMultiplier: 2, AllowBatchImageGeneration: true, ImagePrice1K: new(.5), BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1}
+	group := &Group{ID: 7, Platform: PlatformGemini, RateMultiplier: 2, AllowBatchImageGeneration: true, ImagePrice1K: new(.5), BatchImageDiscountMultiplier: 1, BatchImageHoldMultiplier: 1}
 	svc.GroupRepo = &publicBatchImageGroupRepo{groups: map[int64]*Group{group.ID: group}}
 	terms := &AgentBillingSnapshot{SubsiteID: new(int64(3)), GroupID: group.ID, CustomerRateMultiplier: 1, SellMultiplier: 1.5}
 	owner := BatchImageOwner{GroupID: &group.ID, AgentPricing: terms}
 	req := validBatchImageSubmitRequest()
 	req.ImageSize = "1K"
-	price, err := svc.resolvePricingSnapshot(t.Context(), owner, req, BatchImageProviderGeminiAPI, nil)
+	price, err := svc.resolvePricingSnapshot(t.Context(), owner, group, req, BatchImageProviderGeminiAPI, nil)
 	require.NoError(t, err)
 	require.Equal(t, 1.5, price.GroupRateMultiplier)
 	require.Equal(t, .75, price.BillableUnitPrice)
