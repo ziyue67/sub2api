@@ -940,7 +940,7 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 
 	// Grok standalone search is billed only by search count. Other providers
 	// retain their per-request charge even when no tokens were reported.
-	grokSearchOnly := result.SearchCount > 0 && result.ImageCount == 0 && apiKey != nil &&
+	grokSearchOnly := result != nil && result.SearchCount > 0 && result.ImageCount == 0 && apiKey != nil &&
 		apiKey.Group != nil && apiKey.Group.Platform == PlatformGrok
 	if !usageTokensHaveBillableUnits(tokens) && toolSurchargeCost != nil &&
 		(grokSearchOnly || tokenCost == nil || tokenCost.BillingMode == string(BillingModeToken)) {

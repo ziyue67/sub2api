@@ -1264,6 +1264,10 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 		if status < 400 {
 			if parsed.StreamFailure {
 				status = inferStreamFailureStatus(c, parsed)
+				// A local read failure has a stable Ops summary even when the SSE frame includes transport details.
+				if parsed.ErrorType == "stream_read_error" && strings.HasPrefix(parsed.Message, "upstream stream disconnected: ") {
+					parsed.Message = "Upstream request failed"
+				}
 				if service.IsOpsRequestScopedError(c) && status >= http.StatusInternalServerError {
 					status = http.StatusBadRequest
 				}
