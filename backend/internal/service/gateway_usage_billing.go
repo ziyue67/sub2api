@@ -1477,18 +1477,15 @@ func (s *GatewayService) calculateRecordUsageCostForSettlement(
 	// 图片生成：渠道定价为 token 计费时走 token 路径，否则走图片计费。
 	// 分组按张计费开关只对专用图片端点生效，混合请求仍按 token 计费。
 	if result.ImageCount > 0 {
-		// 分组按张计费开关命中专用图片端点时，按张计费优先于 token 卡；
-		// 其余情况仍由渠道/分组 token 定价决定，混合请求不因开关丢掉文本费用。
-		if !imageCountBillingApplies(apiKey, result.ImageEndpoint) {
-			if resolved := s.resolveChannelPricing(ctx, billingModel, apiKey); resolved != nil && resolved.Mode == BillingModeToken {
-				// resolved 来自分组价或渠道价，是管理员配置的最终价，不叠加上游端点价格倍数。
-				cost, err := s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
-				if err != nil {
-					return nil, err
-				}
-				applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
-				return cost, nil
+		resolved := s.resolveChannelPricing(ctx, billingModel, apiKey)
+		if imageBillingUsesTokenCard(apiKey, result.ImageEndpoint, result.ImageSize, resolved, result.Usage.billingUsageTokens()) {
+			// 分组价或渠道价是管理员配置的最终价，不叠加上游端点价格倍数。
+			cost, err := s.calculateTokenCost(ctx, result, apiKey, billingModel, multiplier, pricingAt)
+			if err != nil {
+				return nil, err
 			}
+			applyIndependentImageTokenRate(apiKey, cost, multiplier, imageMultiplier)
+			return cost, nil
 		}
 		return s.calculateImageCost(ctx, result, apiKey, billingModel, imageMultiplier), nil
 	}

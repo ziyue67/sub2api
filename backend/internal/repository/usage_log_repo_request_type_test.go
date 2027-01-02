@@ -1059,7 +1059,9 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 		args := prepareUsageLogInsert(log).args
 		require.Equal(t, log.DiscountOriginalRate, args[usageInsertColumnIndex(t, "discount_original_rate")])
 		require.Equal(t, sql.NullString{Valid: true, String: "site.example"}, args[usageInsertColumnIndex(t, "inbound_host")])
-		require.JSONEq(t, `{"version":1,"upstream_attempts":2}`, args[usageInsertColumnIndex(t, "transport_timing")].(string))
+		timingJSON, ok := args[usageInsertColumnIndex(t, "transport_timing")].(string)
+		require.True(t, ok)
+		require.JSONEq(t, `{"version":1,"upstream_attempts":2}`, timingJSON)
 		require.Contains(t, args[usageInsertColumnIndex(t, "queue_timing")], `"read_us":555`)
 		require.Equal(t, 2, log.ImageCount)
 		require.NotNil(t, log.ImageSize)
