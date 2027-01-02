@@ -177,6 +177,50 @@ type trackingConcurrencyCache struct {
 	cleanupPrefix string
 }
 
+type providerHoldSlotRuntime struct {
+	held bool
+}
+
+func (r *providerHoldSlotRuntime) PerformancePaused(context.Context, []int64) (map[int64]bool, error) {
+	return nil, nil
+}
+
+func (r *providerHoldSlotRuntime) AIOpsRuntime(_ context.Context, ids []int64) (map[int64]AIOpsRuntime, error) {
+	return map[int64]AIOpsRuntime{ids[0]: {ProviderHeld: r.held, Concurrency: 1}}, nil
+}
+
+func TestProviderHoldRejectsQueuedAccountSlotsAndAllowsExistingRelease(t *testing.T) {
+	ctx := t.Context()
+	cache := &stubConcurrencyCacheForTest{acquireResult: true}
+	svc := NewConcurrencyService(cache)
+	runtime := &providerHoldSlotRuntime{}
+	svc.performancePauses = runtime
+	const accountID int64 = 17
+
+	running, err := svc.AcquireAccountSlot(ctx, accountID, 1)
+	require.NoError(t, err)
+	require.True(t, running.Acquired)
+	cache.acquireResult = false
+	waiting, err := svc.AcquireAccountSlot(ctx, accountID, 1)
+	require.NoError(t, err)
+	require.False(t, waiting.Acquired)
+
+	runtime.held = true
+	require.Empty(t, cache.releasedAccountIDs)
+	running.ReleaseFunc()
+	require.Equal(t, []int64{accountID}, cache.releasedAccountIDs)
+	cache.acquireResult = true
+	waiting, err = svc.AcquireAccountSlot(ctx, accountID, 1)
+	require.NoError(t, err)
+	require.False(t, waiting.Acquired)
+
+	runtime.held = false
+	waiting, err = svc.AcquireAccountSlot(ctx, accountID, 1)
+	require.NoError(t, err)
+	require.True(t, waiting.Acquired)
+	waiting.ReleaseFunc()
+}
+
 func (c *trackingConcurrencyCache) CleanupStaleProcessSlots(_ context.Context, prefix string) error {
 	c.cleanupPrefix = prefix
 	return c.cleanupErr
@@ -397,6 +441,17 @@ func TestAcquireOpenAIWSIngressLease(t *testing.T) {
 		lease.Release()
 		require.Equal(t, 1, cache.releaseIngressCalls)
 	})
+}
+
+func TestAcquireOpenAIWSUserIngressLeaseUsesDisjointLeaseIdentity(t *testing.T) {
+	cache := &ingressLeaseCacheForTest{acquireIngressResult: true, refreshIngressResult: true}
+	lease, ok, err := NewConcurrencyService(cache).AcquireOpenAIWSUserIngressLease(context.Background(), 42, 2)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.NotNil(t, lease)
+	lease.Release()
+	require.Equal(t, 1, cache.acquireIngressCalls)
+	require.Equal(t, 1, cache.releaseIngressCalls)
 }
 
 func TestOpenAIWSIngressLeaseRefreshLoss(t *testing.T) {

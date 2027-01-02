@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
@@ -19,15 +20,18 @@ import (
 
 // ChannelHandler handles admin channel management
 type ChannelHandler struct {
-	profitJobs        providerProfitJobs
-	profitReports     profitReportCache
-	providerCancel    context.CancelFunc
-	providerWG        sync.WaitGroup
-	providerEncryptor service.SecretEncryptor
-	providerClient    *http.Client
-	channelService    *service.ChannelService
-	billingService    *service.BillingService
-	pricingService    *service.PricingService
+	providerLimitsChanged func(context.Context)
+	providerLimitUpdate   func(context.Context, service.MatureProviderRepository, int64, service.MatureProviderInput) (*service.MatureProvider, error)
+	profitJobs            providerProfitJobs
+	profitReports         profitReportCache
+	providerCancel        context.CancelFunc
+	providerKeyAccess     atomic.Pointer[providerKeyDependencies]
+	providerWG            sync.WaitGroup
+	providerEncryptor     service.SecretEncryptor
+	providerClient        *http.Client
+	channelService        *service.ChannelService
+	billingService        *service.BillingService
+	pricingService        *service.PricingService
 }
 
 // NewChannelHandler creates a new admin channel handler

@@ -1,6 +1,17 @@
 import type { Account } from '@/types'
 
-export type VideoReadMode = 'inherit' | 'enabled' | 'disabled'
+export type VideoReadMode = 'inherit' | 'enabled' | 'disabled' | 'auto'
+export type VideoAudioMode = 'frames' | 'auto' | 'required'
+
+export function videoAudioMode(value: unknown): VideoAudioMode {
+  return value === 'auto' ? 'auto' : value === true ? 'required' : 'frames'
+}
+
+// Keep the two existing modes boolean for older gateways.
+export function videoAudioSetting(mode: VideoAudioMode): boolean | 'auto' {
+  return mode === 'auto' ? 'auto' : mode === 'required'
+}
+
 type VideoAccount = Pick<Account, 'platform' | 'type' | 'parent_account_id' | 'credentials' | 'extra'>
 
 export function isVideoOAuthIdentity(account: VideoAccount): boolean {
@@ -30,6 +41,7 @@ function openAIOverrides(extra?: Record<string, unknown>) {
 }
 
 export function accountVideoReadMode(extra?: Record<string, unknown>): VideoReadMode {
+  if (extra?.codex_video_read_bridge === 'auto') return 'auto'
   // A cleared top-level override takes precedence over stale legacy settings.
   if (extra?.codex_video_read_bridge === null) return 'inherit'
   const nested = openAIOverrides(extra)
@@ -41,9 +53,11 @@ export function accountVideoReadMode(extra?: Record<string, unknown>): VideoRead
 
 // Single-account updates replace extra. Bulk updates merge it and need explicit nulls.
 export function writeVideoReadMode(extra: Record<string, unknown>, mode: VideoReadMode, bulk = false) {
+  const setting = mode === 'auto' ? 'auto' : mode === 'enabled'
+  delete extra.codex_video_read_probe
   if (bulk) {
     extra.codex_video_read_bridge_enabled = null
-    extra.codex_video_read_bridge = mode === 'inherit' ? null : mode === 'enabled'
+    extra.codex_video_read_bridge = mode === 'inherit' ? null : setting
     return
   }
   delete extra.codex_video_read_bridge_enabled
@@ -56,5 +70,5 @@ export function writeVideoReadMode(extra: Record<string, unknown>, mode: VideoRe
     else delete extra.openai
   }
   if (mode === 'inherit') delete extra.codex_video_read_bridge
-  else extra.codex_video_read_bridge = mode === 'enabled'
+  else extra.codex_video_read_bridge = setting
 }

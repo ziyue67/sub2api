@@ -425,7 +425,7 @@ export default {
 
     affiliates: {
       invitesDescription: '查看全站邀请关系和被邀请用户累计返利',
-      rebatesDescription: '查看每一笔返利入账，包括充值订单、兑换码和管理员充值产生的返利',
+      rebatesDescription: '查看每一笔返利入账与退款扣回，包括充值订单、兑换码和管理员充值产生的返利',
       transfersDescription: '查看返利额度转入余额与线下提现的流水',
       errors: {
         loadFailed: '加载邀请返利记录失败',
@@ -446,6 +446,7 @@ export default {
         orderAmount: '充值金额',
         payAmount: '支付金额',
         rebateAmount: '返利金额',
+        refundReversal: '退款扣回',
         paymentType: '支付方式',
         orderStatus: '订单状态',
         transferAmount: '提取金额',
@@ -733,6 +734,8 @@ export default {
       depositAmount: '充值金额',
       withdrawAmount: '退款金额',
       withdrawAll: '全部',
+      reverseAffiliateRebate: '同时扣回邀请人的返利',
+      reverseAffiliateRebateHint: '按退款金额从最近的充值往前扣回对应返利；没有邀请人或没产生过返利时不受影响。冲正误充值时可取消勾选。',
       depositNotesPlaceholder: '例如：新用户注册奖励、活动充值、补偿充值等',
       withdrawNotesPlaceholder: '例如：服务问题退款、错误充值退回、账户注销退款等',
       notesOptional: '备注为可选项，有助于未来查账',
@@ -1057,6 +1060,8 @@ export default {
       failedToLoad: '加载分组列表失败',
       failedToSave: '保存分组失败',
       failedToDelete: '删除分组失败',
+      discardChanges: '放弃未保存的修改？',
+      discardChangesMessage: '当前分组修改将会丢失。',
       allPlatforms: '全部平台',
       allStatus: '全部状态',
       allGroups: '全部分组',
@@ -1144,6 +1149,10 @@ export default {
         validityHint: '分配给用户时订阅的有效天数',
         noLimit: '无限制'
       },
+      apiFormats: {
+        title: '对客户开放的接口',
+        hint: '取消勾选后，客户用该接口调用本分组会收到明确的提示。上游不支持的接口可以在账号里配置格式转换。'
+      },
       imagePricing: {
         title: '图片生成计费',
         description: '配置图片生成能力和图片基础单价，留空则使用默认价格',
@@ -1201,6 +1210,11 @@ export default {
         reference: '官方刊例价 USD {usd} / CNY {cny}',
         managedByRule: '由分组逐模型定价中的 {rule} 管理.',
         conflict: '{rule} 与专用工具价格重叠. 请在 DeepSeek 工具价格中修改, 或缩小模型规则范围.'
+      },
+      geminiGroundingPricing: {
+        title: 'Gemini Google Search 搜索定价',
+        description: '为 Gemini 3 及以上原生文本响应中返回的去重 Google Search 查询叠加费用。留空或填 0 可关闭这项收费。',
+        price: '每千条搜索查询价格（USD）'
       },
       modelPricing: {
         title: '分组逐模型定价',

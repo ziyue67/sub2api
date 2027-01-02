@@ -1,7 +1,8 @@
-import type { ModelPlazaGroup, PlazaModel, PlazaTimePricingPeriod } from '@/api/modelPlaza'
+import type { ModelFacts, ModelPlazaGroup, ModelPlazaResponse, PlazaModel, PlazaTimePricingPeriod } from '@/api/modelPlaza'
 import type { UserPricingInterval } from '@/api/channels'
 import type { BillingMode } from '@/constants/channel'
-import { formatPlazaPrice, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
+import { formatPlazaNativePrice, formatPlazaPrice, type PlazaCurrency, type PlazaPriceDisplay } from '@/utils/plazaCurrency'
+import type { PriceAdjustment } from '@/utils/priceRules'
 import { resolveIntervalPrices } from '@/utils/pricing'
 
 export interface PlazaOffer {
@@ -14,11 +15,19 @@ export interface CatalogEntry {
   name: string
   platform: string
   offers: PlazaOffer[]
+  /** Maker of the model. The platform only says which accounts serve it. */
+  vendor?: string
+  facts?: ModelFacts
+  /** Position by recent requests, starting at zero. */
+  popularity?: number
 }
 
 // The group can be composite. Preserve the model's own platform and exact API ID.
-export function buildCatalog(groups: ModelPlazaGroup[]): CatalogEntry[] {
+export function buildCatalog(
+  groups: ModelPlazaGroup[], extra: Pick<ModelPlazaResponse, 'facts' | 'popular'> = {}
+): CatalogEntry[] {
   const entries = new Map<string, CatalogEntry>()
+  const ranks = new Map(extra.popular?.map((model, index) => [JSON.stringify([model.platform, model.name]), index]))
   for (const group of groups) {
     for (const model of group.models) {
       if (model.profile?.status === 'hidden') continue
@@ -26,7 +35,8 @@ export function buildCatalog(groups: ModelPlazaGroup[]): CatalogEntry[] {
       const key = JSON.stringify([platform, name])
       let entry = entries.get(key)
       if (!entry) {
-        entry = { key, name, platform, offers: [] }
+        const facts = extra.facts?.[name]
+        entry = { key, name, platform, offers: [], facts, vendor: facts?.vendor || model.provider, popularity: ranks.get(key) }
         entries.set(key, entry)
       }
       entry.offers.push({ group, model })
@@ -41,8 +51,13 @@ export const billingLabels = {
   video: 'modelPlaza.table.perSecond',
   per_request: 'modelPlaza.table.perRequest',
   expression: 'modelPlaza.catalog.rulePricing',
+  task: 'modelPlaza.taskPricing.title',
   unknown: 'modelPlaza.detail.noPricing'
 }
+
+/** "Per second" and so on for a custom interface, else the usual name of the mode. */
+export const billingLabel = (mode: keyof typeof billingLabels, model: PlazaModel) =>
+  mode === 'per_request' && model.price_unit ? 'modelPlaza.table.billedPer.' + model.price_unit : billingLabels[mode]
 
 export const tokenPriceColumns = [
   { label: 'modelPlaza.table.input', field: 'input_price' },
@@ -54,7 +69,7 @@ export const tokenPriceColumns = [
 // Match the channel price editor. A resolved OpenAI interval may also
 // contain an inherited 1h price, which is not a separate OpenAI write tier.
 export function catalogCacheWrites(
-  platform: string, pricing: PlazaModel['pricing'] | UserPricingInterval, rates?: PlazaModel['token_rates']
+  platform: string, pricing: Pick<UserPricingInterval, 'cache_write_price' | 'cache_write_1h_price' | 'cache_write_12h_price'> | null, rates?: PlazaModel['token_rates']
 ) {
   // Explicit catalog rates can describe any combination of durations, including none.
   if (rates) {
@@ -75,10 +90,11 @@ export function catalogCacheWrites(
   return writes.length ? writes : [{ duration: '', price: null }]
 }
 
-export function offerMode({ model }: PlazaOffer): BillingMode | 'expression' | 'unknown' {
+export function offerMode({ model }: PlazaOffer): BillingMode | 'expression' | 'task' | 'unknown' {
   if (model.tariff_mode === 'expression') return 'expression'
   const mode = model.pricing?.billing_mode
-  return mode === 'token' || mode === 'image' || mode === 'video' || mode === 'per_request' ? mode : 'unknown'
+  if (mode === 'token' || mode === 'image' || mode === 'video' || mode === 'per_request') return mode
+  return model.task_pricing?.length ? 'task' : 'unknown'
 }
 
 export function offerRate({ group, model }: PlazaOffer): number {
@@ -120,10 +136,26 @@ export function plazaClock(time: string): string {
   return time.replace(/^(\d{2}:\d{2}):00$/, '$1')
 }
 
+/** "0.5×", "+$0.01" or both. With a translator the fee says that it is per request. */
+export function adjustmentEffect(
+  rule: PriceAdjustment, display?: PlazaPriceDisplay, t?: (key: string, values: Record<string, unknown>) => string,
+  rate = 1, native?: PlazaCurrency
+): string {
+  const parts: string[] = []
+  if (rule.multiplier != null) parts.push(`${rule.multiplier}×`)
+  if (rule.fee != null) {
+    const amount = native ? formatPlazaNativePrice(rule.fee, 1, native) : formatPlazaPrice(rule.fee * rate, 1, 'credit', display)
+    parts.push(t ? t('modelPlaza.rules.perRequest', { amount }) : `+${amount}`)
+  }
+  return parts.join(' ')
+}
+
 export interface CatalogPrice {
   label: string
   lines: { value: string; qualifier?: string }[]
   suffix?: string
+  extraRate?: boolean
+  generated?: string
 }
 
 // Keep one group and one context tier throughout a quote. A duration is a
@@ -132,19 +164,26 @@ export function summarizeOffer(
   offer: PlazaOffer, scale: number, display?: PlazaPriceDisplay, tierIndex = 0, period?: PlazaTimePricingPeriod
 ): CatalogPrice[] {
   if (offerMode(offer) === 'unknown' || offerMode(offer) === 'expression') return []
-  return summarizePricing(offer.model, offerRate(offer) * (period?.multiplier ?? 1), scale, display, tierIndex)
+  const factor = period?.multiplier ?? 1
+  const imageRate = offer.group.image_rate_independent ? Math.max(0, offer.group.image_rate_multiplier ?? 1) * factor : undefined
+  return summarizePricing(offer.model, offerRate(offer) * factor, scale, display, tierIndex, undefined, imageRate)
+}
+
+// List and detail should attribute measured performance to the same quoted group.
+export function featuredOffer(offers: PlazaOffer[], scale: number, display?: PlazaPriceDisplay) {
+  return offers.find(offer => offer.model.expression_pricing || offer.model.task_pricing?.length || summarizeOffer(offer, scale, display).length) ?? offers[0]
 }
 
 // The default card uses the same units and formatting, with a rate of one.
 export function summarizePricing(
-  model: PlazaModel, rate: number, scale: number, display?: PlazaPriceDisplay, tierIndex = 0
+  model: PlazaModel, rate: number, scale: number, display?: PlazaPriceDisplay, tierIndex = 0, native?: PlazaCurrency, imageRate?: number
 ): CatalogPrice[] {
   const { pricing } = model
   if (!pricing || model.tariff_mode === 'expression') return []
   const unit = pricing.billing_mode === 'token' ? scale : 1
   const line = (price: number | null | undefined, qualifier?: string) =>
     price == null || !Number.isFinite(price) ? [] : [{
-      value: formatPlazaPrice(price * rate, unit, 'credit', display), qualifier
+      value: native ? formatPlazaNativePrice(price, unit, native) : formatPlazaPrice(price * rate, unit, 'credit', display), qualifier
     }]
 
   if (pricing.billing_mode !== 'token') {
@@ -152,7 +191,8 @@ export function summarizePricing(
     const lines = tiers.length ? tiers : line(pricing.per_request_price)
     const label = pricing.billing_mode === 'video' ? 'perUnitSecond'
       : pricing.billing_mode === 'image' ? 'perUnitImage' : 'perUnitRequest'
-    return lines.length ? [{ label: 'modelPlaza.catalog.standard', lines, suffix: 'modelPlaza.table.' + label }] : []
+    const suffix = 'modelPlaza.table.' + (model.price_unit ? 'perUnits.' + model.price_unit : label)
+    return lines.length ? [{ label: 'modelPlaza.catalog.standard', lines, suffix }] : []
   }
 
   const tiers = tokenIntervals(model)
@@ -163,11 +203,25 @@ export function summarizePricing(
       ? catalogCacheWrites(model.platform, row, model.token_rates).flatMap(write => line(write.price, write.duration))
       : line(row[field])
   }))
-  return prices.some(price => price.lines.length) ? prices : []
-}
-
-export interface CatalogFilters {
-  platform: string
-  billing: string
-  group: string
+  const result: CatalogPrice[] = prices.some(price => price.lines.length) ? prices : []
+  // Media and storage are independent of the four text columns. A configured
+  // zero is still an offer and must not send the customer to a different group.
+  for (const [label, value] of [
+    ['imageTokenInput', pricing.image_input_price],
+    ['imageTokenCached', model.token_rates?.image_cached],
+    ['imageTokenOutput', pricing.image_output_price],
+    ['audioTokenInput', model.token_rates?.audio_input],
+    ['audioTokenCached', model.token_rates?.audio_cached],
+    ['audioTokenOutput', model.token_rates?.audio_output],
+    ['storageTokenHour', model.token_rates?.storage_per_hour]
+  ] as const) {
+    if (value == null || !Number.isFinite(value)) continue
+    // The gateway splits image input/output from the ordinary rate only
+    // when images were produced. Cache reads keep the ordinary rate.
+    const split = label === 'imageTokenInput' || label === 'imageTokenOutput'
+    const generated = split && imageRate != null && imageRate !== rate && value !== 0
+      ? formatPlazaPrice(value * imageRate, unit, 'credit', display) : undefined
+    result.push({ label: 'modelPlaza.catalog.' + label, extraRate: true, lines: line(value), generated })
+  }
+  return result
 }

@@ -93,6 +93,9 @@ func (s *FrontendServer) InvalidateCache() {
 func (s *FrontendServer) Middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
+		if serveWebChat(c, s.distFS, s.fileServer) {
+			return
+		}
 
 		// Skip API routes
 		if shouldBypassEmbeddedFrontend(path) {
@@ -368,6 +371,9 @@ func ServeEmbeddedFrontend() gin.HandlerFunc {
 
 	return func(c *gin.Context) {
 		path := c.Request.URL.Path
+		if serveWebChat(c, distFS, fileServer) {
+			return
+		}
 		if strings.TrimRight(path, "/") == service.PublicTransitPagePath {
 			c.AbortWithStatus(http.StatusNotFound)
 			return
@@ -434,6 +440,7 @@ func shouldBypassEmbeddedFrontend(path string) bool {
 		trimmed == "/.well-known/oauth-authorization-server" ||
 		trimmed == service.PublicTransitWellKnownPath ||
 		strings.HasPrefix(trimmed, "/v1/") ||
+		strings.HasPrefix(trimmed, service.CustomAPIPath) ||
 		strings.HasPrefix(trimmed, "/v1beta/") ||
 		strings.HasPrefix(trimmed, "/backend-api/") ||
 		strings.HasPrefix(trimmed, "/antigravity/") ||

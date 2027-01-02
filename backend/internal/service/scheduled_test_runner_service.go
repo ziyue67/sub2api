@@ -22,6 +22,8 @@ const (
 
 // ScheduledTestRunnerService periodically scans due test plans and executes them.
 type ScheduledTestRunnerService struct {
+	probeMu        sync.Mutex
+	probeActive    int
 	oauth429Repo   OAuth429Repository
 	oauth429Slots  qualityJudgeSlots
 	oauth429Cancel context.CancelFunc
@@ -96,6 +98,7 @@ func (s *ScheduledTestRunnerService) Start() {
 		}
 
 		c := cron.New(cron.WithParser(scheduledTestCronParser), cron.WithLocation(loc))
+		c.Schedule(cron.Every(time.Second), cron.FuncJob(s.runProbeTick))
 		_, err := c.AddFunc("* * * * *", func() { s.runScheduled() })
 		if err != nil {
 			logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] not started (invalid schedule): %v", err)
@@ -163,7 +166,8 @@ func (s *ScheduledTestRunnerService) runDuePlans() {
 	s.groupTests.Cleanup(ctx, now)
 	// Group tests run beside the account plans rather than after them.
 	var groupRuns sync.WaitGroup
-	groupRuns.Add(3)
+	groupRuns.Add(4)
+	go func() { defer groupRuns.Done(); s.accountTestSvc.runDueVideoReadProbes(ctx, now) }()
 	go func() { defer groupRuns.Done(); s.runDomesticRouteProbes(ctx) }()
 	go func() { defer groupRuns.Done(); s.candyMonitor.RunDue(ctx, now) }()
 	go func() {
@@ -176,6 +180,13 @@ func (s *ScheduledTestRunnerService) runDuePlans() {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] quality template sync error: %v", err)
 	} else if created > 0 {
 		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] quality templates added %d rules", created)
+	}
+	// The strict quality patrol follows group membership changes the same way.
+	if err := s.scheduledSvc.SyncProbeMonitor(ctx); err != nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "probe sync: %v", err)
+	}
+	if err := s.scheduledSvc.SyncStrictQualityPatrol(ctx); err != nil {
+		logger.LegacyPrintf("service.scheduled_test_runner", "[ScheduledTestRunner] strict quality patrol sync error: %v", err)
 	}
 	plans, err := s.planRepo.ListDue(ctx, now)
 	if err != nil {

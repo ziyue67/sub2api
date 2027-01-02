@@ -100,6 +100,16 @@ func DynamicRateSourceMultiplier(v float64) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldDynamicRateSourceMultiplier, v))
 }
 
+// SubsiteDistributable applies equality check predicate on the "subsite_distributable" field. It's identical to SubsiteDistributableEQ.
+func SubsiteDistributable(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteMinRateMultiplier applies equality check predicate on the "subsite_min_rate_multiplier" field. It's identical to SubsiteMinRateMultiplierEQ.
+func SubsiteMinRateMultiplier(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteMinRateMultiplier, v))
+}
+
 // PeakRateEnabled applies equality check predicate on the "peak_rate_enabled" field. It's identical to PeakRateEnabledEQ.
 func PeakRateEnabled(v bool) predicate.Group {
 	return predicate.Group(sql.FieldEQ(FieldPeakRateEnabled, v))
@@ -803,6 +813,66 @@ func DynamicRateSourceMultiplierLT(v float64) predicate.Group {
 // DynamicRateSourceMultiplierLTE applies the LTE predicate on the "dynamic_rate_source_multiplier" field.
 func DynamicRateSourceMultiplierLTE(v float64) predicate.Group {
 	return predicate.Group(sql.FieldLTE(FieldDynamicRateSourceMultiplier, v))
+}
+
+// SubsiteDistributableEQ applies the EQ predicate on the "subsite_distributable" field.
+func SubsiteDistributableEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteDistributableNEQ applies the NEQ predicate on the "subsite_distributable" field.
+func SubsiteDistributableNEQ(v bool) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSubsiteDistributable, v))
+}
+
+// SubsiteMinRateMultiplierEQ applies the EQ predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldEQ(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierNEQ applies the NEQ predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierNEQ(v float64) predicate.Group {
+	return predicate.Group(sql.FieldNEQ(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierIn applies the In predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldIn(FieldSubsiteMinRateMultiplier, vs...))
+}
+
+// SubsiteMinRateMultiplierNotIn applies the NotIn predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierNotIn(vs ...float64) predicate.Group {
+	return predicate.Group(sql.FieldNotIn(FieldSubsiteMinRateMultiplier, vs...))
+}
+
+// SubsiteMinRateMultiplierGT applies the GT predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierGT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGT(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierGTE applies the GTE predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierGTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldGTE(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierLT applies the LT predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierLT(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLT(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierLTE applies the LTE predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierLTE(v float64) predicate.Group {
+	return predicate.Group(sql.FieldLTE(FieldSubsiteMinRateMultiplier, v))
+}
+
+// SubsiteMinRateMultiplierIsNil applies the IsNil predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierIsNil() predicate.Group {
+	return predicate.Group(sql.FieldIsNull(FieldSubsiteMinRateMultiplier))
+}
+
+// SubsiteMinRateMultiplierNotNil applies the NotNil predicate on the "subsite_min_rate_multiplier" field.
+func SubsiteMinRateMultiplierNotNil() predicate.Group {
+	return predicate.Group(sql.FieldNotNull(FieldSubsiteMinRateMultiplier))
 }
 
 // PeakRateEnabledEQ applies the EQ predicate on the "peak_rate_enabled" field.

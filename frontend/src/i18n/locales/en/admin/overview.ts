@@ -425,7 +425,7 @@ export default {
 
     affiliates: {
       invitesDescription: 'View site-wide inviter and invitee relationships',
-      rebatesDescription: 'View every affiliate rebate accrual from recharge orders, redeem codes, and admin recharges',
+      rebatesDescription: 'View every affiliate rebate accrual from recharge orders, redeem codes, and admin recharges, plus refund reversals',
       transfersDescription: 'View affiliate quota transfers into balance and offline withdrawals',
       errors: {
         loadFailed: 'Failed to load affiliate records',
@@ -446,6 +446,7 @@ export default {
         orderAmount: 'Top-up Amount',
         payAmount: 'Paid Amount',
         rebateAmount: 'Rebate Amount',
+        refundReversal: 'Refund reversal',
         paymentType: 'Payment Method',
         orderStatus: 'Order Status',
         transferAmount: 'Transfer Amount',
@@ -713,6 +714,8 @@ export default {
       depositAmount: 'Deposit Amount',
       withdrawAmount: 'Withdraw Amount',
       withdrawAll: 'All',
+      reverseAffiliateRebate: "Also take back the inviter's rebate",
+      reverseAffiliateRebateHint: 'Takes back the rebate for the refunded amount, starting from the latest recharge. No effect without an inviter or past rebates. Uncheck when correcting a mistaken deposit.',
       currentBalance: 'Current Balance',
       depositNotesPlaceholder:
         'e.g., New user registration bonus, promotional credit, compensation, etc.',
@@ -1078,6 +1081,8 @@ export default {
       failedToUpdate: 'Failed to update group',
       failedToSave: 'Failed to save group',
       failedToDelete: 'Failed to delete group',
+      discardChanges: 'Discard unsaved changes?',
+      discardChangesMessage: 'Your group changes will be lost.',
       nameRequired: 'Please enter group name',
       rateMultipliers: 'Rate Multipliers',
       rateMultipliersTitle: 'Group Rate Multipliers',
@@ -1147,6 +1152,10 @@ export default {
         validityHint: 'Number of days the subscription is valid when assigned to a user',
         noLimit: 'No limit'
       },
+      apiFormats: {
+        title: 'APIs offered to customers',
+        hint: 'Customers who call an unchecked API with this group get a clear error. For APIs the upstream lacks, set up format conversion in the account.'
+      },
       imagePricing: {
         title: 'Image Generation Pricing',
         description: 'Configure image generation access and base image prices. Leave empty to use default prices.',
@@ -1204,6 +1213,11 @@ export default {
         reference: 'Official list prices USD {usd} / CNY {cny}',
         managedByRule: 'Managed by {rule} in per-model pricing.',
         conflict: '{rule} overlaps a dedicated tool price. Edit the DeepSeek tool price or narrow the model pattern.'
+      },
+      geminiGroundingPricing: {
+        title: 'Gemini Google Search Grounding',
+        description: 'Adds a fee for distinct Google Search queries returned by native Gemini 3 and newer text requests. Leave blank or enter zero to disable the fee.',
+        price: 'Price per 1,000 search queries (USD)'
       },
       modelPricing: {
         title: 'Per-model group pricing',

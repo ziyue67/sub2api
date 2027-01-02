@@ -1,0 +1,35 @@
+
+/* Main chat window +2px font boost */
+#chat-container,
+#messages-container,
+#messages-container .chat-user,
+#messages-container .chat-assistant,
+#messages-container .markdown-prose,
+#messages-container .markdown-prose p,
+#messages-container .markdown-prose li {
+  font-size: 1.0625rem !important;
+  line-height: 1.65 !important;
+}
+#chat-input,
+#chat-input p,
+#chat-input-container textarea,
+#chat-input-container .ProseMirror,
+#chat-input-container .tiptap {
+  font-size: 1.0625rem !important;
+  line-height: 1.55 !important;
+}
+#model-selector-0-button,
+[id^="model-selector-"],
+#chat-container .model-name,
+#chat-container .placeholder-suggestions,
+#chat-container button[aria-label*="model" i] {
+  font-size: 1rem !important;
+}
+#sub2-group-select option {
+  background: #ffffff;
+  color: #111827;
+}
+.dark #sub2-group-select option {
+  background: #171717;
+  color: #f3f4f6;
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 )
@@ -23,16 +24,32 @@ var (
 	ErrMatureProviderKeyPending = infraerrors.Conflict("PROVIDER_KEY_CREATE_PENDING", "The previous key creation is pending or unconfirmed; inspect upstream keys before creating another")
 )
 
+// Mature provider login methods. Token and password authenticate against the
+// upstream console; key_probe never contacts the console — its balance is
+// derived from member accounts' billing-probe snapshots instead (see
+// mature_provider_key_probe.go). Only New-API upstreams expose a usable
+// console key, so Sub2API providers may use key_probe in place of a login.
+const (
+	MatureProviderAuthModeToken    = "token"
+	MatureProviderAuthModePassword = "password"
+	MatureProviderAuthModeKeyProbe = "key_probe"
+	MatureProviderAuthModeKey      = "key"
+)
+
 type ProviderMetrics struct {
 	Balance       *float64 `json:"balance"`
+	BalanceScope  string   `json:"balance_scope,omitempty"`
 	TodaySpend    *float64 `json:"today_spend"`
 	TotalSpend    *float64 `json:"total_spend"`
 	TotalRecharge *float64 `json:"total_recharge"`
 	Currency      string   `json:"currency"`
 }
 
-// Provider records do not participate in routing, billing, or channel ownership.
+// Provider records do not participate in billing or channel ownership. Their only
+// effect on requests is MaxConcurrency.
 type MatureProvider struct {
+	// MaxConcurrency is shared by every account under this login; nil is unlimited.
+	MaxConcurrency          *int            `json:"max_concurrency"`
 	RefreshIntervalSeconds  int             `json:"refresh_interval_seconds"`
 	AuthMode                string          `json:"auth_mode"`
 	Account                 string          `json:"account"`
@@ -51,10 +68,13 @@ type MatureProvider struct {
 	Status                  string          `json:"status"`
 	Metrics                 ProviderMetrics `json:"metrics"`
 	ObservedAt              *time.Time      `json:"observed_at"`
+	Hold                    *ProviderHold   `json:"hold,omitempty"`
 	UpdatedAt               time.Time       `json:"updated_at"`
 }
 
 type MatureProviderInput struct {
+	// MaxConcurrency: 0 removes the limit; a client that omits it keeps the saved one.
+	MaxConcurrency          *int     `json:"max_concurrency"`
 	RefreshIntervalSeconds  *int     `json:"refresh_interval_seconds"`
 	AuthMode                string   `json:"auth_mode"`
 	Account                 string   `json:"account"`
@@ -91,7 +111,7 @@ type MatureProviderRepository interface {
 	WithMatureProviderSession(context.Context, int64, int64, func(context.Context, *MatureProvider, string) (ProviderSessionUpdate, error)) (*MatureProvider, error)
 	ReserveMatureProviderKey(context.Context, int64, string, string) (bool, int, []byte, error)
 	CompleteMatureProviderKey(context.Context, int64, string, string, int, []byte) error
-	ClaimMatureProviderRefresh(context.Context) (int64, int64, error)
+	ClaimMatureProviderRefresh(ctx context.Context, keyReady bool) (int64, int64, error)
 }
 
 type ProviderSessionUpdate struct {
@@ -116,10 +136,19 @@ func ValidateMatureProviderInput(in *MatureProviderInput) error {
 	if in.RefreshIntervalSeconds != nil && *in.RefreshIntervalSeconds != 0 && (*in.RefreshIntervalSeconds < 30 || *in.RefreshIntervalSeconds > 86400) {
 		return ErrMatureProviderValidation
 	}
+	if in.MaxConcurrency != nil && (*in.MaxConcurrency < 0 || *in.MaxConcurrency > 1000000) {
+		return ErrMatureProviderValidation
+	}
 	if in.AuthMode == "" {
 		in.AuthMode = "token"
 	}
-	if in.AuthMode != "token" && in.AuthMode != "password" {
+	if in.AuthMode != "token" && in.AuthMode != "password" && in.AuthMode != MatureProviderAuthModeKeyProbe && in.AuthMode != MatureProviderAuthModeKey {
+		return ErrMatureProviderValidation
+	}
+	// key_probe derives its balance from Sub2API member accounts' probe
+	// snapshots; it is meaningless for New-API upstreams, whose group billing
+	// snapshots are not wallet balances.
+	if in.AuthMode == MatureProviderAuthModeKeyProbe && in.SiteType != "" && in.SiteType != "sub2api" {
 		return ErrMatureProviderValidation
 	}
 	in.Account, in.UserID = strings.TrimSpace(in.Account), strings.TrimSpace(in.UserID)
@@ -127,8 +156,27 @@ func ValidateMatureProviderInput(in *MatureProviderInput) error {
 		return ErrMatureProviderValidation
 	}
 	in.Name, in.Notes = strings.TrimSpace(in.Name), strings.TrimSpace(in.Notes)
-	if in.Name == "" || len(in.Name) > 120 || len(in.Notes) > 1000 || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 {
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 120 || utf8.RuneCountInString(in.Notes) > 1000 || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 {
 		return ErrMatureProviderValidation
+	}
+	for _, n := range []*float64{in.CostMultiplier, in.LowBalanceThreshold} {
+		if n != nil && (math.IsNaN(*n) || math.IsInf(*n, 0) || *n < 0 || *n > 1e9) {
+			return ErrMatureProviderValidation
+		}
+	}
+	if in.AuthMode == MatureProviderAuthModeKey {
+		if in.SiteType != "" && in.SiteType != "sub2api" && in.SiteType != "newapi" && in.SiteType != "other" {
+			return ErrMatureProviderValidation
+		}
+		if in.Account != "" || in.UserID != "" || in.Password != "" || in.AccessToken != "" || in.RefreshToken != "" || in.TokenType != "" {
+			return ErrMatureProviderValidation
+		}
+		root, err := ProviderSiteRoot(in.BaseURL)
+		if err != nil {
+			return ErrMatureProviderValidation
+		}
+		in.BaseURL = root
+		return nil
 	}
 	if in.SiteType != "sub2api" && in.SiteType != "newapi" {
 		return ErrMatureProviderValidation
@@ -143,11 +191,6 @@ func ValidateMatureProviderInput(in *MatureProviderInput) error {
 	}
 	if ip := net.ParseIP(host); ip != nil && (isPrivateIP(ip) || !ip.IsGlobalUnicast()) {
 		return ErrMatureProviderValidation
-	}
-	for _, n := range []*float64{in.CostMultiplier, in.LowBalanceThreshold} {
-		if n != nil && (math.IsNaN(*n) || math.IsInf(*n, 0) || *n < 0 || *n > 1e9) {
-			return ErrMatureProviderValidation
-		}
 	}
 	in.BaseURL = strings.TrimRight(u.String(), "/")
 	return nil

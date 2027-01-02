@@ -1727,7 +1727,7 @@ func buildSchedulerMetadataAccount(account service.Account) service.Account {
 		Credentials:             filterSchedulerCredentials(account.Credentials),
 		Extra:                   filterSchedulerExtra(account.Extra),
 	}
-	if account.RequireInitialProxy() {
+	if account.RequiresFixedEgress() {
 		metadata.ProxyID = account.ProxyID
 		if account.Proxy != nil {
 			proxy := *account.Proxy
@@ -1881,6 +1881,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 	keys := append([]string{}, service.UpstreamPoolManagedKeys...)
 	keys = append(keys, []string{
 		service.UpstreamCostGuardStateExtraKey,
+		service.ProviderHoldExtraKey,
 		service.OAuthDegradationActionExtraKey,
 		// ExcelBPS 协议与 403 自愈：元数据投影必须保留，否则候选过滤与恢复判定失效。
 		"openai_excel_bps",
@@ -1946,6 +1947,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_ws_enabled",
 		"openai_ws_force_http",
 		"openai_responses_mode",
+		service.AccountExtraUpstreamRoutes,
 		"openai_azure_response_headers",
 		"openai_responses_supported",
 		"deepseek_tools_supported", "deepseek_tools_mode",
@@ -1978,6 +1980,7 @@ func filterSchedulerExtra(extra map[string]any) map[string]any {
 		"openai_excel_bps_models",
 		"openai_passthrough_model_filter",
 		service.CodexVideoReadBridgeExtraKey, service.CodexVideoReadBridgeLegacyExtraKey, service.CodexVideoReadAudioExtraKey,
+		service.OpenAIAudioInputDisabledExtraKey,
 		service.AccountExtraOpenAIImageSizeTiers,
 		// ollama_cloud 空 mapping 的出站白名单必须进投影：候选过滤的
 		// Account.IsModelSupported 以它为白名单（无清单即 deny-all）。

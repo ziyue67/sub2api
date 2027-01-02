@@ -143,7 +143,7 @@ func (l *OpenAIWSIngressLease) Release() {
 		if l.refreshDone != nil {
 			<-l.refreshDone
 		}
-		if l.cache == nil || l.apiKeyID <= 0 || l.leaseID == "" {
+		if l.cache == nil || l.apiKeyID == 0 || l.leaseID == "" {
 			return
 		}
 		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), openAIWSIngressLeaseOperationTO)
@@ -260,6 +260,7 @@ const (
 type ConcurrencyService struct {
 	cache                ConcurrencyCache
 	upstreamPoolAccounts UpstreamPoolAccountReader
+	providerLimits       *providerLimits
 	performancePauses    PerformancePauseReader
 
 	accountLoadCacheTTL atomic.Int64
@@ -300,10 +301,25 @@ func NewConcurrencyService(cache ConcurrencyCache) *ConcurrencyService {
 // AcquireOpenAIWSIngressLease atomically reserves one live ingress connection
 // for an API key. A non-positive limit explicitly disables this protection.
 func (s *ConcurrencyService) AcquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int) (*OpenAIWSIngressLease, bool, error) {
+	if apiKeyID < 0 {
+		apiKeyID = 0
+	}
+	return s.acquireOpenAIWSIngressLease(ctx, apiKeyID, maxConnections)
+}
+
+// User leases occupy a disjoint cache namespace. Public callers always pass positive IDs.
+func (s *ConcurrencyService) AcquireOpenAIWSUserIngressLease(ctx context.Context, userID int64, maxConnections int) (*OpenAIWSIngressLease, bool, error) {
+	if userID < 0 {
+		userID = 0
+	}
+	return s.acquireOpenAIWSIngressLease(ctx, -userID, maxConnections)
+}
+
+func (s *ConcurrencyService) acquireOpenAIWSIngressLease(ctx context.Context, apiKeyID int64, maxConnections int) (*OpenAIWSIngressLease, bool, error) {
 	if maxConnections <= 0 {
 		return nil, true, nil
 	}
-	if s == nil || s.cache == nil || apiKeyID <= 0 {
+	if s == nil || s.cache == nil || apiKeyID == 0 {
 		return nil, false, errors.New("openai websocket ingress lease cache is unavailable")
 	}
 	cache, ok := s.cache.(OpenAIWSIngressLeaseCache)
@@ -476,7 +492,7 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 			return nil, err
 		}
 		if current, exists := runtime[accountID]; exists {
-			if current.Paused {
+			if current.Paused || current.ProviderHeld {
 				return &AcquireResult{Acquired: false}, nil
 			}
 			if current.Concurrency > 0 && (maxConcurrency <= 0 || current.Concurrency < maxConcurrency) {
@@ -496,7 +512,7 @@ func (s *ConcurrencyService) AcquireAccountSlot(ctx context.Context, accountID i
 		}, nil
 	}
 	// Runtime checks above must not hold a second database connection.
-	return s.acquireAfterRuntimeChecks(ctx, accountID, maxConcurrency)
+	return s.acquireWithinProvider(ctx, accountID, maxConcurrency)
 }
 
 func (s *ConcurrencyService) acquireIndependentAccountSlot(ctx context.Context, accountID int64, maxConcurrency int) (*AcquireResult, error) {
@@ -1134,7 +1150,12 @@ func (s *ConcurrencyService) fetchAccountsLoadBatch(ctx context.Context, account
 	}
 	redisCtx, cancel := context.WithTimeout(baseCtx, accountLoadBatchFetchTimeout)
 	defer cancel()
-	return s.cache.GetAccountsLoadBatch(redisCtx, accounts)
+	loads, err := s.cache.GetAccountsLoadBatch(redisCtx, accounts)
+	if err != nil {
+		return nil, err
+	}
+	s.raiseLoadsToProvider(redisCtx, loads)
+	return loads, nil
 }
 
 func (s *ConcurrencyService) getCachedAccountLoadBatch(key string, now time.Time) (map[int64]*AccountLoadInfo, bool) {

@@ -4,10 +4,11 @@
  */
 
 import { defineStore } from 'pinia'
-import { ref, computed, readonly, watch } from 'vue'
+import { ref, computed, readonly, watch, onScopeDispose } from 'vue'
 import {setViewCacheScope} from '@/utils/viewCache'
 import {useTeamsStore} from '@/stores/teams'
 import { authAPI, isTotp2FARequired, passkeyAPI, type LoginResponse } from '@/api'
+import { removeLoginState, storedLoginFor, watchSessionResume } from '@/api/sessionLifecycle'
 import { getStoredUserID } from '@/api/tokenRefresh'
 import type {
   User,
@@ -99,8 +100,6 @@ export const useAuthStore = defineStore('auth', () => {
   const pendingAuthSession = ref<PendingAuthSessionSummary | null>(null)
   let refreshIntervalId: ReturnType<typeof setInterval> | null = null
   let tokenRefreshTimeoutId: ReturnType<typeof setTimeout> | null = null
-  let authSessionVersion = 0
-  let authSessionGeneration = 0
   // Profile reads from the timer, dashboard and payments can finish out of order.
   // Token rotation keeps the session, while login, restoration and logout replace it.
   let sessionVersion = 0
@@ -124,10 +123,6 @@ export const useAuthStore = defineStore('auth', () => {
   const isSimpleMode = computed(() => runMode.value === 'simple')
   const hasPendingAuthSession = computed(() => pendingAuthSession.value !== null)
 
-  function invalidateAuthSession(): void {
-    authSessionVersion += 1
-  }
-
   // ==================== Actions ====================
 
   /**
@@ -136,7 +131,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Also starts auto-refresh and immediately fetches latest user data
    */
   function checkAuth(): void {
-    authSessionGeneration += 1
+    sessionVersion += 1
     const savedToken = localStorage.getItem(AUTH_TOKEN_KEY)
     const savedUser = localStorage.getItem(AUTH_USER_KEY)
     const savedRefreshToken = localStorage.getItem(REFRESH_TOKEN_KEY)
@@ -145,7 +140,6 @@ export const useAuthStore = defineStore('auth', () => {
 
     if (savedToken && savedUser) {
       try {
-        sessionVersion++
         token.value = savedToken
         user.value = JSON.parse(savedUser)
         refreshTokenValue.value = savedRefreshToken
@@ -181,9 +175,23 @@ export const useAuthStore = defineStore('auth', () => {
    * Start auto-refresh interval for user data
    * Refreshes user data every 60 seconds
    */
+  let stopResume: (() => void) | undefined
+  let refreshing = false
+  onScopeDispose(() => { stopAutoRefresh(); stopTokenRefresh() })
+
   function startAutoRefresh(): void {
     // Clear existing interval if any
     stopAutoRefresh()
+
+    stopResume = watchSessionResume(() => {
+      if (refreshing) return
+      const saved = storedLoginFor(user.value?.id)
+      if (!saved) return
+      token.value = saved.access
+      refreshTokenValue.value = saved.refresh
+      tokenExpiresAt.value = saved.expiresAt
+      scheduleTokenRefreshAt(saved.expiresAt)
+    })
 
     refreshIntervalId = setInterval(() => {
       if (token.value) {
@@ -198,6 +206,8 @@ export const useAuthStore = defineStore('auth', () => {
    * Stop auto-refresh interval
    */
   function stopAutoRefresh(): void {
+    stopResume?.()
+    stopResume = undefined
     if (refreshIntervalId) {
       clearInterval(refreshIntervalId)
       refreshIntervalId = null
@@ -249,11 +259,12 @@ export const useAuthStore = defineStore('auth', () => {
   async function performTokenRefresh(): Promise<void> {
     const refreshTokenSnapshot = refreshTokenValue.value
     const userIDSnapshot = user.value?.id
-    const sessionGeneration = authSessionGeneration
-    if (!refreshTokenSnapshot || userIDSnapshot == null) {
+    const sessionGeneration = sessionVersion
+    if (refreshing || !refreshTokenSnapshot || userIDSnapshot == null || getStoredUserID() !== userIDSnapshot) {
       return
     }
 
+    refreshing = true
     try {
       const response = await authAPI.refreshToken()
 
@@ -265,7 +276,7 @@ export const useAuthStore = defineStore('auth', () => {
         return
       }
       if (
-        authSessionGeneration !== sessionGeneration ||
+        sessionVersion !== sessionGeneration ||
         refreshTokenValue.value !== refreshTokenSnapshot ||
         user.value?.id !== userIDSnapshot ||
         storedUserID !== userIDSnapshot ||
@@ -283,7 +294,9 @@ export const useAuthStore = defineStore('auth', () => {
       scheduleTokenRefresh(response.expires_in, false)
     } catch (error) {
       console.error('Token refresh failed:', error)
-      // Don't clear auth here - the interceptor will handle 401 errors
+      // Preserve the session for a later online event.
+    } finally {
+      refreshing = false
     }
   }
 
@@ -357,8 +370,6 @@ export const useAuthStore = defineStore('auth', () => {
    * Internal helper function
    */
   function setAuthFromResponse(response: AuthResponse): void {
-    invalidateAuthSession()
-    authSessionGeneration += 1
     sessionVersion++
     // Store token and user
     token.value = response.access_token
@@ -418,11 +429,9 @@ export const useAuthStore = defineStore('auth', () => {
    * @param newToken - 后端签发的 JWT access token
    */
   async function setToken(newToken: string): Promise<User> {
-    authSessionGeneration += 1
     const session = ++sessionVersion
     // Clear any previous state first (avoid mixing sessions)
     // Note: Don't clear localStorage here as OAuth callback may have set refresh_token
-    invalidateAuthSession()
     stopAutoRefresh()
     stopTokenRefresh()
     token.value = null
@@ -483,7 +492,8 @@ export const useAuthStore = defineStore('auth', () => {
    * Clears all authentication state and persisted data
    */
   async function logout(): Promise<void> {
-    authSessionGeneration += 1
+    const generation = ++sessionVersion
+    const access = localStorage.getItem(AUTH_TOKEN_KEY)
     stopAutoRefresh()
     stopTokenRefresh()
     try {
@@ -493,8 +503,8 @@ export const useAuthStore = defineStore('auth', () => {
       // 服务端吊销失败（网络/5xx/超时）不应阻止本地登出，否则用户点了退出仍处于登录态。
       console.warn('Logout API call failed, clearing local session anyway', err)
     } finally {
-      // Always clear local state (tokens, user data, refresh timers)
-      clearAuth()
+      const current = localStorage.getItem(AUTH_TOKEN_KEY)
+      if (generation === sessionVersion) clearAuth({ keepStorage: !!current && current !== access })
     }
   }
 
@@ -556,9 +566,7 @@ export const useAuthStore = defineStore('auth', () => {
    * Clear all authentication state
    * Internal helper function
    */
-  function clearAuth(options?: { preservePendingAuthSession?: boolean }): void {
-    invalidateAuthSession()
-    authSessionGeneration += 1
+  function clearAuth(options?: { preservePendingAuthSession?: boolean; keepStorage?: boolean }): void {
     sessionVersion++
     // Stop auto-refresh
     stopAutoRefresh()
@@ -569,10 +577,11 @@ export const useAuthStore = defineStore('auth', () => {
     refreshTokenValue.value = null
     tokenExpiresAt.value = null
     user.value = null
-    localStorage.removeItem(AUTH_TOKEN_KEY)
-    localStorage.removeItem(AUTH_USER_KEY)
-    localStorage.removeItem(REFRESH_TOKEN_KEY)
-    localStorage.removeItem(TOKEN_EXPIRES_AT_KEY)
+    if (options?.keepStorage) {
+      pendingAuthSession.value = null
+      return
+    }
+    removeLoginState()
 
     if (options?.preservePendingAuthSession) {
       pendingAuthSession.value = getPersistedPendingAuthSession()

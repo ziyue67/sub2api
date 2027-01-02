@@ -102,7 +102,10 @@ const messages: Record<string, string> = {
   'keys.total': 'Last 30 days',
   'keys.selectedPeriod': 'Selected period',
   'keys.quota': 'Quota',
+  'keys.dailyResetIn': 'Resets in {time}',
 }
+
+vi.mock('@/api/client', () => ({ apiClient: { get: vi.fn().mockResolvedValue({ data: { enabled: false } }) } }))
 
 vi.mock('@/api', () => ({
   keysAPI: {
@@ -226,6 +229,7 @@ const DataTableStub = {
           <slot name="cell-id" :value="row.id" :row="row" />
         </div>
         <slot name="cell-key" :value="row.key" :row="row" />
+        <slot name="cell-status" :value="row.status" :row="row" />
         <slot name="cell-name" :value="row.name" :row="row" />
         <div data-test="key-group"><slot name="cell-group" :row="row" /></div>
         <slot name="cell-actions" :row="row" />
@@ -302,7 +306,6 @@ const mountView = async (realTable = false, realDatePicker = false) => {
         UseKeyModal: true,
         BulkEditKeysModal: true,
         ApiKeyModelPolicyDialog: true,
-        EndpointPopover: true,
         GroupBadge: realTable ? false : {
           name: 'GroupBadge',
           props: ['name', 'rateMultiplier', 'userRateMultiplier'],
@@ -395,6 +398,27 @@ describe('user KeysView column settings', () => {
     isCurrentStep.mockReturnValue(false)
   })
 
+  it('shows and copies the current origin for a branded subsite with no configured API base', async () => {
+    getPublicSettings.mockResolvedValue({ subsite_id: 7, api_base_url: '', custom_endpoints: [] })
+    const wrapper = await mountView()
+    const address = wrapper.get('code[role="button"]')
+    expect(address.text()).toBe(window.location.origin)
+    await address.trigger('click')
+    expect(copyToClipboard).toHaveBeenCalledWith(window.location.origin, 'keys.endpoints.copied')
+  })
+
+  it('keeps main-site endpoint visibility and custom addresses unchanged', async () => {
+    expect((await mountView()).find('code[role="button"]').exists()).toBe(false)
+    getPublicSettings.mockResolvedValue({
+      api_base_url: 'https://api.example.test/gateway',
+      custom_endpoints: [{ name: 'Backup', endpoint: 'https://backup.example.test' }]
+    })
+    const wrapper = await mountView()
+    expect(wrapper.findAll('code[role="button"]').map(item => item.text())).toEqual([
+      'https://api.example.test/gateway', 'https://backup.example.test'
+    ])
+  })
+
   it('returns from the existing create form to the hub with only the created ID', async () => {
     connectNavigation.query = { create: '1', returnTo: 'connect' }
     getAvailableGroups.mockResolvedValue([{ id: 1, name: 'Setup', platform: 'openai' }])
@@ -439,6 +463,25 @@ describe('user KeysView column settings', () => {
     expect(url.searchParams.get('responses')).toBe('https://gateway.example/relay/v1')
     expect(showInfo).toHaveBeenCalledWith('keys.magpieImport.openHelp', 6500)
     expect(showError).not.toHaveBeenCalled()
+  })
+
+  it('waits for group metadata before importing a mixed key into Magpie', async () => {
+    const pending = deferred<Group[]>()
+    getAvailableGroups.mockReturnValue(pending.promise)
+    const group = { id: 9, platform: 'openai' } as Group
+    setKeys({ ...createApiKey(), group_id: 9, group_ids: [9, 10], group })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const wrapper = await mountView()
+    const button = wrapper.get('[data-testid="magpie-import-button"]')
+    expect(button.attributes('disabled')).toBeDefined()
+    pending.resolve([group, { id: 10, platform: 'antigravity' } as Group])
+    await flushPromises()
+    expect(button.attributes('disabled')).toBeUndefined()
+    await button.trigger('click')
+    const query = new URL(String(open.mock.calls[0][0])).searchParams
+    expect(query.get('chat')).toBe(window.location.origin + '/v1')
+    expect(query.get('gemini')).toBe(window.location.origin + '/v1beta')
+    expect(query.has('catalog')).toBe(false)
   })
 
   it('waits for API address settings before allowing the handoff', async () => {
@@ -591,6 +634,142 @@ describe('user KeysView column settings', () => {
     expect(updateKey.mock.calls[0][1]).not.toHaveProperty('model_mapping')
     expect(updateKey.mock.calls[0][1]).not.toHaveProperty('reasoning_effort')
     expect(updateKey.mock.calls[0][1]).not.toHaveProperty('allow_long_context')
+  })
+
+  it('creates a daily-only key with the rate switch off', async () => {
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'Create API Key').trigger('click')
+    await wrapper.get('[data-tour="key-form-name"]').setValue('daily')
+    wrapper.getComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 42)
+    await wrapper.get('#key-daily-quota').setValue('10.25')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+    expect(createKey.mock.calls[0][7]).toEqual({ rate_limit_5h: 0, rate_limit_1d: 10.25, rate_limit_7d: 0 })
+    wrapper.unmount()
+  })
+
+  it('keeps daily spending independent when disabling 5h and 7d or resetting their usage', async () => {
+    const key = { ...createApiKey(), group_id: 1, rate_limit_1d: 10, usage_1d: 8, rate_limit_5h: 4, rate_limit_7d: 50 }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1 })
+    updateKey.mockResolvedValueOnce(key)
+    const wrapper = await mountView()
+    expect(wrapper.get('.key-quota-values').classes()).toContain('text-yellow-500')
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await getButtonByText(wrapper, 'keys.resetRateLimitUsage').trigger('click')
+    wrapper.findAllComponents({ name: 'ConfirmDialog' })
+      .find(dialog => dialog.props('title') === 'keys.resetRateLimitTitle')!.vm.$emit('confirm')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(key.id, { reset_rate_limit_usage: true })
+    await wrapper.get('[data-test="toggle-rate-limit"]').trigger('click')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+    expect(updateKey).toHaveBeenLastCalledWith(key.id, expect.objectContaining({
+      rate_limit_5h: 0, rate_limit_1d: 10, rate_limit_7d: 0
+    }))
+    wrapper.unmount()
+  })
+
+  it('resets only today after confirmation and preserves unsaved daily limit edits', async () => {
+    const key = { ...createApiKey(), group_id: 1, quota: 100, quota_used: 65, rate_limit_1d: 10, usage_1d: 10 }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1 })
+    updateKey.mockResolvedValueOnce({ ...key, usage_1d: 0 })
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('keys.dailyExhausted')
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    expect(wrapper.text()).not.toContain('keys.rateLimit5h')
+    await wrapper.get('#key-daily-quota').setValue('15')
+    await wrapper.get('[data-test="reset-daily"]').trigger('click')
+    expect(updateKey).not.toHaveBeenCalled()
+    const confirmation = wrapper.findAllComponents({ name: 'ConfirmDialog' })
+      .find(dialog => dialog.props('title') === 'keys.resetDaily')!
+    expect(confirmation.props('show')).toBe(true)
+    confirmation.vm.$emit('confirm')
+    await flushPromises()
+    expect(updateKey).toHaveBeenCalledWith(key.id, { reset_daily_quota: true })
+    expect(wrapper.text()).not.toContain('keys.dailyExhausted')
+    expect(wrapper.getComponent({ name: 'DataTable' }).props('data')[0]).toMatchObject({ usage_1d: 0, quota_used: 65 })
+    expect((wrapper.get('#key-daily-quota').element as HTMLInputElement).value).toBe('15')
+    await wrapper.get('#key-daily-quota').setValue('')
+    await wrapper.get('#key-form').trigger('submit')
+    await flushPromises()
+    expect(updateKey).toHaveBeenLastCalledWith(key.id, expect.objectContaining({ rate_limit_1d: 0, quota: 100 }))
+    wrapper.unmount()
+  })
+
+  it('refreshes spending and both quotas together every five seconds without touching edits', async () => {
+    const key = { ...createApiKey(), quota: 100, quota_used: 12, rate_limit_1d: 10, usage_1d: 1 }
+    setKeys(key)
+    const wrapper = await mountView()
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await wrapper.get('#key-daily-quota').setValue('20')
+    getDashboardApiKeysUsage.mockResolvedValue({
+      stats: { 1: { api_key_id: 1, today_actual_cost: 19, total_actual_cost: 88 } },
+      quotas: { 1: { ...key, quota_used: 21, usage_1d: 10 } },
+    })
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(2)
+    expect(getConcurrency).toHaveBeenCalledTimes(2)
+    const cell = wrapper.get('.key-usage-cell').text()
+    for (const amount of ['$19.0000', '$88.0000', '$21.00', '$10.00']) expect(cell).toContain(amount)
+    expect(wrapper.text()).toContain('keys.dailyExhausted')
+    expect((wrapper.get('#key-daily-quota').element as HTMLInputElement).value).toBe('20')
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    wrapper.unmount()
+  })
+
+  it('skips overlapping requests, pauses while hidden and discards late usage after resuming', async () => {
+    setKeys(createApiKey())
+    const wrapper = await mountView()
+    const slow = deferred<unknown>()
+    getDashboardApiKeysUsage.mockReturnValueOnce(slow.promise)
+    await vi.advanceTimersByTimeAsync(15000)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(2)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(getDashboardApiKeysUsage.mock.lastCall?.[1].signal.aborted).toBe(true)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(2)
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(3)
+    slow.resolve({ stats: { 1: { today_actual_cost: 999 } } })
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('$999')
+    wrapper.unmount()
+  })
+
+  it('rolls the default 30-day range forward while the tab stays open', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 11, 31, 23, 59, 58))
+    setKeys(createApiKey())
+    const wrapper = await mountView()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(getDashboardApiKeysUsage).toHaveBeenLastCalledWith([1], expect.objectContaining({
+      start_date: '2026-12-03', end_date: '2027-01-01',
+    }))
+    wrapper.unmount()
+  })
+
+  it('refreshes at Beijing midnight without overriding inactive status', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(new Date('2026-12-24T15:59:59Z'))
+    const key = { ...createApiKey(), status: 'inactive' as const, rate_limit_1d: 10, usage_1d: 10 }
+    listKeys.mockResolvedValueOnce({ items: [key], total: 1 })
+    getDashboardApiKeysUsage.mockResolvedValueOnce({ stats: {} })
+      .mockResolvedValueOnce({ stats: {}, quotas: { 1: { ...key, usage_1d: 0 } } })
+    const wrapper = await mountView()
+    expect(wrapper.text()).toContain('00:00:01')
+    expect(wrapper.text()).not.toContain('keys.dailyExhausted')
+    await vi.advanceTimersByTimeAsync(1000)
+    await flushPromises()
+    expect(listKeys).toHaveBeenCalledTimes(1)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(2)
+    expect(wrapper.get('.key-quota-values').text()).toContain('$0.00')
+    wrapper.unmount()
   })
 
   it.each([
@@ -1153,7 +1332,7 @@ describe('user KeysView column settings', () => {
     expect(text).not.toContain('Full')
   })
 
-  it('polls after completion without reloading the list, usage, row order or modal input', async () => {
+  it('polls usage independently of slow concurrency without reloading rows or modal input', async () => {
     setKeys({ ...createApiKey(), concurrency_limit: 1 })
     const wrapper = await mountView()
     await getButtonByText(wrapper, 'common.edit').trigger('click')
@@ -1170,7 +1349,7 @@ describe('user KeysView column settings', () => {
     expect(wrapper.get('#key-queue-policy').text()).toContain('4 waiting requests')
     expect((wrapper.get('#key-concurrency-limit').element as HTMLInputElement).value).toBe('6')
     expect(listKeys).toHaveBeenCalledTimes(1)
-    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(1)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(5)
     await vi.advanceTimersByTimeAsync(4999)
     expect(getConcurrency).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
@@ -1311,6 +1490,29 @@ describe('user KeysView column settings', () => {
     }
     expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(1)
     expect(showError).toHaveBeenCalledWith('keys.invalidUsageDateRange')
+  })
+
+  it('shares the daily notice between quota rows and the form without reviving other notices', async () => {
+    auth.isAdmin = true
+    const storage = 'sub2api:new-feature-notices:v1:41'
+    localStorage.setItem(storage, JSON.stringify([NEW_FEATURE_NOTICES.apiKeyModelPolicy]))
+    setKeys({ ...createApiKey(), rate_limit_1d: 10 })
+    const wrapper = await mountView()
+    const row = '.key-usage-cell [data-testid="new-feature-badge"]'
+    const field = '[data-test="daily-quota-field"] [data-testid="new-feature-badge"]'
+    expect(wrapper.find(row).exists()).toBe(true)
+    await getButtonByText(wrapper, 'common.edit').trigger('click')
+    await wrapper.get(field).trigger('click')
+    expect(wrapper.find(row).exists()).toBe(false)
+    expect(wrapper.find(field).exists()).toBe(false)
+    wrapper.unmount()
+    const reloaded = await mountView()
+    expect(reloaded.find(row).exists()).toBe(false)
+    expect(reloaded.find('[data-test="key-usage-date-range"] [data-testid="new-feature-badge"]').exists()).toBe(true)
+    expect(JSON.parse(localStorage.getItem(storage) ?? '[]')).toEqual([
+      NEW_FEATURE_NOTICES.apiKeyModelPolicy, NEW_FEATURE_NOTICES.apiKeyDailyQuota,
+    ])
+    reloaded.unmount()
   })
 
   it('persists the admin date-range notice dismissal while older notices stay dismissed', async () => {
@@ -1459,7 +1661,7 @@ describe('user KeysView column settings', () => {
     expect(wrapper.findComponent({ name: 'SearchInput' }).props('modelValue')).toBe('target')
     expect(wrapper.findComponent({ name: 'DataTable' }).props('data').map((key: ApiKey) => key.id)).toEqual([2, 3])
     expect(listKeys).toHaveBeenCalledTimes(2)
-    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(2)
+    expect(getDashboardApiKeysUsage).toHaveBeenCalledTimes(3)
     const rows = wrapper.findAll('[data-test="current-concurrency"]')
     expect(rows[0].text()).toContain('Concurrency 1 / 1')
     expect(rows[1].text()).toContain('Concurrency 8 / 1')

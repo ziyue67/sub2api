@@ -15,7 +15,7 @@ type publicAnnouncementRepo struct {
 	records []Announcement
 }
 
-func (r *publicAnnouncementRepo) ListActive(context.Context, time.Time) ([]Announcement, error) {
+func (r *publicAnnouncementRepo) ListActive(context.Context, time.Time, *int64) ([]Announcement, error) {
 	return r.records, nil
 }
 
@@ -45,6 +45,16 @@ func TestAnnouncementPublicVisibility(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, got, 1)
 	require.Equal(t, p.Pages, got[0].Pages)
+	siteCtx := WithSubsiteTenant(context.Background(), &Subsite{ID: 7, Status: "active"})
+	forSite, err := NewAnnouncementService(repo, nil, nil, nil).ListPublic(siteCtx)
+	require.NoError(t, err)
+	require.Empty(t, forSite)
+	shared := a
+	shared.Targeting.IncludeSubsites = true
+	repo.records = append(repo.records, shared)
+	forSite, err = NewAnnouncementService(repo, nil, nil, nil).ListPublic(siteCtx)
+	require.NoError(t, err)
+	require.Equal(t, got, forSite)
 	b, err := json.Marshal(got)
 	require.NoError(t, err)
 	for _, key := range []string{"targeting", "any_of", "created_by", "public_only", "read_at"} {

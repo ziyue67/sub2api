@@ -37,7 +37,13 @@ func (s *BillingService) CalculateTokenCostForRequest(req TokenCostRequest) (*Co
 	if req.ReasoningEffort != "" {
 		return s.CalculateCostUnified(s.tokenCostInput(req, resolved))
 	}
-	return s.CalculateCost(req.Model, req.Tokens, req.RateMultiplier)
+	if pricing, err := s.getModelPricingAt(req.Model, req.PricingAt); err == nil && pricing.operatorRule != nil {
+		// Price rules also look at the time, the service tier and the request.
+		input := s.tokenCostInput(req, nil)
+		input.Resolver = nil
+		return s.CalculateCostUnified(input)
+	}
+	return s.CalculateCostUnified(CostInput{Ctx: req.Ctx, Model: req.Model, Tokens: req.Tokens, RateMultiplier: req.RateMultiplier})
 }
 
 func (s *BillingService) tokenCostInput(req TokenCostRequest, resolved *ResolvedPricing) CostInput {

@@ -15,18 +15,25 @@ export function defaultSiteKnowledgeConfig(): QQSiteKnowledgeConfig {
   return { enabled: false, content: '' }
 }
 export interface QQGroupAdmin { app_id: string; group_id: string; member_id: string; nickname: string }
+export interface QQPosterFingerprint { hash: string; note: string; created_at: string }
+export interface QQAdModerationConfig {
+  enabled: boolean; text_enabled: boolean; price_enabled: boolean; link_enabled: boolean; contact_enabled: boolean; vision_enabled: boolean; vision_min_confidence: number; fingerprint_enabled: boolean; new_member_enabled: boolean
+  strict_new_member_images: boolean; notify: boolean; notification_locale: 'zh' | 'en'; threshold: number; keywords: string[]
+  fingerprints: QQPosterFingerprint[]; fingerprint_distance: number; new_member_minutes: number; new_member_messages: number
+}
 export interface QQModerationConfig {
   inherit_groups?: boolean; enabled: boolean; groups: string[]; repeat_window_seconds: number; repeat_count: number
   burst_window_seconds: number; burst_count: number; mute_minutes: number
   repeat_offense_minutes: number; escalated_mute_minutes: number
   report_enabled: boolean; report_mute_minutes: number
   exemptions: { group_id: string; member_id: string; nickname?: string }[]
+  ad: QQAdModerationConfig
 }
 export function defaultModerationConfig(): QQModerationConfig {
   return { enabled: false, groups: [], repeat_window_seconds: 15, repeat_count: 4,
     burst_window_seconds: 10, burst_count: 10, mute_minutes: 5,
     repeat_offense_minutes: 30, escalated_mute_minutes: 30,
-    report_enabled: false, report_mute_minutes: 5, exemptions: [] }
+    report_enabled: false, report_mute_minutes: 5, exemptions: [], ad: { enabled: false, text_enabled: true, price_enabled: true, link_enabled: true, contact_enabled: true, vision_enabled: true, vision_min_confidence: 0.95, fingerprint_enabled: true, new_member_enabled: true, strict_new_member_images: false, notify: true, notification_locale: 'zh', threshold: 2, keywords: ["不降智", "原生", "官转", "批发", "渠道价", "速刷", "招代理", "开号", "货源"], fingerprints: [], fingerprint_distance: 6, new_member_minutes: 30, new_member_messages: 3 } }
 }
 export interface QQModerationRecord {
   id: string; group_id: string; member_id: string; reason: string; mute_seconds: number
@@ -54,9 +61,10 @@ export function defaultHealthNotificationConfig(): QQHealthNotificationConfig {
 }
 export interface QQGroupPolicy {
   disable_autonomous?: boolean; disable_moderation?: boolean; group_id: string; label: string; disable_chat: boolean; disable_images: boolean
-  disable_activities: boolean; disable_notifications: boolean; chat_daily_limit: number | null; image_daily_limit: number | null
+  disable_activities: boolean; disable_notifications: boolean; disable_help?: boolean; chat_daily_limit: number | null; image_daily_limit: number | null
 }
 export interface QQBotConfig {
+  tickets: Record<"enabled" | "create" | "reply" | "list" | "recall_created" | "sensitive" | "recall" | "guide", boolean>
   setup_warning?: string
   _version?: string
   notification_quiet_hours?: { enabled: boolean; start_hour: number; end_hour: number }
@@ -73,11 +81,13 @@ export interface QQBotConfig {
   health_notifications?: QQHealthNotificationConfig
   autonomous?: QQAutonomousConfig
   enabled: boolean; app_id: string; app_secret: string; app_secret_set: boolean; sandbox: boolean
+  site_public_url?: string
   allowed_groups: string[]; base_url: string; api_key: string; api_key_set: boolean
   custom_commands: QQBotCustomCommand[]
   site_knowledge?: QQSiteKnowledgeConfig
   group_admins?: QQGroupAdmin[]
   price_notifications?: { enabled: boolean; scheduled: boolean; mention_all?: boolean; groups: string[] }
+  web_search_enabled: boolean; web_search_model: string; web_search_daily_limit: number
   chat_model: string; chat_protocol: 'chat_completions' | 'responses'
   image_enabled: boolean; image_base_url: string; image_api_key: string; image_api_key_set: boolean
   image_model: string; image_size: string; system_prompt: string; max_output_tokens: number

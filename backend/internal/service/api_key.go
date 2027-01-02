@@ -22,13 +22,37 @@ const (
 	RateLimitWindow7d = 7 * 24 * time.Hour
 )
 
-// IsWindowExpired returns true if the window starting at windowStart has exceeded the given duration.
+var apiKeyBeijing = time.FixedZone("UTC+08:00", 8*60*60)
+
+// APIKeyDayStart anchors key budgets to Beijing midnight in every region.
+func APIKeyDayStart(t time.Time) time.Time {
+	local := t.In(apiKeyBeijing)
+	return time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, apiKeyBeijing)
+}
+
+// NextAPIKeyDailyReset also works for unused keys.
+func NextAPIKeyDailyReset(t time.Time) time.Time {
+	return APIKeyDayStart(t).Add(RateLimitWindow1d)
+}
+
+// IsWindowExpired uses calendar days for daily key budgets and elapsed time otherwise.
 // A nil windowStart is treated as expired — no initialized window means any accumulated usage is stale.
 func IsWindowExpired(windowStart *time.Time, duration time.Duration) bool {
-	return windowStart == nil || time.Since(*windowStart) >= duration
+	return windowExpiredAt(windowStart, duration, time.Now())
+}
+
+func windowExpiredAt(windowStart *time.Time, duration time.Duration, now time.Time) bool {
+	if windowStart == nil {
+		return true
+	}
+	if duration == RateLimitWindow1d {
+		return windowStart.Before(APIKeyDayStart(now))
+	}
+	return now.Sub(*windowStart) >= duration
 }
 
 type APIKey struct {
+	QuotaEpoch     *int64 `json:"-"`
 	FundingLeaseID string `json:"-"` // Request-local asynchronous settlement handoff.
 	TeamID         *int64
 	Team           *Team
@@ -67,6 +91,7 @@ type APIKey struct {
 	UpdatedAt           time.Time
 	User                *User
 	Group               *Group
+	UsageDiscount       *UsageDiscountGrant `json:"usage_discount,omitempty"`
 	CurrentConcurrency  int
 	ConcurrencyLimit    int // 0 = no additional limit
 
@@ -177,4 +202,10 @@ type APIKeyListFilters struct {
 	// Usage sort bounds are inclusive start / exclusive end, matching the usage column.
 	UsageStartTime time.Time
 	UsageEndTime   time.Time
+}
+
+// UsageDiscountGrant is the currently active personal usage discount.
+type UsageDiscountGrant struct {
+	Rate   float64   `json:"rate"`
+	EndsAt time.Time `json:"ends_at"`
 }

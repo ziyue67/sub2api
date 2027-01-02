@@ -49,12 +49,13 @@ type ModerationConfig struct {
 	RepeatOffenseMinutes int                   `json:"repeat_offense_minutes"`
 	EscalatedMuteMinutes int                   `json:"escalated_mute_minutes"`
 	Exemptions           []ModerationExemption `json:"exemptions"`
+	Ad                   AdModerationConfig    `json:"ad"`
 }
 
 func DefaultModerationConfig() ModerationConfig {
 	return ModerationConfig{Groups: []string{}, ReportMuteMinutes: 5, RepeatWindowSeconds: 15, RepeatCount: 4,
 		BurstWindowSeconds: 10, BurstCount: 10, MuteMinutes: 5, RepeatOffenseMinutes: 30,
-		EscalatedMuteMinutes: 30, Exemptions: []ModerationExemption{}}
+		EscalatedMuteMinutes: 30, Exemptions: []ModerationExemption{}, Ad: defaultAdModerationConfig()}
 }
 
 func validateModeration(c Config) error {
@@ -65,6 +66,9 @@ func validateModeration(c Config) error {
 	}
 	if m.MuteMinutes < 1 || m.MuteMinutes > 43200 || m.EscalatedMuteMinutes < m.MuteMinutes || m.EscalatedMuteMinutes > 43200 || m.RepeatOffenseMinutes < 1 || m.RepeatOffenseMinutes > 1440 {
 		return errors.New("禁言须为 1～43200 分钟，再犯禁言不能短于首次禁言，再犯窗口须为 1～1440 分钟")
+	}
+	if err := validateAdModeration(m.Ad); err != nil {
+		return err
 	}
 	if len(m.Groups) > 100 || len(m.Exemptions) > 100 || (m.Enabled && (c.AppID == "" || (len(m.Groups) == 0 && !m.InheritGroups))) {
 		return errors.New("请填写机器人 AppID 和消息治理群；群与白名单各最多 100 条")
@@ -127,6 +131,14 @@ func (c Config) moderationExempt(group, member string) bool {
 }
 
 func moderationPolicy(c Config) string {
+	// Learning another poster must not invalidate already queued recalls or mutes.
+	var manual []PosterFingerprint
+	for _, fp := range c.Moderation.Ad.Fingerprints {
+		if fp.Note != "ad_vision" {
+			manual = append(manual, fp)
+		}
+	}
+	c.Moderation.Ad.Fingerprints = manual
 	raw, _ := json.Marshal([]any{c.Enabled, c.AppID, c.Sandbox, c.AllowedGroups, c.Moderation, c.GroupAdmins, c.GroupPolicies})
 	mac := hmac.New(sha256.New, []byte(c.AppSecret))
 	_, _ = mac.Write(raw)
@@ -182,6 +194,9 @@ func moderationViolation(m ModerationConfig, messages []moderationMessage, hash 
 // Called before the ambient/chat routing gates. A separate durable queue lets
 // moderation run even with history and autonomous replies disabled.
 func (s *Service) moderateIncoming(ctx context.Context, snapshot Config, e Event) (bool, error) {
+	if blocked, handled, err := s.moderateAdvertisement(ctx, snapshot, e); handled || err != nil {
+		return blocked, err
+	}
 	if !snapshot.moderates(e.GroupID) || e.Author.Bot || e.Author.MemberRole != "member" || snapshot.moderationExempt(e.GroupID, e.Author.MemberID) {
 		return false, nil
 	}
@@ -248,7 +263,7 @@ func (s *Service) moderateIncoming(ctx context.Context, snapshot Config, e Event
 		err = tx.QueryRowContext(ctx, `SELECT blocked FROM qq_bot_moderation_events WHERE app_id=$1 AND sandbox=$2 AND group_id=$3 AND message_id=$4`, c.AppID, c.Sandbox, e.GroupID, e.ID).Scan(&blocked)
 		return blocked, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_moderation_members SET updated_at=$5 WHERE app_id=$1 AND sandbox=$2 AND group_id=$3 AND member_id=$4`, append(args, now)...); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_moderation_members SET updated_at=$5,first_seen_at=LEAST(first_seen_at,$5),message_count=message_count+1 WHERE app_id=$1 AND sandbox=$2 AND group_id=$3 AND member_id=$4`, append(args, now)...); err != nil {
 		return false, err
 	}
 	if cooldown.After(now) {
@@ -406,6 +421,8 @@ func (s *Service) runModeration(parent context.Context) {
 	allowed, expectedPolicy := c.moderates(group), moderationPolicy(c)
 	if report {
 		allowed, expectedPolicy = c.reportsSpam(group), spamReportPolicy(c)
+	} else if reason == "new_member_image" {
+		allowed, expectedPolicy = adOperationAuthorization(c, group, reason, allowed, expectedPolicy, policy)
 	}
 	if report {
 		if rejection := spamReportConfigReason(c, c, group, member); rejection != spamSourceOK {
@@ -491,6 +508,9 @@ func (s *Service) runModeration(parent context.Context) {
 		err = s.executeModerationOperation(requestCtx, c, id)
 	}
 	status, detail = "succeeded", ""
+	if err == nil && kind == "recall" {
+		s.offerArchive(archiveTask{App: c.AppID, Group: group, Message: message, Recall: true, At: time.Now()})
+	}
 	if err != nil {
 		if report {
 			status, detail = "unconfirmed", "spam_report_operation_unconfirmed：举报处罚请求或最终校验未能确认完成，结果未知，未自动重试；请管理员核查执行记录。"
@@ -556,7 +576,7 @@ func (s *Service) executeModerationOperation(ctx context.Context, previous Confi
 	if err != nil {
 		return err
 	}
-	if current.AppID != previous.AppID || current.AppSecret != previous.AppSecret || current.Sandbox != previous.Sandbox || !current.moderates(group) || current.moderationExempt(group, member) || policy != moderationPolicy(current) || !expires.After(time.Now()) {
+	if current.AppID != previous.AppID || current.AppSecret != previous.AppSecret || current.Sandbox != previous.Sandbox || !current.moderates(group) || current.moderationExempt(group, member) || policy != moderationPolicy(current) || !expires.After(time.Now()) || (kind == "notice" && !current.Moderation.Ad.Enabled) {
 		return errModerationRevoked
 	}
 	base := "/v2/groups/" + url.PathEscape(group)
@@ -566,6 +586,8 @@ func (s *Service) executeModerationOperation(ctx context.Context, previous Confi
 		_, err = s.qqRequestMethodWithToken(ctx, current, token, http.MethodPost, base+"/restrict_chat_setting", map[string]any{"members": []any{map[string]string{"op": "add", "member_openid": member, "mute_expire_at": until}}})
 	case "recall":
 		_, err = s.qqRequestMethodWithToken(ctx, current, token, http.MethodDelete, base+"/messages/"+url.PathEscape(message), nil)
+	case "notice":
+		err = s.executeAdvertisementNotice(ctx, current, group, member, message)
 	default:
 		return errModerationRevoked
 	}

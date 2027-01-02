@@ -1,7 +1,8 @@
 <template>
   <AppLayout>
-    <QQCommunityNav />
-    <div class="mx-auto max-w-4xl space-y-6">
+    <QQBotWorkspaceLayout>
+
+    <div class="space-y-6">
       <header class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="text-xl font-semibold">{{ t('qqbot.simple.setup') }}</h2><p class="mt-2 text-sm text-gray-500">{{ t('qqbot.simple.setupHelp') }}</p></div><RouterLink to="/admin/qqbot/config" class="btn btn-secondary">{{ t('qqbot.simple.advanced') }}</RouterLink></header>
       <ol class="grid grid-cols-2 gap-3 sm:grid-cols-4"><li v-for="(label, index) in steps" :key="label" class="rounded-xl border p-3 text-sm" :class="step === index ? 'border-primary-500 bg-primary-50 text-primary-800 dark:bg-primary-900/20 dark:text-primary-200' : 'dark:border-dark-700'"><span class="font-semibold">{{ index + 1 }}.</span> {{ t('qqbot.simple.' + label) }}</li></ol>
       <p v-if="error" role="alert" class="rounded-lg bg-red-50 p-4 text-red-700">{{ error }} <button type="button" :disabled="busy" class="underline" @click="reload">{{ t('qqbot.simple.reload') }}</button></p>
@@ -14,6 +15,7 @@
             <h2 class="text-lg font-semibold">{{ t('qqbot.simple.credentials') }}</h2>
             <label class="block">App ID<input v-model.trim="form.app_id" class="input" required maxlength="128" data-testid="setup-app-id" /></label>
             <label class="block">App Secret<input v-model="form.app_secret" type="password" autocomplete="new-password" class="input" :required="!form.app_secret_set" :placeholder="t(form.app_secret_set ? 'qqbot.secretStored' : 'qqbot.secretEmpty')" data-testid="setup-secret" /></label>
+            <QQBotSitePublicURL v-model="form.site_public_url" />
             <label class="flex items-center gap-2 text-sm"><input v-model="form.sandbox" type="checkbox" />{{ t('qqbot.sandbox') }}</label>
             <p class="text-sm text-gray-500">{{ t('qqbot.simple.callbackHelp') }}</p><code class="block break-all rounded bg-gray-50 p-3 text-sm dark:bg-dark-800">{{ webhookURL }}</code>
           </section>
@@ -50,10 +52,12 @@
         </fieldset>
       </form>
     </div>
+    </QQBotWorkspaceLayout>
   </AppLayout>
 </template>
 <script setup lang="ts">
-import QQCommunityNav from '@/components/admin/qqbot/QQCommunityNav.vue'
+import QQBotSitePublicURL from '@/components/admin/qqbot/QQBotSitePublicURL.vue'
+import QQBotWorkspaceLayout from '@/components/admin/qqbot/QQBotWorkspaceLayout.vue'
 import { computed, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import AppLayout from '@/components/layout/AppLayout.vue'

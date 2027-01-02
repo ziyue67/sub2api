@@ -269,6 +269,7 @@ type OpenAIForwardResult struct {
 	// Populated only by server-side asynchronous task settlement.
 	AgentPricing         *AgentBillingSnapshot `json:"-"`
 	AgentPricingCaptured bool                  `json:"-"`
+	PricingTask          *PricingTask          `json:"-"`
 	SLAExcluded          bool                  // A metered rejection must not become a successful SLA request.
 	AuthConnectionID     string
 	// RegionalMetered prevents the legacy asynchronous path from double charging.
@@ -345,6 +346,10 @@ type OpenAIForwardResult struct {
 	// response headers before the successful attempt. The usage record adds one
 	// 1:1 surcharge unit per retry because the upstream may have billed it.
 	HeaderTimeoutRetries int
+	// ImageCountUnmeasured 标记转发路径未对响应体做结构化生图张数统计（如原生
+	// Chat Completions 透传/回退路径），避免 BillingModeImage 误将 ImageCount==0
+	// 判定为零图免单。
+	ImageCountUnmeasured bool
 	// ImageEndpoint 标记请求来自专用图片端点；分组 image_count_billing 开关
 	// 只对这类请求生效，混合 Responses/Chat/WS 请求仍按 token 计费。
 	ImageEndpoint      bool
@@ -358,7 +363,7 @@ type OpenAIForwardResult struct {
 	VideoResolution    string
 	// VideoDurationSeconds 是提交时请求的生成时长（xAI 按输出秒数计费），已归一化到 1-15 秒。
 	VideoDurationSeconds int
-	// MiniMaxH3BaseCost is a server-only create-time tariff snapshot in USD.
+	// MiniMaxH3BaseCost is the create-time group tariff in wallet units.
 	MiniMaxH3BaseCost       *float64
 	VideoTaskTerminalStatus string
 	VideoTaskReceiptBody    []byte `json:"-"`
@@ -373,6 +378,8 @@ type OpenAIForwardResult struct {
 	SearchCount int
 	// AudioUsage carries Voice billing units when present.
 	AudioUsage *AudioUsage
+	// CustomMeter is what a custom interface measured.
+	CustomMeter *CustomAPIMeter `json:"-"`
 
 	wsReplayInput                []json.RawMessage
 	wsReplayInputExists          bool
@@ -617,6 +624,7 @@ type OpenAIGatewayService struct {
 	resolver               *ModelPricingResolver
 	channelService         *ChannelService
 	balanceNotifyService   *BalanceNotifyService
+	effortFallbackCache    effortFallbackCache
 	settingService         *SettingService
 	userPlatformQuotaRepo  UserPlatformQuotaRepository
 	liveAttestation        liveattestation.Provider
@@ -647,6 +655,7 @@ type OpenAIGatewayService struct {
 	openaiProxyStreamFailOpenLogAt atomic.Int64
 
 	openaiWSFallbackUntil               sync.Map // key: int64(accountID), value: time.Time
+	openaiWSIngressHandshakeCooldown    sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockUntil      sync.Map // key: int64(accountID), value: time.Time
 	openaiAccountRuntimeBlockLocks      sync.Map // key: int64(accountID), value: *sync.Mutex
 	openaiAccountRuntimeBlockGeneration sync.Map // key: int64(accountID), value: uint64

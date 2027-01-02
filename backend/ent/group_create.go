@@ -154,6 +154,34 @@ func (_c *GroupCreate) SetNillableDynamicRateSourceMultiplier(v *float64) *Group
 	return _c
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (_c *GroupCreate) SetSubsiteDistributable(v bool) *GroupCreate {
+	_c.mutation.SetSubsiteDistributable(v)
+	return _c
+}
+
+// SetNillableSubsiteDistributable sets the "subsite_distributable" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteDistributable(v *bool) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteDistributable(*v)
+	}
+	return _c
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (_c *GroupCreate) SetSubsiteMinRateMultiplier(v float64) *GroupCreate {
+	_c.mutation.SetSubsiteMinRateMultiplier(v)
+	return _c
+}
+
+// SetNillableSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field if the given value is not nil.
+func (_c *GroupCreate) SetNillableSubsiteMinRateMultiplier(v *float64) *GroupCreate {
+	if v != nil {
+		_c.SetSubsiteMinRateMultiplier(*v)
+	}
+	return _c
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (_c *GroupCreate) SetPeakRateEnabled(v bool) *GroupCreate {
 	_c.mutation.SetPeakRateEnabled(v)
@@ -375,6 +403,12 @@ func (_c *GroupCreate) SetNillableImageCountBilling(v *bool) *GroupCreate {
 	if v != nil {
 		_c.SetImageCountBilling(*v)
 	}
+	return _c
+}
+
+// SetAPIFormats sets the "api_formats" field.
+func (_c *GroupCreate) SetAPIFormats(v []string) *GroupCreate {
+	_c.mutation.SetAPIFormats(v)
 	return _c
 }
 
@@ -1241,6 +1275,10 @@ func (_c *GroupCreate) defaults() error {
 		v := group.DefaultDynamicRateSourceMultiplier
 		_c.mutation.SetDynamicRateSourceMultiplier(v)
 	}
+	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
+		v := group.DefaultSubsiteDistributable
+		_c.mutation.SetSubsiteDistributable(v)
+	}
 	if _, ok := _c.mutation.PeakRateEnabled(); !ok {
 		v := group.DefaultPeakRateEnabled
 		_c.mutation.SetPeakRateEnabled(v)
@@ -1288,6 +1326,10 @@ func (_c *GroupCreate) defaults() error {
 	if _, ok := _c.mutation.ImageCountBilling(); !ok {
 		v := group.DefaultImageCountBilling
 		_c.mutation.SetImageCountBilling(v)
+	}
+	if _, ok := _c.mutation.APIFormats(); !ok {
+		v := group.DefaultAPIFormats
+		_c.mutation.SetAPIFormats(v)
 	}
 	if _, ok := _c.mutation.ImageRateIndependent(); !ok {
 		v := group.DefaultImageRateIndependent
@@ -1467,6 +1509,9 @@ func (_c *GroupCreate) check() error {
 	if _, ok := _c.mutation.DynamicRateSourceMultiplier(); !ok {
 		return &ValidationError{Name: "dynamic_rate_source_multiplier", err: errors.New(`ent: missing required field "Group.dynamic_rate_source_multiplier"`)}
 	}
+	if _, ok := _c.mutation.SubsiteDistributable(); !ok {
+		return &ValidationError{Name: "subsite_distributable", err: errors.New(`ent: missing required field "Group.subsite_distributable"`)}
+	}
 	if _, ok := _c.mutation.PeakRateEnabled(); !ok {
 		return &ValidationError{Name: "peak_rate_enabled", err: errors.New(`ent: missing required field "Group.peak_rate_enabled"`)}
 	}
@@ -1532,6 +1577,9 @@ func (_c *GroupCreate) check() error {
 	}
 	if _, ok := _c.mutation.ImageCountBilling(); !ok {
 		return &ValidationError{Name: "image_count_billing", err: errors.New(`ent: missing required field "Group.image_count_billing"`)}
+	}
+	if _, ok := _c.mutation.APIFormats(); !ok {
+		return &ValidationError{Name: "api_formats", err: errors.New(`ent: missing required field "Group.api_formats"`)}
 	}
 	if _, ok := _c.mutation.ImageRateIndependent(); !ok {
 		return &ValidationError{Name: "image_rate_independent", err: errors.New(`ent: missing required field "Group.image_rate_independent"`)}
@@ -1743,6 +1791,14 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 		_spec.SetField(group.FieldDynamicRateSourceMultiplier, field.TypeFloat64, value)
 		_node.DynamicRateSourceMultiplier = value
 	}
+	if value, ok := _c.mutation.SubsiteDistributable(); ok {
+		_spec.SetField(group.FieldSubsiteDistributable, field.TypeBool, value)
+		_node.SubsiteDistributable = value
+	}
+	if value, ok := _c.mutation.SubsiteMinRateMultiplier(); ok {
+		_spec.SetField(group.FieldSubsiteMinRateMultiplier, field.TypeFloat64, value)
+		_node.SubsiteMinRateMultiplier = &value
+	}
 	if value, ok := _c.mutation.PeakRateEnabled(); ok {
 		_spec.SetField(group.FieldPeakRateEnabled, field.TypeBool, value)
 		_node.PeakRateEnabled = value
@@ -1806,6 +1862,10 @@ func (_c *GroupCreate) createSpec() (*Group, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.ImageCountBilling(); ok {
 		_spec.SetField(group.FieldImageCountBilling, field.TypeBool, value)
 		_node.ImageCountBilling = value
+	}
+	if value, ok := _c.mutation.APIFormats(); ok {
+		_spec.SetField(group.FieldAPIFormats, field.TypeJSON, value)
+		_node.APIFormats = value
 	}
 	if value, ok := _c.mutation.ImageRateIndependent(); ok {
 		_spec.SetField(group.FieldImageRateIndependent, field.TypeBool, value)
@@ -2313,6 +2373,42 @@ func (u *GroupUpsert) AddDynamicRateSourceMultiplier(v float64) *GroupUpsert {
 	return u
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsert) SetSubsiteDistributable(v bool) *GroupUpsert {
+	u.Set(group.FieldSubsiteDistributable, v)
+	return u
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteDistributable() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteDistributable)
+	return u
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) SetSubsiteMinRateMultiplier(v float64) *GroupUpsert {
+	u.Set(group.FieldSubsiteMinRateMultiplier, v)
+	return u
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateSubsiteMinRateMultiplier() *GroupUpsert {
+	u.SetExcluded(group.FieldSubsiteMinRateMultiplier)
+	return u
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) AddSubsiteMinRateMultiplier(v float64) *GroupUpsert {
+	u.Add(group.FieldSubsiteMinRateMultiplier, v)
+	return u
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsert) ClearSubsiteMinRateMultiplier() *GroupUpsert {
+	u.SetNull(group.FieldSubsiteMinRateMultiplier)
+	return u
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsert) SetPeakRateEnabled(v bool) *GroupUpsert {
 	u.Set(group.FieldPeakRateEnabled, v)
@@ -2538,6 +2634,18 @@ func (u *GroupUpsert) SetImageCountBilling(v bool) *GroupUpsert {
 // UpdateImageCountBilling sets the "image_count_billing" field to the value that was provided on create.
 func (u *GroupUpsert) UpdateImageCountBilling() *GroupUpsert {
 	u.SetExcluded(group.FieldImageCountBilling)
+	return u
+}
+
+// SetAPIFormats sets the "api_formats" field.
+func (u *GroupUpsert) SetAPIFormats(v []string) *GroupUpsert {
+	u.Set(group.FieldAPIFormats, v)
+	return u
+}
+
+// UpdateAPIFormats sets the "api_formats" field to the value that was provided on create.
+func (u *GroupUpsert) UpdateAPIFormats() *GroupUpsert {
+	u.SetExcluded(group.FieldAPIFormats)
 	return u
 }
 
@@ -3620,6 +3728,48 @@ func (u *GroupUpsertOne) UpdateDynamicRateSourceMultiplier() *GroupUpsertOne {
 	})
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsertOne) SetSubsiteDistributable(v bool) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteDistributable(v)
+	})
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteDistributable() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) SetSubsiteMinRateMultiplier(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteMinRateMultiplier(v)
+	})
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) AddSubsiteMinRateMultiplier(v float64) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteMinRateMultiplier(v)
+	})
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateSubsiteMinRateMultiplier() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteMinRateMultiplier()
+	})
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertOne) ClearSubsiteMinRateMultiplier() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteMinRateMultiplier()
+	})
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsertOne) SetPeakRateEnabled(v bool) *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
@@ -3883,6 +4033,20 @@ func (u *GroupUpsertOne) SetImageCountBilling(v bool) *GroupUpsertOne {
 func (u *GroupUpsertOne) UpdateImageCountBilling() *GroupUpsertOne {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateImageCountBilling()
+	})
+}
+
+// SetAPIFormats sets the "api_formats" field.
+func (u *GroupUpsertOne) SetAPIFormats(v []string) *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAPIFormats(v)
+	})
+}
+
+// UpdateAPIFormats sets the "api_formats" field to the value that was provided on create.
+func (u *GroupUpsertOne) UpdateAPIFormats() *GroupUpsertOne {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAPIFormats()
 	})
 }
 
@@ -5276,6 +5440,48 @@ func (u *GroupUpsertBulk) UpdateDynamicRateSourceMultiplier() *GroupUpsertBulk {
 	})
 }
 
+// SetSubsiteDistributable sets the "subsite_distributable" field.
+func (u *GroupUpsertBulk) SetSubsiteDistributable(v bool) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteDistributable(v)
+	})
+}
+
+// UpdateSubsiteDistributable sets the "subsite_distributable" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteDistributable() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteDistributable()
+	})
+}
+
+// SetSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) SetSubsiteMinRateMultiplier(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetSubsiteMinRateMultiplier(v)
+	})
+}
+
+// AddSubsiteMinRateMultiplier adds v to the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) AddSubsiteMinRateMultiplier(v float64) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.AddSubsiteMinRateMultiplier(v)
+	})
+}
+
+// UpdateSubsiteMinRateMultiplier sets the "subsite_min_rate_multiplier" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateSubsiteMinRateMultiplier() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateSubsiteMinRateMultiplier()
+	})
+}
+
+// ClearSubsiteMinRateMultiplier clears the value of the "subsite_min_rate_multiplier" field.
+func (u *GroupUpsertBulk) ClearSubsiteMinRateMultiplier() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.ClearSubsiteMinRateMultiplier()
+	})
+}
+
 // SetPeakRateEnabled sets the "peak_rate_enabled" field.
 func (u *GroupUpsertBulk) SetPeakRateEnabled(v bool) *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
@@ -5539,6 +5745,20 @@ func (u *GroupUpsertBulk) SetImageCountBilling(v bool) *GroupUpsertBulk {
 func (u *GroupUpsertBulk) UpdateImageCountBilling() *GroupUpsertBulk {
 	return u.Update(func(s *GroupUpsert) {
 		s.UpdateImageCountBilling()
+	})
+}
+
+// SetAPIFormats sets the "api_formats" field.
+func (u *GroupUpsertBulk) SetAPIFormats(v []string) *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.SetAPIFormats(v)
+	})
+}
+
+// UpdateAPIFormats sets the "api_formats" field to the value that was provided on create.
+func (u *GroupUpsertBulk) UpdateAPIFormats() *GroupUpsertBulk {
+	return u.Update(func(s *GroupUpsert) {
+		s.UpdateAPIFormats()
 	})
 }
 

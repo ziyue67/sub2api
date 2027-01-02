@@ -98,7 +98,9 @@ func (s *GatewayService) forwardAnthropicAPIKeyCompatibilityWithInput(
 			defer cancel()
 		}
 		recoveryRequest, recoveryWire = upstreamReq, wireBody
-		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
+		resp, err = sendWithFailover(upstreamReq, account, func(req *http.Request) (*http.Response, error) {
+			return s.doAnthropicUpstream(req, proxyURL, account, s.tlsFPProfileService.ResolveTLSProfile(account))
+		})
 		s.rateLimitService.observeQualityResponse(upstreamReq.Context(), account, resp, err)
 		if settleNonStream && (err != nil || (resp != nil && resp.StatusCode >= http.StatusInternalServerError)) {
 			s.recordUnsettledClaudeNonStream(ctx, account, input.RequestModel, resp, "upstream_outcome_unknown")

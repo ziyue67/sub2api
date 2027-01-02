@@ -34,18 +34,14 @@ func recordGatewayStreamHeartbeat(c *gin.Context, written int) {
 	total, _ := c.Get(gatewayStreamHeartbeatBytesKey)
 	bytes, _ := total.(int)
 	c.Set(gatewayStreamHeartbeatBytesKey, bytes+written)
+	service.RecordOpenAIStreamKeepaliveBytes(c, written)
 }
 
 func gatewayStreamHasOnlyHeartbeats(c *gin.Context) bool {
-	if c == nil || c.Writer == nil {
+	if c == nil || c.Writer == nil || !c.Writer.Written() {
 		return false
 	}
-	value, ok := c.Get(gatewayStreamHeartbeatBytesKey)
-	if !ok {
-		return false
-	}
-	heartbeatBytes, _ := value.(int)
-	return heartbeatBytes > 0 && c.Writer.Size() == heartbeatBytes
+	return service.OpenAICompactKeepaliveAdjustedWrittenSize(c) < 0
 }
 
 // claudeCodeValidator is a singleton validator for Claude Code client detection
@@ -150,6 +146,17 @@ const (
 	// SSEPingFormatComment is an SSE comment ping for OpenAI/Codex CLI clients
 	SSEPingFormatComment SSEPingFormat = ":\n\n"
 )
+
+// resolveSSEPingFormat maps Claude JSON pings to SSE comments on OpenAI-compatible routes.
+func resolveSSEPingFormat(c *gin.Context, configured SSEPingFormat) SSEPingFormat {
+	if configured != SSEPingFormatClaude {
+		return configured
+	}
+	if inboundIsOpenAICompatible(c) {
+		return SSEPingFormatComment
+	}
+	return configured
+}
 
 // ConcurrencyError represents a concurrency limit error with context
 type ConcurrencyError struct {
@@ -442,6 +449,13 @@ func (h *ConcurrencyHelper) AcquireOpenAIWSIngressLease(ctx context.Context, api
 		return nil, false, fmt.Errorf("concurrency service is unavailable")
 	}
 	return h.concurrencyService.AcquireOpenAIWSIngressLease(ctx, apiKeyID, maxConnections)
+}
+
+func (h *ConcurrencyHelper) AcquireOpenAIWSUserIngressLease(ctx context.Context, userID int64, maxConnections int) (*service.OpenAIWSIngressLease, bool, error) {
+	if h == nil || h.concurrencyService == nil {
+		return nil, false, fmt.Errorf("concurrency service is unavailable")
+	}
+	return h.concurrencyService.AcquireOpenAIWSUserIngressLease(ctx, userID, maxConnections)
 }
 
 // TryAcquireAccountSlot 尝试立即获取账号并发槽位。
@@ -786,6 +800,11 @@ func (h *ConcurrencyHelper) waitForSlotWithPing(c *gin.Context, slotType string,
 
 // waitForSlotWithPingTimeout waits for a concurrency slot with a custom timeout.
 func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType string, id int64, maxConcurrency int, timeout time.Duration, isStream bool, streamStarted *bool, tryImmediate bool) (func(), error) {
+	if slotType == "account" {
+		if deadline, ok := service.APIKeyGroupFailoverFromContext(c.Request.Context()).GroupQueueDeadline(); ok {
+			timeout = min(timeout, max(0, time.Until(deadline)))
+		}
+	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), timeout)
 	defer cancel()
 
@@ -810,7 +829,8 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 	}
 
 	// Determine if ping is needed (streaming + ping format defined)
-	needPing := isStream && h.pingFormat != "" && h.pingInterval > 0
+	pingFormat := resolveSSEPingFormat(c, h.pingFormat)
+	needPing := isStream && pingFormat != "" && h.pingInterval > 0
 
 	var flusher http.Flusher
 	if needPing {
@@ -845,6 +865,9 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 			}
 
 		case <-pingCh:
+			if !service.APIKeyGroupFailoverFromContext(c.Request.Context()).BeginHeartbeat() {
+				continue
+			}
 			// Send ping to keep connection alive
 			if !*streamStarted {
 				c.Header("Content-Type", "text/event-stream")
@@ -853,7 +876,7 @@ func (h *ConcurrencyHelper) waitForSlotWithPingTimeout(c *gin.Context, slotType 
 				c.Header("X-Accel-Buffering", "no")
 				*streamStarted = true
 			}
-			written, err := fmt.Fprint(c.Writer, string(h.pingFormat))
+			written, err := fmt.Fprint(c.Writer, string(pingFormat))
 			if err != nil {
 				return nil, err
 			}

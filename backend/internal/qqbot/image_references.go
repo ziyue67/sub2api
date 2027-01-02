@@ -26,7 +26,7 @@ func quotedImageAttachments(e Event) []Attachment {
 			remaining--
 			isQuote := quoted || element.MessageType == 103
 			if isQuote {
-				attachments = append(attachments, element.Attachments...)
+				attachments = append(attachments, element.messageAttachments()...)
 			}
 			visit(element.MsgElements, depth+1, isQuote)
 		}
@@ -53,7 +53,7 @@ func ownImageAttachments(e Event) []Attachment {
 			if element.MessageType == 103 {
 				continue
 			}
-			attachments = append(attachments, element.Attachments...)
+			attachments = append(attachments, element.messageAttachments()...)
 			visit(element.MsgElements, depth+1)
 		}
 	}
@@ -64,7 +64,7 @@ func ownImageAttachments(e Event) []Attachment {
 }
 
 func (s *Service) rememberIncomingImages(ctx context.Context, c Config, e Event) error {
-	if !c.ImageEnabled || s.db == nil || e.Author.Bot {
+	if (!c.ImageEnabled && c.HistoryMessages == 0) || s.db == nil || e.Author.Bot {
 		return nil
 	}
 	if cmd, _ := command(e.Content, c.CustomCommands...); cmd != "" {

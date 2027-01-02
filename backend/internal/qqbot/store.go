@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -126,10 +127,24 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		reason = "invalid_payload"
 		return err
 	}
+	if p.Type == directMessageCreate {
+		if !prepareDirectMessage(c, &p, &e) {
+			return nil
+		}
+	} else if strings.HasPrefix(e.GroupID, "c2c:") {
+		return nil
+	}
 	j.GroupID, j.MemberID = e.GroupID, e.MemberID
 	if e.GroupID == "" || len(e.GroupID) > 128 {
 		outcome, reason = "ignored", "invalid_group"
 		return nil
+	}
+	ticket, err := s.prepareTicket(ctx, c, &p, &e)
+	if err != nil {
+		return err
+	}
+	if isChatMessageEvent(p.Type) && !ticket {
+		s.queueArchive(c, p, e)
 	}
 	if isGroupMessageEvent(p.Type) {
 		// Report evidence is independent of AI chat and shared-history settings.
@@ -147,7 +162,7 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 	}
 	// Disabled/unapproved ambient streams do not touch storage. Enabled groups
 	// record their bounded shared context below without creating model jobs.
-	if e.Author.Bot || (p.Type == groupMessageCreate && !shouldQueueGroupMessage(p.Type, e, c.CustomCommands...) && (!c.Enabled || !c.allows(e.GroupID) || (c.HistoryMessages == 0 && !c.autonomousGroup(e.GroupID) && !c.ImageEnabled))) {
+	if e.Author.Bot || (p.Type == groupMessageCreate && !ticket && !shouldQueueGroupMessage(p.Type, e, c.CustomCommands...) && (!c.Enabled || !c.allows(e.GroupID) || (c.HistoryMessages == 0 && !c.autonomousGroup(e.GroupID) && !c.ImageEnabled))) {
 		outcome, reason = "ignored", "bot_or_ambient_message"
 		return nil
 	}
@@ -164,13 +179,13 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return nil
 	}
 	switch p.Type {
-	case groupAtMessageCreate, groupMessageCreate, "GROUP_JOIN_REQUEST", "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE":
+	case directMessageCreate, groupAtMessageCreate, groupMessageCreate, "GROUP_JOIN_REQUEST", "GROUP_MEMBER_ADD", "GROUP_MEMBER_REMOVE":
 	default:
 		outcome, reason = "ignored", "unsupported_event"
 		return nil
 	}
 	member := e.MemberID
-	if isGroupMessageEvent(p.Type) {
+	if isChatMessageEvent(p.Type) {
 		member = e.Author.MemberID
 	}
 	if member == "" || len(member) > 128 {
@@ -178,42 +193,47 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return nil
 	}
 	eventKey := p.ID
-	if isGroupMessageEvent(p.Type) {
+	if isChatMessageEvent(p.Type) {
 		if e.ID == "" {
 			outcome, reason = "ignored", "missing_message_id"
 			return nil
 		}
 		// Preserve existing keys and deduplicate delivery across both QQ events.
 		eventKey = groupAtMessageCreate + ":" + e.ID
+		if p.Type == directMessageCreate {
+			eventKey = e.GroupID + ":" + e.ID
+		}
 		if len(e.ID) > 1024 {
 			outcome, reason = "ignored", "invalid_message_id"
 			return nil
 		}
-		if err = s.recordGroupEvent(ctx, c, e); err != nil {
-			return err
-		}
-		if err = s.rememberIncomingImages(ctx, c, e); err != nil {
-			return err
-		}
-		if p.Type == groupMessageCreate && c.autonomousGroup(e.GroupID) && botNameCall(c.Autonomous, e) {
-			return s.routeAutonomous(ctx, c, p, e, true)
-		}
-		if p.Type == groupMessageCreate && !unmentionedGroupCommand(e, c.CustomCommands...) && len(groupMentionIDs(e)) == 0 {
-			ref, lookupErr := s.referencedMessage(ctx, c, e.GroupID, e.referenceID())
-			if lookupErr != nil {
-				return lookupErr
-			}
-			if ref == nil {
-				if c.autonomousGroup(e.GroupID) {
-					return s.routeAutonomous(ctx, c, p, e, true)
-				}
-				outcome, reason = "ignored", "ambient_message_recorded"
-				return nil
-			}
-		}
-		if c.autonomousGroup(e.GroupID) {
-			if err := s.routeAutonomous(ctx, c, p, e, false); err != nil {
+		if !ticket {
+			if err = s.recordGroupEvent(ctx, c, e); err != nil {
 				return err
+			}
+			if err = s.rememberIncomingImages(ctx, c, e); err != nil {
+				return err
+			}
+			if p.Type == groupMessageCreate && c.autonomousGroup(e.GroupID) && botNameCall(c.Autonomous, e) {
+				return s.routeAutonomous(ctx, c, p, e, true)
+			}
+			if p.Type == groupMessageCreate && !unmentionedGroupCommand(e, c.CustomCommands...) && len(groupMentionIDs(e)) == 0 {
+				ref, lookupErr := s.referencedMessage(ctx, c, e.GroupID, e.referenceID())
+				if lookupErr != nil {
+					return lookupErr
+				}
+				if ref == nil {
+					if c.autonomousGroup(e.GroupID) {
+						return s.routeAutonomous(ctx, c, p, e, true)
+					}
+					outcome, reason = "ignored", "ambient_message_recorded"
+					return nil
+				}
+			}
+			if p.Type != directMessageCreate && c.autonomousGroup(e.GroupID) {
+				if err := s.routeAutonomous(ctx, c, p, e, false); err != nil {
+					return err
+				}
 			}
 		}
 	}
@@ -259,7 +279,7 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		return errors.New("机器人队列已满")
 	}
 	jobID := randomID()
-	if isGroupMessageEvent(p.Type) && containsRewardCode(e.Content) {
+	if isChatMessageEvent(p.Type) && containsRewardCode(e.Content) {
 		clean := redactRewardCommand(e)
 		p.Data, err = json.Marshal(clean)
 		if err != nil {
@@ -267,7 +287,8 @@ func (s *Service) Enqueue(ctx context.Context, c Config, p Payload) (err error) 
 		}
 	}
 	var nickname, preview string
-	if isGroupMessageEvent(p.Type) {
+	// Ticket bodies must not appear in administrative member previews.
+	if isGroupMessageEvent(p.Type) && !ticket {
 		nickname, preview = groupMemberHint(e, c.CustomCommands...)
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO qq_bot_jobs(id,app_id,event_key,event_type,group_id,member_id,message_id,payload,member_nickname,message_preview) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT(app_id,event_key) DO UPDATE SET event_type=EXCLUDED.event_type,payload=EXCLUDED.payload,member_nickname=EXCLUDED.member_nickname,message_preview=EXCLUDED.message_preview,kind='event',trigger_reason='',decision_reason=''
@@ -347,7 +368,7 @@ func (s *Service) claimJob(ctx context.Context) (Job, error) {
 	if err != nil {
 		return j, err
 	}
-	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='running',started_at=NOW() WHERE id=$1`, j.ID); err != nil {
+	if _, err = tx.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='running',started_at=NOW() WHERE id=$1 AND status='queued'`, j.ID); err != nil {
 		return j, err
 	}
 	return j, tx.Commit()
@@ -355,7 +376,7 @@ func (s *Service) claimJob(ctx context.Context) (Job, error) {
 
 func failDisabledJobs(ctx context.Context, tx *sql.Tx) ([]Job, error) {
 	rows, err := tx.QueryContext(ctx, `WITH finished AS (
- UPDATE qq_bot_jobs SET status='failed',error=$1,finished_at=NOW(),payload='{}' WHERE status='queued'
+ UPDATE qq_bot_jobs SET status='failed',error=$1,finished_at=NOW(),payload=`+finishedJobPayload+` WHERE status='queued'
  RETURNING id,app_id,event_type,group_id,member_id
 ) SELECT id,app_id,event_type,group_id,member_id FROM finished
  WHERE event_type IN ('GROUP_JOIN_REQUEST','GROUP_MEMBER_ADD','GROUP_MEMBER_REMOVE')`, ErrDisabled.Error())
@@ -454,7 +475,13 @@ func (s *Service) reserveUsage(ctx context.Context, c Config, j Job, kind string
 	return tx.Commit()
 }
 
-func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (string, error) {
+func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (text string, retErr error) {
+	var userID int64
+	defer func() {
+		if retErr != nil {
+			slog.ErrorContext(ctx, "QQ bot reward settlement failed", "user_id", userID, "kind", kind, "err", retErr)
+		}
+	}()
 	if kind != "checkin" && kind != "invite" {
 		return "", errors.New("奖励类型不正确")
 	}
@@ -511,10 +538,9 @@ func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (str
 			return "", err
 		}
 	}
-	var userID int64
 	err = tx.QueryRowContext(ctx, `SELECT b.user_id FROM qq_bot_bindings b JOIN users u ON u.id=b.user_id WHERE b.app_id=$1 AND b.member_id=$2 AND u.status='active' AND u.deleted_at IS NULL`, c.AppID, j.MemberID).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return "请先发送“绑定 邮箱或绑定码”绑定网站账号。", nil
+		return bindFirst(c), nil
 	}
 	if err != nil {
 		return "", err
@@ -615,8 +641,9 @@ func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (str
 	if kind == "invite" {
 		couponID, couponQuantity = c.InviteCouponTemplateID, c.InviteCouponQuantity
 	}
+	couponGranted := false
 	if couponQuantity > 0 {
-		_, err = grantActivityReward(ctx, tx, c, Job{GroupID: j.GroupID, MemberID: recipientMember}, userID, key+":coupon", kind, "日常活动优惠券", GrowthReward{Type: "coupon", CouponTemplateID: couponID, Quantity: couponQuantity}, rewardAt)
+		couponGranted, err = grantActivityReward(ctx, tx, c, Job{GroupID: j.GroupID, MemberID: recipientMember}, userID, key+":coupon", kind, "日常活动优惠券", GrowthReward{Type: "coupon", CouponTemplateID: couponID, Quantity: couponQuantity}, rewardAt)
 		if err != nil {
 			return "", err
 		}
@@ -653,8 +680,8 @@ func (s *Service) reward(ctx context.Context, c Config, j Job, kind string) (str
 	if kind == "invite" {
 		return "🎁 邀请奖励已发放：" + c.inviteRewardDescription(), nil
 	}
-	text := fmt.Sprintf("✅ **签到成功**\n到账：USD %.2f\n累计签到 %d 天\n连签 %d 天", amount, checkinTotal, streak)
-	if couponQuantity > 0 {
+	text = fmt.Sprintf("✅ **签到成功**\n到账：USD %.2f\n累计签到 %d 天\n连签 %d 天", amount, checkinTotal, streak)
+	if couponGranted {
 		text += fmt.Sprintf("\n充值优惠券 × %d，发送「我的优惠券」查看", couponQuantity)
 	}
 	text += milestoneText

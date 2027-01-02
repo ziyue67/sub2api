@@ -48,6 +48,89 @@ func TestForwardResponses_ChatFallbackPreservesProvidedStartTime(t *testing.T) {
 	}
 }
 
+func TestForwardAsChatCompletions_Responses404Fallback(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		failure  string
+		fallback bool
+	}{
+		{"missing model", `{"error":{"message":"The model 'astra' does not exist"}}`, false},
+		{"channel unavailable", `{"error":{"message":"No available channel for model astra"}}`, false},
+		{"channel code", `{"error":{"code":"no_available_channel"}}`, false},
+		{"group unavailable", `{"error":{"message":"astra is not supported by any configured account in this group"}}`, false},
+		{"missing endpoint", "404 page not found", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := []byte(`{"model":"astra","messages":[{"role":"user","content":"hello"}]}`)
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", bytes.NewReader(body))
+			upstream := &httpUpstreamRecorder{responses: []*http.Response{
+				{StatusCode: http.StatusNotFound, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(tc.failure))},
+				{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(`{"id":"chatcmpl_ok","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`))},
+			}}
+			account := rawChatCompletionsTestAccount()
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream, accountRepo: stubOpenAIAccountRepo{accounts: []Account{*account}}}
+			result, err := svc.ForwardAsChatCompletions(context.Background(), ctx, account, body, "", "")
+			require.NotEmpty(t, upstream.requests)
+			require.Equal(t, "/v1/responses", upstream.requests[0].URL.Path)
+			if tc.fallback {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				require.Len(t, upstream.requests, 2)
+				require.Equal(t, "/v1/chat/completions", upstream.requests[1].URL.Path)
+				return
+			}
+			require.Len(t, upstream.requests, 1)
+			var failure *UpstreamFailoverError
+			require.ErrorAs(t, err, &failure)
+			require.True(t, failure.ShouldRetryNextAccount())
+			require.Equal(t, http.StatusNotFound, failure.StatusCode)
+			require.Equal(t, tc.failure, string(failure.ResponseBody))
+			require.False(t, ctx.Writer.Written())
+		})
+	}
+}
+
+func TestResponsesEndpointUnsupportedHTTPResponse(t *testing.T) {
+	tests := []struct {
+		name        string
+		status      int
+		upstreamMsg string
+		body        []byte
+		want        bool
+	}{
+		{name: "model missing", status: http.StatusNotFound, body: []byte(`{"error":{"code":"model_not_found"}}`), want: false},
+		{name: "no channel", status: http.StatusNotFound, body: []byte(`{"error":{"message":"no available channel for model astra"}}`), want: false},
+		{name: "group model unavailable", status: http.StatusNotFound, body: []byte(`{"error":{"message":"model is not supported by any configured account in this group"}}`), want: false},
+		{name: "previous response missing", status: http.StatusNotFound, body: []byte(`{"error":{"code":"previous_response_not_found"}}`), want: false},
+		{name: "nested resource", status: 404, body: []byte(`{"response":{"error":{"param":"previous_response_id"}}}`)},
+		{name: "model type", status: 404, body: []byte(`{"error":{"type":"model_not_found_error"}}`)},
+		{name: "relay message", status: 404, upstreamMsg: "当前分组无可用账号"},
+		{name: "item message", status: 404, upstreamMsg: "The item xyz does not exist"},
+		{name: "route param", status: 404, body: []byte(`{"error":{"param":"route","message":"Cannot POST /v1/responses"}}`), want: true},
+		{name: "plain endpoint 404", status: http.StatusNotFound, body: []byte(`404 page not found`), want: true},
+		{name: "explicit endpoint code takes precedence", status: http.StatusNotFound, body: []byte(`{"error":{"code":"route_not_found","message":"model not found"}}`), want: true},
+		{name: "405 is unsupported", status: http.StatusMethodNotAllowed, want: true},
+		{name: "other status is not unsupported", status: http.StatusBadRequest, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			require.Equal(t, tt.want, isResponsesEndpointUnsupportedHTTPResponse(tt.status, tt.upstreamMsg, tt.body))
+		})
+	}
+}
+
+func TestResponsesResource404DoesNotFailover(t *testing.T) {
+	svc := &OpenAIGatewayService{accountRepo: stubOpenAIAccountRepo{}}
+	for _, body := range []string{
+		`{"error":{"code":"previous_response_not_found","message":"Previous response not found for model astra"}}`,
+		`{"error":{"code":"route_not_found","message":"Model not found"}}`,
+		`404 page not found`,
+	} {
+		require.False(t, svc.shouldFailoverOpenAIUpstreamResponse(rawChatCompletionsTestAccount(), 404, "", []byte(body)), body)
+	}
+}
+
 func TestForwardResponses_ForceChatCompletionsRoutesNonStreamingToChatCompletions(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
@@ -523,4 +606,48 @@ func TestForwardResponses_ChatFallbackRestoresReasoningFromCache(t *testing.T) {
 
 	// 明文 summary 的 item 被回写进缓存（自愈）。
 	require.Equal(t, "plain thinking", cache.snapshotSets()["item_plain"])
+}
+
+func TestForwardResponses_CNGLMFinalCeiling(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, test := range []struct {
+		name, platform, model, effort, ceiling, action, want string
+		denied                                               bool
+	}{
+		{name: "53 native low", platform: PlatformZhipu, model: "glm-5.3", effort: "medium", ceiling: "medium", want: "low"},
+		{name: "older native high", platform: PlatformKimi, model: "glm-4.6", effort: "xhigh", ceiling: "xhigh", want: "high"},
+		{name: "older no tier", platform: PlatformZhipu, model: "glm-4.6", effort: "medium", ceiling: "medium", denied: true},
+		{name: "deny normalized upgrade", platform: PlatformKimi, model: "glm-5.3", effort: "medium", ceiling: "medium", action: "deny", denied: true},
+		{name: "disabled", platform: PlatformZhipu, model: "glm-4.6", effort: "none", ceiling: "low", want: "none"},
+		{name: "OpenAI unchanged", platform: PlatformOpenAI, model: "glm-4.6", effort: "medium", ceiling: "medium", want: "medium"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			body := []byte(fmt.Sprintf(`{"model":%q,"input":"hello","reasoning":{"effort":%q}}`, test.model, test.effort))
+			ctx := WithOpenAIReasoningEffortPolicy(context.Background(), test.ceiling, nil, test.action)
+			account := forceChatResponsesFallbackAccount()
+			account.Platform = test.platform
+			upstream := &httpUpstreamRecorder{resp: &http.Response{
+				StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"application/json"}},
+				Body: io.NopCloser(strings.NewReader(`{"id":"chatcmpl_policy","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)),
+			}}
+			svc := &OpenAIGatewayService{cfg: rawChatCompletionsTestConfig(), httpUpstream: upstream}
+			ginContext := adaptiveProtocolTestContext("/v1/responses", body)
+			result, err := svc.forwardResponsesViaRawChatCompletions(ctx, ginContext, account, body, time.Now())
+			if test.denied {
+				var denied *ReasoningEffortOverLimitError
+				require.ErrorAs(t, err, &denied)
+				require.Equal(t, test.effort, denied.Requested)
+				require.Equal(t, test.ceiling, denied.Max)
+				require.Equal(t, http.StatusForbidden, ginContext.Writer.Status())
+				require.Nil(t, result)
+				require.Empty(t, upstream.requests)
+				return
+			}
+			require.NoError(t, err)
+			require.NotNil(t, result)
+			require.Len(t, upstream.requests, 1)
+			require.Equal(t, test.want, gjson.GetBytes(upstream.lastBody, "reasoning_effort").String())
+			require.Equal(t, test.want, optionalStringValue(result.ReasoningEffort))
+		})
+	}
 }

@@ -66,6 +66,8 @@ const (
 // 不再续期，所以最长持有时间受 TTL 约束（计费任务卡死时预留自动过期）。
 // 所有方法对 nil 接收者安全。
 type InflightReservation struct {
+	stopQuota    func()
+	quotaRelease func(context.Context)
 	// cache 为 nil 表示未登记余额维度的预留。
 	cache     InflightBalanceReservationCache
 	userID    int64
@@ -132,6 +134,11 @@ func (r *InflightReservation) HoldUntilExpiry() {
 	}
 }
 
+// Uncertain reports metering uncertainty that must retain its funding fence.
+func (r *InflightReservation) Uncertain() bool {
+	return r != nil && r.holdUntilExpiry.Load()
+}
+
 // Release 立即释放预留（幂等），不论引用计数。
 func (r *InflightReservation) Release() {
 	if r == nil {
@@ -140,11 +147,17 @@ func (r *InflightReservation) Release() {
 	r.stopRenewal()
 	r.releaseOnce.Do(func() {
 		r.refs.Store(0)
+		if r.stopQuota != nil {
+			r.stopQuota()
+		}
 		if r.holdUntilExpiry.Load() {
 			return
 		}
 		relCtx, relCancel := context.WithTimeout(context.Background(), inflightReservationReleaseTimeout)
 		defer relCancel()
+		if r.quotaRelease != nil {
+			r.quotaRelease(relCtx)
+		}
 		if r.cache != nil {
 			if err := r.cache.ReleaseInflightBalance(relCtx, r.userID, r.requestID); err != nil {
 				logger.LegacyPrintf("service.billing_cache", "Warning: inflight reservation release failed for user %d (expires by ttl): %v", r.userID, err)
@@ -414,6 +427,8 @@ type InflightEstimateRequest struct {
 	// 音频：模式（tts/stt/realtime）与计量单位（百万字符/小时/分钟）。
 	AudioMode  string
 	AudioUnits float64
+	// Custom is what a request of a custom interface is expected to use.
+	Custom *CustomAPIMeter
 	// Standalone DeepSeek tools have fixed billing models and whole-unit estimates.
 	DeepseekTool *DeepseekToolsUsage
 }
@@ -603,6 +618,13 @@ func validCost(v float64) bool { return v > 0 && !math.IsNaN(v) && !math.IsInf(v
 
 // estimateOne 估算单个候选计费模型（未乘倍率的 token 部分与按次部分分开返回，便于套用不同倍率）。
 func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, model string, req InflightEstimateRequest, textRate, imageRate, webSearchRate float64) float64 {
+	if req.Custom.countsUnits() && d.billing != nil {
+		cost, _, err := customAPICost(ctx, d.billing, d.resolver, apiKey, []string{model}, *req.Custom, UsageTokens{}, textRate, inflightPricingAt(ctx))
+		if err != nil || !validCost(cost.ActualCost) {
+			return 0
+		}
+		return cost.ActualCost
+	}
 	cfg := inflightReservationCfg(d.cfg)
 	units := req.Units
 	if units <= 0 {
@@ -616,6 +638,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			in.Group = apiKey.Group
 		}
 		resolved = d.resolver.Resolve(ctx, in)
+		resolved = d.billing.settledResolvedPricing(ctx, resolved, d.resolver)
 	}
 
 	inputTokens, outputTokens := tokenCounts(cfg, req.BodyBytes, req.MaxTokens)
@@ -651,9 +674,15 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 		}
 		if pricing != nil {
 			baseCost = (float64(inTok)*pricing.InputPricePerToken + float64(outTok)*pricing.OutputPricePerToken) * textRate * resolvedChannelTimeMultiplier(resolved, pricingAt)
+			baseCost = d.billing.SettlePrice(ctx, baseCost, pricing.OriginalCurrency())
 		}
-		if useUnifiedTurnPricing && d.billing != nil {
-			best := baseCost
+		// Price rules own the amount, which can be below the base prices.
+		ruled := pricing != nil && pricing.operatorRule != nil
+		if (useUnifiedTurnPricing || ruled) && d.billing != nil {
+			best, priced := baseCost, false
+			if ruled {
+				best = 0
+			}
 			evalEffort := func(effort string) {
 				costInput := CostInput{
 					Ctx:             ctx,
@@ -671,13 +700,18 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 					costInput.GroupID = &apiKey.Group.ID
 					costInput.Group = apiKey.Group
 				}
-				if b, err := d.billing.CalculateCostUnified(costInput); err == nil && b != nil && validCost(b.ActualCost) && b.ActualCost > best {
+				b, err := d.billing.CalculateCostUnified(costInput)
+				priced = priced || err == nil && b != nil
+				if err == nil && b != nil && validCost(b.ActualCost) && b.ActualCost > best {
 					best = b.ActualCost
 				}
 			}
 			evalEffort(req.ReasoningEffort)
 			if strings.EqualFold(req.ReasoningEffort, "max") {
 				evalEffort("xhigh")
+			}
+			if !priced {
+				return baseCost
 			}
 			return best
 		}
@@ -723,7 +757,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 				tiers = append(tiers, ImageBillingSize8K)
 			}
 			for _, tier := range tiers {
-				if b := d.billing.CalculateImageCost(model, tier, units, cfgImg, imageRate); b != nil && b.ActualCost > cost {
+				if b := d.billing.calculateImageUnitCost(ctx, model, tier, units, cfgImg, imageRate); b != nil && b.ActualCost > cost {
 					cost = b.ActualCost
 				}
 			}
@@ -744,7 +778,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			if !req.UseRequestedVideoDuration {
 				duration = NormalizeVideoBillingDurationSecondsOrDefault(duration)
 			}
-			if b := d.billing.calculateVideoCost(model, req.VideoResolution, units, duration, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate)); b != nil && b.ActualCost > cost {
+			if b := d.billing.calculateVideoCost(ctx, model, req.VideoResolution, units, duration, videoPriceConfigFromAPIKey(apiKey), math.Max(textRate, imageRate)); b != nil && b.ActualCost > cost {
 				cost = b.ActualCost
 			}
 		}
@@ -757,7 +791,7 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 			cost = maxPerRequestPrice(resolved) * u * textRate
 		}
 		if d.billing != nil && req.AudioUnits > 0 {
-			if b := d.billing.CalculateAudioCost(req.AudioMode, req.AudioUnits, groupAudioPriceConfigFromAPIKey(apiKey), textRate); b != nil && b.ActualCost > cost {
+			if b := d.billing.calculateAudioCost(ctx, req.AudioMode, req.AudioUnits, groupAudioPriceConfigFromAPIKey(apiKey), textRate); b != nil && b.ActualCost > cost {
 				cost = b.ActualCost
 			}
 		}
@@ -774,14 +808,14 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	}
 	if req.SearchCalls > 0 {
 		if d.billing != nil {
-			if b := d.billing.CalculateSearchCost(req.SearchCalls, groupSearchPricePer1kFromAPIKey(apiKey), textRate); b != nil && b.ActualCost > 0 {
+			if b := d.billing.calculateSearchCost(ctx, req.SearchCalls, groupSearchPricePer1kFromAPIKey(apiKey), textRate); b != nil && b.ActualCost > 0 {
 				cost += b.ActualCost
 			}
 		}
 	}
 	if req.HostedWebSearchCalls > 0 {
 		if d.billing != nil {
-			if b := d.billing.CalculateWebSearchCost(req.HostedWebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchRate); b != nil && b.ActualCost > 0 {
+			if b := d.billing.calculateWebSearchCost(ctx, req.HostedWebSearchCalls, webSearchPricePerCallFromAPIKey(apiKey), webSearchRate); b != nil && b.ActualCost > 0 {
 				cost += b.ActualCost
 			}
 		}
@@ -792,8 +826,9 @@ func (d inflightEstimateDeps) estimateOne(ctx context.Context, apiKey *APIKey, m
 	return cost
 }
 
-// estimate 返回保守的单请求费用（USD，已乘倍率）；无法定价返回 (0,false)。
+// estimate 返回保守的单请求费用（站内记账单位，已乘倍率）；无法定价返回 (0,false)。
 func (d inflightEstimateDeps) estimate(ctx context.Context, apiKey *APIKey, req InflightEstimateRequest) (float64, bool) {
+	ctx = d.billing.WithBillingSettlement(ctx)
 	cost, known := d.estimateBase(ctx, apiKey, req)
 	if known {
 		cost = agentQuotedCost(apiKey, cost)
@@ -903,6 +938,7 @@ func EstimateInflightReservationCost(billing *BillingService, cfg config.Infligh
 	}
 	inputTokens, outputTokens := tokenCounts(cfg, bodyBytes, maxTokens)
 	cost := (float64(inputTokens)*pricing.InputPricePerToken + float64(outputTokens)*pricing.OutputPricePerToken) * rateMultiplier
+	cost = billing.SettlePrice(context.Background(), cost, pricing.OriginalCurrency())
 	if !validCost(cost) {
 		return 0, false
 	}

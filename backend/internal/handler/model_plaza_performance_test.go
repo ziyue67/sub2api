@@ -30,7 +30,18 @@ func (r *plazaRollups) V2Enabled(ctx context.Context) (bool, error) {
 
 func (r *plazaRollups) Hourly(_ context.Context, _ int64, start time.Time, _ []service.PlazaPerformanceModel) ([]service.PlazaPerformanceHour, error) {
 	r.reads++
-	return []service.PlazaPerformanceHour{{Start: start.Add(23 * time.Hour), Success: 3, Errors: 1, TTFTSum: 150, TTFTCount: 2}}, nil
+	return []service.PlazaPerformanceHour{{Start: start.Add(23 * time.Hour), Success: 12, Errors: 4, TTFTSum: 150, TTFTCount: 2, DurationCount: 12, DurationSum: 12000, OutputTokens: 540}}, nil
+}
+
+func (r *plazaRollups) Totals(context.Context, time.Time) (map[service.PlazaPerformanceKey]service.PlazaPerformanceHour, error) {
+	key := func(group int64, model string) service.PlazaPerformanceKey {
+		return service.PlazaPerformanceKey{GroupID: group, PlazaPerformanceModel: service.PlazaPerformanceModel{Platform: "anthropic", Model: model}}
+	}
+	return map[service.PlazaPerformanceKey]service.PlazaPerformanceHour{
+		key(10, "claude-sonnet-4"): {Success: 19, Errors: 1, TTFTSum: 3000, TTFTCount: 10, DurationCount: 19, DurationSum: 19000, OutputTokens: 760},
+		key(10, "hidden-model"):    {Success: 500},
+		key(11, "claude-sonnet-4"): {Success: 700},
+	}, nil
 }
 
 func (r plazaVaryGroupRepo) GetByIDLite(_ context.Context, id int64) (*service.Group, error) {
@@ -79,8 +90,14 @@ func TestModelPlazaPerformanceHTTP(t *testing.T) {
 		data := get("", 200).Get("data")
 		require.Equal(t, enabled, data.Get("performance_enabled").Bool())
 		require.Equal(t, "claude-sonnet-4", data.Get("groups.0.models.0.name").String())
+		require.Equal(t, enabled, data.Get("popular").Exists())
+		require.Equal(t, enabled, data.Get("groups.0.models.0.stats").Exists())
 		if !enabled {
 			get(path, 404)
+		} else {
+			// Nothing about other groups, hidden models or request counts.
+			require.JSONEq(t, `[{"platform":"anthropic","name":"claude-sonnet-4"}]`, data.Get("popular").Raw)
+			require.JSONEq(t, `{"success_rate":95,"avg_ttft_ms":300,"avg_latency_ms":1000,"output_tokens_per_second":40}`, data.Get("groups.0.models.0.stats").Raw)
 		}
 		require.Zero(t, repo.reads)
 	}
@@ -134,7 +151,7 @@ func TestModelPlazaPerformanceHTTP(t *testing.T) {
 		require.Equal(t, int64(3600), data.Get("bucket_seconds").Int())
 		require.Len(t, data.Get("buckets").Array(), 24)
 		require.JSONEq(t, `{"success_rate":null,"avg_ttft_ms":null,"avg_latency_ms":null}`, data.Get("buckets.0").Raw)
-		require.JSONEq(t, `{"success_rate":75,"avg_ttft_ms":75,"avg_latency_ms":null}`, data.Get("summary").Raw)
+		require.JSONEq(t, `{"success_rate":75,"avg_ttft_ms":75,"avg_latency_ms":1000,"output_tokens_per_second":45}`, data.Get("summary").Raw)
 		require.JSONEq(t, data.Get("summary").Raw, data.Get("buckets.23").Raw)
 	}
 	require.Equal(t, 2, repo.reads)

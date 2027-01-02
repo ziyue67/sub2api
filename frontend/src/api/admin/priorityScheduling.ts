@@ -1,6 +1,8 @@
 import { apiClient } from '../client'
 import type { AccountPerformance } from '@/types/accountPerformance'
+export type PriorityPerformanceScope = 'model' | 'account'
 export interface PrioritySchedulingConfig {
+  performance_scope?: PriorityPerformanceScope
   error_rate_weight?: number
   error_rate_window_minutes?: number
   error_rate_prior_samples?: number
@@ -8,7 +10,7 @@ export interface PrioritySchedulingConfig {
   oauth_quota_threshold?: number
   balance_protocols?: boolean
   enabled: boolean
-  mode: 'experience' | 'balanced' | 'profit' | 'custom'
+  mode: 'quality' | 'cost' | 'experience' | 'balanced' | 'profit' | 'custom'
   group_ids: number[]
   models: string[]
   window_minutes: number
@@ -64,6 +66,11 @@ export interface PriorityCandidate {
   account_id: number
   account_name: string
   score: number
+  quality_score?: number
+  latency_score?: number
+  throughput_score?: number
+  cost_score?: number
+  priority_tie_breaker?: boolean
   tier: string
   reasons: string[]
   rate: number | null
@@ -88,6 +95,7 @@ export interface PriorityCandidate {
 }
 export interface PrioritySnapshot {
   performance_source?: string
+  performance_scope?: PriorityPerformanceScope
   latency_percentile?: number
   latency_measurement?: string
   latency_penalty_mode?: 'deprioritize' | 'stop'
@@ -202,8 +210,8 @@ export async function getPriorityConfig(): Promise<PrioritySchedulingConfig> {
 export async function savePriorityConfig(config: PrioritySchedulingConfig): Promise<PrioritySchedulingConfig> {
   return (await apiClient.put('/admin/priority-scheduling/config', config)).data
 }
-export async function getPrioritySnapshot(): Promise<PrioritySnapshot | null> {
-  return (await apiClient.get('/admin/priority-scheduling/snapshot')).data.snapshot
+export async function getPrioritySnapshot(signal?: AbortSignal): Promise<PrioritySnapshot | null> {
+  return (await apiClient.get('/admin/priority-scheduling/snapshot', { signal })).data.snapshot
 }
 export interface PriorityAnalysisScope { model: string; group_id?: number; minutes: number }
 export interface PriorityAnalysis { snapshot: PrioritySnapshot; latency: PriorityLatencySeries }

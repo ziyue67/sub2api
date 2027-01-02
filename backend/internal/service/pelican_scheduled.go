@@ -14,6 +14,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
+	"golang.org/x/net/html"
 )
 
 const CandyPrompt = `在一个黑色的袋子里放有三种口味的糖果，每种糖果有两种不同的形状（圆形和五角星形，不同的形状靠手感可以分辨）。现已知不同口味的糖和不同形状的数量统计如下表。参赛者需要在活动前决定摸出的糖果数目，那么，最少取出多少个糖果才能保证手中同时拥有不同形状的苹果味和桃子味的糖？（同时手中有圆形苹果味匹配五角星桃子味糖果，或者有圆形桃子味匹配五角星苹果味糖果都满足要求）
@@ -23,7 +24,11 @@ const CandyPrompt = `在一个黑色的袋子里放有三种口味的糖果，�
 
 const PelicanDeliveryContract = "所有账号使用相同交付约定：直接返回独立 HTML，不使用 Markdown 代码块或外部依赖。只输出 HTML，不要解释。"
 
-var pelicanHTMLPattern = regexp.MustCompile(`(?i)<(?:!doctype\s+html|html|svg)[\s>]`)
+var (
+	pelicanHTMLPattern       = regexp.MustCompile(`(?i)<(?:!doctype\s+html|html|svg)[\s/>]`)
+	pelicanDoctypePattern    = regexp.MustCompile(`(?i)<!doctype\s+html[\s>]`)
+	pelicanFenceStartPattern = regexp.MustCompile("(?im)^[ \\t]*```(?:html|svg|xml)?[ \\t]*\\r?\\n")
+)
 
 // Failures that describe the model's output rather than the account; group tests keep
 // them as the group's answer instead of trying another account.
@@ -49,11 +54,24 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 
 	}
 	var ciallo *CialloEvidence
+	var dog *DogEvidence
+	if cfg.QuestionKind == QualityDogQuestionKind {
+		dog = &DogEvidence{CialloEvidence: CialloEvidence{TemplateVersion: dogTemplateVersion, JudgeVersion: dogJudgeVersion}}
+		ctx = context.WithValue(ctx, cialloEvidenceKey{}, &dog.CialloEvidence)
+	}
 	if cfg.QuestionKind == QualityCialloQuestionKind {
 		ciallo = &CialloEvidence{TemplateVersion: cialloTemplateVersion, JudgeVersion: cialloJudgeVersion}
 		ctx = context.WithValue(ctx, cialloEvidenceKey{}, ciallo)
 	}
 	started := time.Now()
+	// Collect per-sample usage evidence (reasoning tokens) unless the caller
+	// already owns a collector (group tests aggregate their own).
+	usageCollector := pelicanUsageFromContext(ctx)
+	ownCollector := usageCollector == nil
+	if ownCollector {
+		usageCollector = &pelicanTestUsageCollector{model: model}
+		ctx = context.WithValue(ctx, pelicanTestUsageKey{}, usageCollector)
+	}
 	directOAuth401, directOAuthRevoked401, nativeOAuthTransport := false, false, false
 	ctx = withPelicanTestOptions(ctx, pelicanTestOptions{
 		directOAuth401:        &directOAuth401,
@@ -61,14 +79,20 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 		nativeOAuthTransport:  &nativeOAuthTransport,
 		qualityBatch:          cfg.QualityBatch,
 		testChannel:           cfg.TestChannel,
-		observeOnly:           cfg.Quality != nil && cfg.Quality.Action == QualityActionObserveOnly,
+		observeOnly:           cfg.ProbeMonitor || cfg.Quality != nil && cfg.Quality.Action == QualityActionObserveOnly,
+		nonPelicanProbe:       cfg.Quality != nil || cfg.ProbeMonitor || (cfg.QuestionKind != "" && cfg.QuestionKind != "pelican") || isBuiltinCandyPlan(cfg),
 	})
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	w := &pelicanRecorder{ResponseRecorder: httptest.NewRecorder(), cancel: cancel}
 	c, _ := gin.CreateTestContext(w)
 	c.Request = (&http.Request{Header: make(http.Header)}).WithContext(ctx)
-	err := s.TestPelicanAccountConnection(c, accountID, model, intelligenceTestPrompt(cfg), cfg.ReasoningEffort)
+	var err error
+	if cfg.ProbeMonitor || dog != nil {
+		err = s.testDirectProbe(c, accountID, model, cfg)
+	} else {
+		err = s.TestPelicanAccountConnection(c, accountID, model, intelligenceTestPrompt(cfg), cfg.ReasoningEffort)
+	}
 	output, message := parsePelicanOutput(w.Body.String())
 	if w.overflow {
 		output = ""
@@ -88,6 +112,12 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 	if ciallo != nil && message == "" && (!ciallo.complete || ciallo.interrupted || ctx.Err() != nil) {
 		message = "ciallo_incomplete"
 	}
+	if dog != nil {
+		dog.Complete = message == "" && dog.complete && !dog.interrupted && ctx.Err() == nil && (dog.Protocol == "openai" || dog.Protocol == "chat")
+		if !dog.Complete && message == "" {
+			message = "dog_incomplete"
+		}
+	}
 	status := "success"
 	if message != "" {
 		status = "failed"
@@ -95,12 +125,18 @@ func (s *AccountTestService) RunPelicanBackground(ctx context.Context, accountID
 	finished := time.Now()
 	snapshot := *cfg
 	snapshot.Ciallo = ciallo
+	snapshot.Dog = dog
 	snapshot.QualityHTTPStatus, snapshot.Quality429Streak = 0, 0
 	if cfg.Quality != nil && status == "failed" && ctx.Err() == nil {
 		snapshot.QualityHTTPStatus = c.GetInt("quality_terminal_http_status")
 	}
 	snapshot.ModelID = model
 	snapshot.ActualPrompt = intelligenceTestPrompt(cfg)
+	if ownCollector {
+		if reasoning, ok := usageCollector.reasoningTokens(); ok {
+			snapshot.ReasoningTokens = &reasoning
+		}
+	}
 	return &ScheduledTestResult{DirectOAuth401: directOAuth401, DirectOAuthRevoked401: directOAuthRevoked401, Status: status, ResponseText: output, ErrorMessage: message, LatencyMs: finished.Sub(started).Milliseconds(), StartedAt: started, FinishedAt: finished, PelicanConfig: &snapshot}, nil
 }
 
@@ -475,9 +511,13 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 	}
 	result.PelicanConfig = &snapshot
 	// 探针题型的结果自带 correct/incorrect/unknown 判定，不经过判题模型。
-	if plan.PelicanConfig.Quality != nil && result.Status == "success" && !isOpenAICodexStateProbePlan(plan.PelicanConfig) {
+	if snapshot.QuestionKind == QualityDogQuestionKind {
+		result.QualityJudgment = dogJudgment(result)
+		return result
+	}
+	if snapshot.ProbeMonitor && snapshot.QuestionKind == QualityCialloQuestionKind || plan.PelicanConfig.Quality != nil && result.Status == "success" && !isOpenAICodexStateProbePlan(plan.PelicanConfig) {
 		var judgment *QualityJudgment
-		if plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission {
+		if plan.PelicanConfig.Quality != nil && plan.PelicanConfig.Quality.Action == QualityActionOpenAITwoFAAdmission {
 			judgment = &QualityJudgment{Verdict: "incorrect", Reason: "builtin_admission", AccountID: plan.AccountID}
 			if strings.TrimSpace(result.ResponseText) == "21" {
 				judgment.Verdict = "correct"
@@ -487,16 +527,29 @@ func (s *ScheduledTestRunnerService) runPelicanSample(ctx context.Context, plan 
 			if CandyAnswerCorrect(result.ResponseText) {
 				judgment.Verdict = "correct"
 			}
+		} else if plan.PelicanConfig.StrictPatrolGroupID > 0 {
+			// The strict patrol's candy answer is deterministic (21); grading
+			// it needs no judge model and must not depend on one being configured.
+			judgment = &QualityJudgment{Verdict: "incorrect", Reason: "builtin_candy", AccountID: plan.AccountID}
+			if CandyAnswerCorrect(result.ResponseText) {
+				judgment.Verdict = "correct"
+			}
 		} else if plan.PelicanConfig.QuestionKind == QualityCialloQuestionKind {
 			judgment = &QualityJudgment{Kind: QualityCialloQuestionKind, RulesVersion: cialloJudgeVersion, Verdict: "unknown", Reason: "incomplete"}
-			if evidence := snapshot.Ciallo; evidence != nil && evidence.complete && !evidence.interrupted && strings.TrimSpace(result.ResponseText) != "" {
+			if evidence := snapshot.Ciallo; result.Status == "success" && evidence != nil && evidence.complete && !evidence.interrupted && strings.TrimSpace(result.ResponseText) != "" {
 				judgment.Verdict, judgment.Reason = "incorrect", "unmatched"
 				if matchedCialloGreeting(result.ResponseText) != "" {
 					judgment.Verdict, judgment.Reason = "correct", "matched"
 				}
 			}
+		} else if snapshot.ProbeMonitor && snapshot.QuestionKind == QualityRandomQuestionKind {
+			judgment = judgeDeepProbe(snapshot.Quality.ExpectedAnswer, result.ResponseText)
 		} else if s.judgeQuality != nil {
 			judgment = s.judgeQuality(ctx, plan.AccountID, plan.PelicanConfig, result.ResponseText)
+		}
+		if snapshot.ProbeMonitor && snapshot.QuestionKind == QualityCialloQuestionKind {
+			result.QualityJudgment = judgment
+			return result
 		}
 		applyQualityJudgment(result, judgment)
 		result.FinishedAt = time.Now()
@@ -555,6 +608,9 @@ func isBuiltinCandyPlan(cfg *PelicanTestConfig) bool {
 
 // Missing kind preserves HTML validation for saved plans from older versions.
 func intelligenceTestPrompt(cfg *PelicanTestConfig) string {
+	if cfg.QuestionKind == QualityDogQuestionKind {
+		return dogPrompt
+	}
 	if cfg.QuestionKind == QualityCialloQuestionKind {
 		return QualityCialloQuestionKind
 	}
@@ -572,7 +628,7 @@ func intelligenceTestPrompt(cfg *PelicanTestConfig) string {
 	return cfg.Prompt + "\n\n" + contract
 }
 func intelligenceTestOutputError(cfg *PelicanTestConfig, output string) string {
-	if cfg.Quality != nil {
+	if cfg.Quality != nil || cfg.ProbeMonitor || cfg.QuestionKind == QualityDogQuestionKind {
 		// Completed answers are graded by the configured model in the runner.
 		if strings.TrimSpace(output) == "" {
 			return pelicanErrEmptyOutput
@@ -589,8 +645,157 @@ func intelligenceTestOutputError(cfg *PelicanTestConfig, output string) string {
 	if isBuiltinCandyPlan(cfg) && !CandyAnswerCorrect(output) {
 		return "answer_mismatch: expected 21"
 	}
-	if cfg.QuestionKind != "candy" && !isBuiltinCandyPlan(cfg) && !pelicanHTMLPattern.MatchString(output) {
+	if cfg.QuestionKind != "candy" && !isBuiltinCandyPlan(cfg) {
+		if errMsg := pelicanCompleteArtworkError(output); errMsg != "" {
+			return errMsg
+		}
+	}
+	return ""
+}
+
+func extractPelicanCandidate(output string) (string, bool) {
+	for _, fence := range pelicanFenceStartPattern.FindAllStringIndex(output, -1) {
+		trimmed := strings.TrimLeft(output[fence[1]:], " \t\r\n")
+		if loc := pelicanHTMLPattern.FindStringIndex(trimmed); loc != nil && loc[0] == 0 {
+			return trimmed, true
+		}
+	}
+	if loc := pelicanDoctypePattern.FindStringIndex(output); loc != nil {
+		return output[loc[0]:], true
+	}
+	loc := pelicanHTMLPattern.FindStringIndex(output)
+	if loc == nil {
+		return "", false
+	}
+	return output[loc[0]:], true
+}
+
+// pelicanCompleteArtworkError verifies that a Pelican response contains a
+// structurally closed HTML or SVG document rather than a mid-stream truncation.
+// It uses the HTML5 tokenizer (without DOM auto-closing) so nested multi-<svg>
+// documents, raw <script>/<style> contents, and trailing markdown fences or
+// prose after the root closing tag are handled accurately.
+func pelicanCompleteArtworkError(output string) string {
+	src, ok := extractPelicanCandidate(output)
+	if !ok {
 		return "Model did not return HTML or SVG"
+	}
+	headLoc := pelicanHTMLPattern.FindStringIndex(src)
+	if headLoc == nil {
+		return "Model did not return HTML or SVG"
+	}
+	head := strings.ToLower(src[headLoc[0]:headLoc[1]])
+	isHTMLDoc := strings.HasPrefix(head, "<!doctype") || strings.HasPrefix(head, "<html")
+
+	z := html.NewTokenizer(strings.NewReader(src))
+	var (
+		sawRootOpen bool
+		rootClosed  bool
+		htmlDepth   int
+		svgDepth    int
+		canvasDepth int
+		scriptDepth int
+		styleDepth  int
+	)
+
+	for !rootClosed {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			break
+		}
+		if tt == html.SelfClosingTagToken {
+			z.NextIsNotRawText()
+		}
+		switch tt {
+		case html.StartTagToken:
+			nameBytes, _ := z.TagName()
+			tag := string(nameBytes)
+			if svgDepth > 0 && tag != "script" && tag != "style" {
+				z.NextIsNotRawText()
+			}
+			switch tag {
+			case "html":
+				if isHTMLDoc {
+					sawRootOpen = true
+					htmlDepth++
+				}
+			case "svg":
+				if !isHTMLDoc {
+					sawRootOpen = true
+				}
+				svgDepth++
+			case "canvas":
+				canvasDepth++
+			case "script":
+				scriptDepth++
+			case "style":
+				styleDepth++
+			}
+		case html.SelfClosingTagToken:
+			nameBytes, _ := z.TagName()
+			switch string(nameBytes) {
+			case "html":
+				if isHTMLDoc && htmlDepth == 0 {
+					return "Model returned truncated HTML (missing </html>)"
+				}
+			case "svg":
+				if !isHTMLDoc && svgDepth == 0 {
+					sawRootOpen = true
+					rootClosed = true
+				}
+			}
+		case html.EndTagToken:
+			nameBytes, _ := z.TagName()
+			switch string(nameBytes) {
+			case "html":
+				if isHTMLDoc {
+					if !sawRootOpen || htmlDepth <= 0 {
+						return "Model returned truncated HTML (missing </html>)"
+					}
+					htmlDepth--
+					if htmlDepth == 0 {
+						rootClosed = true
+					}
+				}
+			case "svg":
+				if svgDepth <= 0 {
+					return "Model returned incomplete drawing (unclosed <svg> or <canvas>)"
+				}
+				svgDepth--
+				if !isHTMLDoc && sawRootOpen && svgDepth == 0 {
+					rootClosed = true
+				}
+			case "canvas":
+				if canvasDepth <= 0 {
+					return "Model returned incomplete drawing (unclosed <svg> or <canvas>)"
+				}
+				canvasDepth--
+			case "script":
+				if scriptDepth > 0 {
+					scriptDepth--
+				}
+			case "style":
+				if styleDepth > 0 {
+					styleDepth--
+				}
+			}
+		}
+	}
+
+	if !sawRootOpen || !rootClosed {
+		if isHTMLDoc {
+			return "Model returned truncated HTML (missing </html>)"
+		}
+		return "Model returned truncated SVG (missing </svg>)"
+	}
+	if svgDepth != 0 || canvasDepth != 0 {
+		return "Model returned incomplete drawing (unclosed <svg> or <canvas>)"
+	}
+	if scriptDepth != 0 {
+		return "Model returned truncated <script> block"
+	}
+	if styleDepth != 0 {
+		return "Model returned truncated <style> block"
 	}
 	return ""
 }

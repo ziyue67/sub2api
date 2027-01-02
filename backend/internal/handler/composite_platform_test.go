@@ -450,6 +450,7 @@ func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMap
 			require.Equal(t, tc.upstreamModel, usageLog.Model)
 			require.NotNil(t, usageLog.UpstreamModel)
 			require.Equal(t, tc.upstreamModel, *usageLog.UpstreamModel)
+			require.Equal(t, tc.upstreamModel, c.GetString(service.OpsUpstreamModelKey))
 			require.NotNil(t, usageLog.UpstreamResponseModel)
 			require.Equal(t, tc.upstreamModel, *usageLog.UpstreamResponseModel)
 			require.NotNil(t, usageLog.UpstreamModelMismatch)
@@ -459,6 +460,8 @@ func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMap
 			require.Equal(t, tc.publicModel, adminLog.Model)
 			require.NotNil(t, adminLog.UpstreamModel)
 			require.Equal(t, tc.upstreamModel, *adminLog.UpstreamModel)
+			require.Equal(t, usageLog.UpstreamResponseModel, adminLog.UpstreamResponseModel)
+			require.Equal(t, usageLog.UpstreamModelMismatch, adminLog.UpstreamModelMismatch)
 			if tc.wantChain == "" {
 				require.Nil(t, usageLog.ModelMappingChain)
 				require.Nil(t, adminLog.ModelMappingChain)
@@ -467,6 +470,85 @@ func TestOpenAIResponsesHTTPPassthrough_CompositeRouteRecordsUpstreamModelAndMap
 				require.Equal(t, tc.wantChain, *usageLog.ModelMappingChain)
 				require.NotNil(t, adminLog.ModelMappingChain)
 				require.Equal(t, tc.wantChain, *adminLog.ModelMappingChain)
+			}
+		})
+	}
+}
+
+func TestCompositeCNReasoningEffortPolicies(testContext *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, platform := range []string{service.PlatformDeepseek, service.PlatformKimi, service.PlatformZhipu, service.PlatformMiniMax, service.PlatformGrok, service.PlatformGemini, service.PlatformOpenCodeGo, service.PlatformCommandCode, service.PlatformCline} {
+		testContext.Run(platform, func(testContext *testing.T) {
+			ginContext, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ginContext.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			ginContext.Request = ginContext.Request.WithContext(service.WithResolvedTargetPlatform(ginContext.Request.Context(), platform))
+			apiKey := &service.APIKey{Group: &service.Group{
+				Platform: service.PlatformComposite,
+				ReasoningEffortMappings: []service.ReasoningEffortMapping{
+					{From: "low", To: "max", MatchType: "exact", Model: "deepseek-flash"},
+				},
+			}}
+			body := []byte(`{"model":"deepseek-flash","output_config":{"effort":"low"}}`)
+			wantEffort := "low"
+			if service.IsCNProvider(platform) {
+				wantEffort = "max"
+			}
+			for _, apply := range []func(*gin.Context, *service.APIKey, []byte) ([]byte, bool, error){applyOpenAIReasoningEffortPolicyForRequest, applyAnthropicReasoningEffortPolicyForRequest} {
+				got, changed, err := apply(ginContext, apiKey, body)
+				require.NoError(testContext, err)
+				require.Equal(testContext, service.IsCNProvider(platform), changed)
+				require.Equal(testContext, wantEffort, gjson.GetBytes(got, "output_config.effort").String())
+			}
+			prepared, err := prepareOpenAIReasoningEffortPolicyForMessagesRequest(ginContext, apiKey, body)
+			require.NoError(testContext, err)
+			require.Equal(testContext, body, prepared)
+			got, _, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(ginContext.Request.Context(), body)
+			require.NoError(testContext, err)
+			require.Equal(testContext, wantEffort, gjson.GetBytes(got, "output_config.effort").String())
+			if !service.IsCNProvider(platform) {
+				return
+			}
+			require.Equal(testContext, "low", *service.RequestedReasoningEffortFromContext(ginContext.Request.Context()))
+			apiKey.Group.ReasoningEffortMappings[0].To = "minimal"
+			openAIBody, _, err := applyOpenAIReasoningEffortPolicyForRequest(ginContext, apiKey, []byte(`{"model":"deepseek-flash","reasoning_effort":"low"}`))
+			require.NoError(testContext, err)
+			require.Equal(testContext, "minimal", gjson.GetBytes(openAIBody, "reasoning_effort").String())
+			prepared, err = prepareOpenAIReasoningEffortPolicyForMessagesRequest(ginContext, apiKey, body)
+			require.NoError(testContext, err)
+			require.Equal(testContext, body, prepared)
+			got, _, err = service.ApplyOpenAIReasoningEffortPolicyFromContext(ginContext.Request.Context(), body)
+			require.NoError(testContext, err)
+			require.Equal(testContext, "low", gjson.GetBytes(got, "output_config.effort").String())
+			require.Equal(testContext, "minimal", apiKey.Group.ReasoningEffortMappings[0].To)
+			apiKey.Group.MaxReasoningEffort = "minimal"
+			maxEffort, _, _, ok := anthropicReasoningEffortPolicyForRequest(ginContext, apiKey)
+			require.True(testContext, ok)
+			require.Equal(testContext, "low", maxEffort)
+			ceilingBody := []byte(`{"model":"deepseek-flash","output_config":{"effort":"max"}}`)
+			prepared, err = prepareOpenAIReasoningEffortPolicyForMessagesRequest(ginContext, apiKey, ceilingBody)
+			require.NoError(testContext, err)
+			require.Equal(testContext, ceilingBody, prepared)
+			got, _, err = service.ApplyOpenAIReasoningEffortPolicyFromContext(ginContext.Request.Context(), ceilingBody)
+			require.NoError(testContext, err)
+			require.Equal(testContext, "minimal", gjson.GetBytes(got, "output_config.effort").String())
+			fresh, _ := gin.CreateTestContext(httptest.NewRecorder())
+			fresh.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			fresh.Request = fresh.Request.WithContext(service.WithResolvedTargetPlatform(fresh.Request.Context(), platform))
+			omitted := []byte(`{"model":"deepseek-flash","thinking":{"type":"enabled"}}`)
+			prepared, err = prepareOpenAIReasoningEffortPolicyForMessagesRequest(fresh, apiKey, omitted)
+			require.NoError(testContext, err)
+			require.Equal(testContext, omitted, prepared)
+			got, changed, err := service.ApplyOpenAIReasoningEffortPolicyFromContext(fresh.Request.Context(), omitted)
+			require.NoError(testContext, err)
+			require.False(testContext, changed)
+			require.Equal(testContext, omitted, got)
+			apiKey.Group.MaxReasoningEffort = ""
+			apiKey.Group.ReasoningEffortMappings = nil
+			for _, apply := range []func(*gin.Context, *service.APIKey, []byte) ([]byte, bool, error){applyOpenAIReasoningEffortPolicyForRequest, applyAnthropicReasoningEffortPolicyForRequest} {
+				got, changed, err := apply(fresh, apiKey, body)
+				require.NoError(testContext, err)
+				require.False(testContext, changed)
+				require.Equal(testContext, body, got)
 			}
 		})
 	}

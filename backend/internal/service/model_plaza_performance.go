@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -21,17 +22,26 @@ type PlazaPerformanceHour struct {
 	Success, Errors            int64
 	TTFTSum, TTFTCount         int64
 	DurationSum, DurationCount int64
+	OutputTokens               int64
 }
 
 type ModelPlazaPerformanceRepository interface {
 	V2Enabled(ctx context.Context) (bool, error)
 	Hourly(ctx context.Context, groupID int64, start time.Time, models []PlazaPerformanceModel) ([]PlazaPerformanceHour, error)
+	// Totals sums the window for every group, platform and model at once.
+	Totals(ctx context.Context, start time.Time) (map[PlazaPerformanceKey]PlazaPerformanceHour, error)
+}
+
+type PlazaPerformanceKey struct {
+	GroupID int64
+	PlazaPerformanceModel
 }
 
 type PlazaPerformanceMetrics struct {
-	SuccessRate  *float64 `json:"success_rate"`
-	AvgTTFTMS    *float64 `json:"avg_ttft_ms"`
-	AvgLatencyMS *float64 `json:"avg_latency_ms"`
+	SuccessRate           *float64 `json:"success_rate"`
+	AvgTTFTMS             *float64 `json:"avg_ttft_ms"`
+	AvgLatencyMS          *float64 `json:"avg_latency_ms"`
+	OutputTokensPerSecond *float64 `json:"output_tokens_per_second,omitempty"`
 }
 
 type PlazaPerformance struct {
@@ -45,6 +55,10 @@ type ModelPlazaPerformanceService struct {
 	plaza *ModelPlazaService
 	repo  ModelPlazaPerformanceRepository
 	keys  *APIKeyService
+
+	totalsMu sync.Mutex
+	totalsAt time.Time
+	totals   map[PlazaPerformanceKey]PlazaPerformanceHour
 }
 
 func NewModelPlazaPerformanceService(plaza *ModelPlazaService, repo ModelPlazaPerformanceRepository, keys *APIKeyService) *ModelPlazaPerformanceService {
@@ -161,9 +175,51 @@ func (s *ModelPlazaPerformanceService) Get(ctx context.Context, rt ModelPlazaRun
 	return buildPlazaPerformance(start, hours), nil
 }
 
+const (
+	plazaTotalsTTL     = time.Minute
+	plazaTotalsTimeout = 1500 * time.Millisecond
+	// Fewer requests than this say little about a model and could reveal that
+	// a single visitor's call failed.
+	plazaTotalsMinRequests = 10
+)
+
+// Totals returns the last day of every group. The caller must drop groups and
+// models that its viewer cannot see. The result is shared: do not modify it.
+// Prices must not wait for monitoring, so a slow or failed read returns the
+// previous totals, or none.
+func (s *ModelPlazaPerformanceService) Totals(ctx context.Context) map[PlazaPerformanceKey]PlazaPerformanceHour {
+	s.totalsMu.Lock()
+	defer s.totalsMu.Unlock()
+	if !s.totalsAt.IsZero() && time.Since(s.totalsAt) < plazaTotalsTTL {
+		return s.totals
+	}
+	// Set first: a failing database is asked again only after the interval.
+	s.totalsAt = time.Now()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), plazaTotalsTimeout)
+	defer cancel()
+	start := time.Now().UTC().Truncate(time.Hour).Add(-(PlazaPerformanceHours - 1) * time.Hour)
+	if totals, err := s.repo.Totals(ctx, start); err == nil {
+		s.totals = totals
+	}
+	return s.totals
+}
+
+// Requests counts finished requests. It is only used to order models.
+func (h PlazaPerformanceHour) Requests() int64 { return h.Success + h.Errors }
+
+// Summary is nil below the minimum number of requests.
+func (h PlazaPerformanceHour) Summary() *PlazaPerformanceMetrics {
+	if h.Requests() < plazaTotalsMinRequests {
+		return nil
+	}
+	m := h.metrics()
+	return &m
+}
+
 func buildPlazaPerformance(start time.Time, hours []PlazaPerformanceHour) *PlazaPerformance {
 	out := &PlazaPerformance{Start: start, BucketSeconds: 3600}
 	var total PlazaPerformanceHour
+	complete := true
 	for _, h := range hours {
 		offset := h.Start.Sub(start)
 		if offset < 0 || offset >= PlazaPerformanceHours*time.Hour || offset%time.Hour != 0 || h.Success+h.Errors <= 0 {
@@ -176,9 +232,22 @@ func buildPlazaPerformance(start time.Time, hours []PlazaPerformanceHour) *Plaza
 		total.TTFTCount += h.TTFTCount
 		total.DurationSum += h.DurationSum
 		total.DurationCount += h.DurationCount
+		total.OutputTokens += h.OutputTokens
+		// Extra and missing duration samples in different hours can cancel out.
+		complete = complete && h.completeOutput()
+	}
+	if !complete {
+		total.OutputTokens = 0
 	}
 	out.Summary = total.metrics()
 	return out
+}
+
+func (h PlazaPerformanceHour) completeOutput() bool {
+	if h.Success == 0 {
+		return h.DurationCount == 0 && h.DurationSum == 0 && h.OutputTokens == 0
+	}
+	return h.DurationCount == h.Success && h.DurationSum > 0 && h.OutputTokens > 0
 }
 
 func (h PlazaPerformanceHour) metrics() PlazaPerformanceMetrics {
@@ -189,9 +258,15 @@ func (h PlazaPerformanceHour) metrics() PlazaPerformanceMetrics {
 		v := sum / float64(count)
 		return &v
 	}
-	return PlazaPerformanceMetrics{
+	m := PlazaPerformanceMetrics{
 		SuccessRate:  ratio(100*float64(h.Success), h.Success+h.Errors),
 		AvgTTFTMS:    ratio(float64(h.TTFTSum), h.TTFTCount),
 		AvgLatencyMS: ratio(float64(h.DurationSum), h.DurationCount),
 	}
+	// End-to-end output rate, including time to first token. Failed requests
+	// contribute neither output nor duration and cannot satisfy the sample floor.
+	if h.Success >= plazaTotalsMinRequests && h.completeOutput() {
+		m.OutputTokensPerSecond = ratio(float64(h.OutputTokens)*1000, h.DurationSum)
+	}
+	return m
 }

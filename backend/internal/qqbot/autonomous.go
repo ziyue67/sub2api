@@ -648,14 +648,7 @@ func (s *Service) autonomousHistory(ctx context.Context, c Config, j Job, questi
 	} else {
 		messages = s.sharedHistory(ctx, c, j)
 	}
-	if message, ok := siteKnowledgeMessageForQuestion(knowledge, question); ok {
-		boundary := 0
-		for boundary < len(messages) && (messages[boundary].Role == "system" || messages[boundary].Role == "developer") {
-			boundary++
-		}
-		messages = append(messages[:boundary], append([]Message{message}, messages[boundary:]...)...)
-	}
-	return messages
+	return withChatInstructions(messages, knowledge, question)
 }
 
 func (s *Service) autonomousMessage(ctx context.Context, c Config, j *Job, e Event) error {
@@ -699,7 +692,8 @@ func (s *Service) autonomousMessage(ctx context.Context, c Config, j *Job, e Eve
 	_ = json.Unmarshal(j.AutonomousData, &execution)
 	execution.Mode = replyMode(c.Autonomous)
 	execution.BatchMessages = max(1, execution.BatchMessages)
-	msgs = append(msgs, Message{Role: "system", Content: autonomousPolicyInstructions(c.Autonomous, j.TriggerReason == "followup")}, groupUserMessage(c, e, input))
+	msgs = append(msgs, Message{Role: "system", Content: autonomousPolicyInstructions(c.Autonomous, j.TriggerReason == "followup")})
+	msgs = appendCurrentMessage(msgs, groupUserMessage(c, e, input))
 	msgs, execution.InputEstimate, err = budgetAutonomousInput(msgs, c.Autonomous.InputTokenBudget, execution.MergedHistoryIDs)
 	if err != nil {
 		j.AutonomousData, _ = json.Marshal(execution)

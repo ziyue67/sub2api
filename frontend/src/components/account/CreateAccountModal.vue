@@ -5,7 +5,7 @@
     width="wide"
     @close="handleClose"
   >
-    <div v-if="show" class="mb-4 space-y-2">
+    <div v-if="show && !supplier" class="mb-4 space-y-2">
       <UpstreamChannelSelector v-model="initialChannelId" @update:model-value="initialChannelConfirmed = false" />
       <label v-if="initialChannelId > 0" class="flex gap-2 text-sm"><input v-model="initialChannelConfirmed" type="checkbox" data-testid="confirm-create-channel" />{{ t('upstreamEntities.confirmCreate') }}</label>
     </div>
@@ -54,7 +54,7 @@
           <label class="input-label mb-0">{{ t('admin.accounts.accountName') }}</label>
           <UpstreamGroupSyncButton
             :user-id="authStore.user?.id"
-            v-if="form.type === 'apikey'"
+            v-if="!supplier && form.type === 'apikey'"
             v-model:name="form.name"
             v-model:notes="form.notes"
             :source="upstreamGroupSource"
@@ -322,7 +322,7 @@
       <GatewayAccountFields v-if="form.platform === 'gateway'" v-model:kind="gatewayKind" v-model:base-url="gatewayBaseUrl"
         v-model:api-key="gatewayApiKey" v-model:probe="upstreamBillingAutoProbeEnabled" />
       <GatewayModelSettings v-if="form.platform === 'gateway'" v-model:models="allowedModels" v-model:mappings="modelMappings"
-        :sync-credentials="gatewaySyncCredentials" />
+        :sync-credentials="supplier ? undefined : gatewaySyncCredentials" />
       <QwenPlatformNotice :user-id="authStore.user?.id" />
       <NativeCNPlatformsNotice :user-id="authStore.user?.id" />
       <QwenCacheSettings v-if="form.platform === 'qwen'" v-model:session-cache="qwenSessionCache" v-model:strict-affinity="qwenStrictAffinity" :user-id="authStore.user?.id" @base-url="setQwenBaseUrl" />
@@ -333,6 +333,7 @@
         <div class="mt-2 grid grid-cols-2 gap-3 sm:grid-cols-4" data-tour="account-form-type">
           <button
             type="button"
+            v-if="!supplier"
             @click="accountCategory = 'oauth-based'"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
@@ -463,6 +464,7 @@
         <div class="mt-2 grid grid-cols-2 gap-3 lg:grid-cols-4" data-tour="account-form-type">
           <button
             type="button"
+            v-if="!supplier"
             @click="accountCategory = 'oauth-based'; openaiTwoFA = false; openaiBPSOAuth = false"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
@@ -513,7 +515,7 @@
             </div>
           </button>
 
-          <button type="button" data-testid="openai-two-fa" @click="accountCategory = 'oauth-based'; openaiTwoFA = true; openaiBPSOAuth = false"
+          <button v-if="!supplier" type="button" data-testid="openai-two-fa" @click="accountCategory = 'oauth-based'; openaiTwoFA = true; openaiBPSOAuth = false"
             :class="['flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
               isOpenAITwoFA ? 'border-green-500 bg-green-50 dark:bg-green-900/20' : 'border-gray-200 dark:border-dark-600']">
             <Icon name="shield" size="sm" />
@@ -523,7 +525,7 @@
             </div>
           </button>
 
-          <button type="button" data-testid="openai-bps-oauth"
+          <button v-if="!supplier" type="button" data-testid="openai-bps-oauth"
             @click="accountCategory = 'oauth-based'; openaiTwoFA = false; openaiBPSOAuth = true"
             :class="['flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
               isOpenAIBPSOAuth ? 'border-green-500 bg-green-50 dark:bg-green-900/20' : 'border-gray-200 hover:border-green-300 dark:border-dark-600']">
@@ -587,6 +589,7 @@
         <div class="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2" data-tour="account-form-type">
           <button
             type="button"
+            v-if="!supplier"
             @click="accountCategory = 'oauth-based'"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
@@ -1074,6 +1077,7 @@
         <div class="mt-2 grid grid-cols-3 gap-3" data-tour="account-form-type">
           <button
             type="button"
+            v-if="!supplier"
             @click="accountCategory = 'oauth-based'"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
@@ -1446,6 +1450,7 @@
         <div class="mt-2 grid grid-cols-2 gap-3">
           <button
             type="button"
+            v-if="!supplier"
             @click="antigravityAccountType = 'oauth'"
             :class="[
               'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
@@ -1535,7 +1540,7 @@
           <p class="input-hint">{{ t('admin.accounts.upstream.apiKeyHint') }}</p>
         </div>
         <!-- 上游倍率自动探测：antigravity upstream 也是 API-key 账号 -->
-        <div class="flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600">
+        <div v-if="!supplier" class="flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600">
           <div>
             <label class="input-label mb-0">{{ t('admin.accounts.upstreamBilling.autoProbe') }}</label>
             <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
@@ -1837,7 +1842,7 @@
 
       <!-- API Key input (only for apikey type, excluding Antigravity which has its own fields) -->
       <div v-if="form.type === 'apikey' && form.platform !== 'antigravity'" class="space-y-4">
-        <div v-if="!authStore.isObserver" class="flex flex-wrap items-center gap-2">
+        <div v-if="!supplier && !authStore.isObserver" class="flex flex-wrap items-center gap-2">
           <button type="button" class="btn btn-secondary" :aria-pressed="!providerImportMode" @click="providerImportMode = false">{{ t('matureProviders.manual') }}</button>
           <button type="button" data-testid="provider-import-mode" class="btn btn-secondary" :aria-pressed="providerImportMode" @click="providerImportMode = true; apiKeyValue = ''; upstreamBillingAutoProbeEnabled = false">{{ t('matureProviders.useProvider') }}</button>
           <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.matureProviderImport" :user-id="authStore.user?.id" />
@@ -1931,7 +1936,7 @@
 
         </template>
         <!-- 上游倍率自动探测：全部 API-key 平台可用（所在区块已限定 apikey 类型） -->
-        <div
+        <div v-if="!supplier"
           class="flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600"
         >
           <div>
@@ -2032,7 +2037,7 @@
                 v-model="allowedModels"
                 @update:model-mappings="modelMappings = $event"
                 :platform="form.platform"
-                :sync-credentials="syncPreviewCredentials"
+                :show-sync-button="!supplier" :sync-credentials="syncPreviewCredentials"
                 @upstream-synced="upstreamModelsPreviewed = true"
               />
               <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -2564,7 +2569,7 @@
               v-model="allowedModels"
               @update:model-mappings="modelMappings = $event"
               platform="anthropic"
-              :sync-credentials="syncPreviewCredentials"
+              :show-sync-button="!supplier" :sync-credentials="syncPreviewCredentials"
               @upstream-synced="upstreamModelsPreviewed = true"
             />
             <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -2909,7 +2914,7 @@
               v-model="allowedModels"
               @update:model-mappings="modelMappings = $event"
               :platform="form.platform"
-              :sync-credentials="syncPreviewCredentials"
+              :show-sync-button="!supplier" :sync-credentials="syncPreviewCredentials"
               @upstream-synced="upstreamModelsPreviewed = true"
             />
             <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -3046,194 +3051,14 @@
             </button>
           </div>
 
-          <div v-if="tempUnschedRules.length > 0" class="space-y-3">
-            <div
-              v-for="(rule, index) in tempUnschedRules"
-              :key="getTempUnschedRuleKey(rule)"
-              class="rounded-lg border border-gray-200 p-3 dark:border-dark-600"
-            >
-              <div class="mb-2 flex items-center justify-between">
-                <span class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                  {{ t('admin.accounts.tempUnschedulable.ruleIndex', { index: index + 1 }) }}
-                </span>
-                <div class="flex items-center gap-2">
-                  <button
-                    type="button"
-                    :disabled="index === 0"
-                    @click="moveTempUnschedRule(index, -1)"
-                    class="rounded p-1 text-gray-400 transition-colors hover:text-gray-600 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:text-gray-200"
-                  >
-                    <Icon name="chevronUp" size="sm" :stroke-width="2" />
-                  </button>
-                  <button
-                    type="button"
-                    :disabled="index === tempUnschedRules.length - 1"
-                    @click="moveTempUnschedRule(index, 1)"
-                    class="rounded p-1 text-gray-400 transition-colors hover:text-gray-600 disabled:cursor-not-allowed disabled:opacity-40 dark:hover:text-gray-200"
-                  >
-                    <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
-                    </svg>
-                  </button>
-                  <button
-                    type="button"
-                    @click="removeTempUnschedRule(index)"
-                    class="rounded p-1 text-red-500 transition-colors hover:text-red-600"
-                  >
-                    <Icon name="x" size="sm" :stroke-width="2" />
-                  </button>
-                </div>
-              </div>
-
-              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                <div>
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.errorCode') }}</label>
-                  <input
-                    v-model.number="rule.error_code"
-                    type="number"
-                    min="100"
-                    max="599"
-                    class="input"
-                    :placeholder="t('admin.accounts.tempUnschedulable.errorCodePlaceholder')"
-                  />
-                </div>
-                <div>
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.durationMinutes') }}</label>
-                  <input
-                    v-model.number="rule.duration_minutes"
-                    type="number"
-                    min="1"
-                    class="input"
-                    :placeholder="t('admin.accounts.tempUnschedulable.durationPlaceholder')"
-                  />
-                  <p class="input-hint">{{ t('admin.accounts.tempUnschedulable.durationHint') }}</p>
-                </div>
-                <div class="sm:col-span-2">
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.scope') }}</label>
-                  <div
-                    class="grid grid-cols-1 gap-2 sm:grid-cols-2"
-                    role="radiogroup"
-                    :aria-label="t('admin.accounts.tempUnschedulable.scope')"
-                  >
-                    <button
-                      v-for="option in tempUnschedScopeOptions"
-                      :key="option.value"
-                      type="button"
-                      role="radio"
-                      :aria-checked="rule.scope === option.value"
-                      :data-testid="`temp-unsched-scope-${option.value}`"
-                      @click="rule.scope = option.value"
-                      :class="[
-                        'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                        rule.scope === option.value
-                          ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20'
-                          : 'border-gray-200 hover:border-gray-400 dark:border-dark-600 dark:hover:border-gray-600'
-                      ]"
-                    >
-                      <span
-                        :class="[
-                          'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2',
-                          rule.scope === option.value ? 'border-primary-500' : 'border-gray-300 dark:border-dark-500'
-                        ]"
-                      >
-                        <span v-if="rule.scope === option.value" class="h-1.5 w-1.5 rounded-full bg-primary-500" />
-                      </span>
-                      <span>
-                        <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ option.label }}</span>
-                        <span class="text-xs text-gray-500 dark:text-gray-400">{{ option.description }}</span>
-                      </span>
-                    </button>
-                  </div>
-                  <p class="input-hint">{{ t('admin.accounts.tempUnschedulable.scopeHint') }}</p>
-                </div>
-                <div class="sm:col-span-2">
-                  <div class="flex items-center gap-2">
-                    <label class="input-label">{{ t('admin.accounts.tempUnschedulable.streamTiming') }}</label>
-                    <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.tempUnschedStreamCountWindow" :user-id="authStore.user?.id" />
-                  </div>
-                  <div
-                    class="grid grid-cols-1 gap-2 sm:grid-cols-2"
-                    role="radiogroup"
-                    :aria-label="t('admin.accounts.tempUnschedulable.streamTiming')"
-                  >
-                    <button
-                      v-for="option in tempUnschedStreamTimingOptions"
-                      :key="option.value"
-                      type="button"
-                      role="radio"
-                      :aria-checked="rule.stream_timing === option.value"
-                      :data-testid="`temp-unsched-stream-${option.value}`"
-                      @click="rule.stream_timing = option.value"
-                      :class="[
-                        'flex items-center gap-3 rounded-lg border-2 p-3 text-left transition-all',
-                        rule.stream_timing === option.value
-                          ? 'border-primary-500 bg-primary-50 dark:bg-primary-900/20'
-                          : 'border-gray-200 hover:border-gray-400 dark:border-dark-600 dark:hover:border-gray-600'
-                      ]"
-                    >
-                      <span
-                        :class="[
-                          'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-2',
-                          rule.stream_timing === option.value ? 'border-primary-500' : 'border-gray-300 dark:border-dark-500'
-                        ]"
-                      >
-                        <span v-if="rule.stream_timing === option.value" class="h-1.5 w-1.5 rounded-full bg-primary-500" />
-                      </span>
-                      <span>
-                        <span class="block text-sm font-medium text-gray-900 dark:text-white">{{ option.label }}</span>
-                        <span class="text-xs text-gray-500 dark:text-gray-400">{{ option.description }}</span>
-                      </span>
-                    </button>
-                  </div>
-                  <p class="input-hint">{{ t('admin.accounts.tempUnschedulable.streamTimingHint') }}</p>
-                </div>
-                <div class="sm:col-span-2">
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.triggerCount') }}</label>
-                  <input
-                    v-model.number="rule.trigger_count"
-                    type="number"
-                    min="1"
-                    max="1000"
-                    class="input"
-                    data-testid="temp-unsched-trigger-count"
-                    :placeholder="t('admin.accounts.tempUnschedulable.triggerCountPlaceholder')"
-                  />
-                  <p class="input-hint">{{ t('admin.accounts.tempUnschedulable.triggerCountHint') }}</p>
-                </div>
-                <div class="sm:col-span-2">
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.triggerWindowMinutes') }}</label>
-                  <input
-                    v-model.number="rule.trigger_window_minutes"
-                    type="number"
-                    min="1"
-                    class="input"
-                    data-testid="temp-unsched-trigger-window"
-                    :placeholder="t('admin.accounts.tempUnschedulable.triggerWindowPlaceholder')"
-                  />
-                  <p class="input-hint">{{ t('admin.accounts.tempUnschedulable.triggerWindowHint') }}</p>
-                </div>
-                <div class="sm:col-span-2">
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.keywords') }}</label>
-                  <input
-                    v-model="rule.keywords"
-                    type="text"
-                    class="input"
-                    :placeholder="t('admin.accounts.tempUnschedulable.keywordsPlaceholder')"
-                  />
-                  <p class="input-hint">{{ t('admin.accounts.tempUnschedulable.keywordsHint') }}</p>
-                </div>
-                <div class="sm:col-span-2">
-                  <label class="input-label">{{ t('admin.accounts.tempUnschedulable.description') }}</label>
-                  <input
-                    v-model="rule.description"
-                    type="text"
-                    class="input"
-                    :placeholder="t('admin.accounts.tempUnschedulable.descriptionPlaceholder')"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
+          <TempUnschedRuleList
+            v-model:reveal="tempUnschedRevealRequested"
+            :rules="tempUnschedRules"
+            :user-id="authStore.user?.id"
+            @move="moveTempUnschedRule"
+            @remove="removeTempUnschedRule"
+            @choose-timing="(rule, value) => { rule.stream_timing = value }"
+          />
 
           <button
             type="button"
@@ -3585,17 +3410,29 @@
       <div v-if="!authStore.isObserver">
         <div class="mb-1 flex items-center gap-2">
           <label class="input-label mb-0">{{ t('admin.accounts.proxy') }}</label>
-          <ProxyAdBanner />
+          <ProxyAdBanner v-if="!supplier" />
         </div>
-        <OpenAIProxySettings v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
+        <select v-if="supplier" v-model="form.proxy_id" class="input" :disabled="proxiesLoading">
+          <option :value="null">{{ t('admin.accounts.noProxy') }}</option>
+          <option v-for="proxy in proxies" :key="proxy.id" :value="proxy.id">{{ proxy.name }} ({{ proxy.protocol }})</option>
+        </select>
+        <OpenAIProxySettings v-else-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
           v-model:mode="openaiProxyMode" v-model:single-proxy-id="form.proxy_id" v-model:proxy-ids="openaiProxyIds"
-          :proxies="proxies" :loading="proxiesLoading" :load-error="proxiesLoadError"
+          :proxies="proxyOptions" :native-ipv6="nativeIpv6" :auto-assign-ipv6="autoAssignIpv6"
+          :loading="proxiesLoading" :load-error="proxiesLoadError"
           :user-id="authStore.user?.id" @retry="emit('retry-proxies')" />
-        <ProxySelector v-else v-model="form.proxy_id" :proxies="proxies" />
+        <ProxySelector v-else v-model="form.proxy_id" :proxies="proxyOptions" :native-ipv6="nativeIpv6" :auto-assign-ipv6="autoAssignIpv6" />
         <p v-if="isOpenAITwoFA && openaiProxyMode === 'request'" class="input-hint" role="alert" data-testid="openai-proxy-two-fa-hint">
           {{ t('admin.accounts.openai.proxyTwoFAFirstImport') }}
         </p>
       </div>
+
+      <UpstreamRoutesEditor
+        v-if="upstreamRoutesSupported"
+        v-model="upstreamRoutes"
+        class="border-t border-gray-200 pt-4 dark:border-dark-600"
+        :user-id="authStore.user?.id"
+      />
 
       <UpstreamRequestIdHeaderField
         v-model="upstreamRequestIdHeader"
@@ -3603,17 +3440,32 @@
         :type="form.type"
       />
 
-      <div class="grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <label class="input-label">{{ t('admin.accounts.concurrency') }}</label>
-          <input v-model.number="form.concurrency" type="number" min="1" class="input"
-            @input="form.concurrency = Math.max(1, form.concurrency || 1)" />
+          <input
+            v-model.number="form.concurrency"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            step="1"
+            placeholder="1"
+            class="input"
+            @blur="form.concurrency = normalizePositiveIntOnBlur(form.concurrency)"
+          />
         </div>
         <div>
           <label class="input-label">{{ t('admin.accounts.loadFactor') }}</label>
-          <input v-model.number="form.load_factor" type="number" min="1"
-            class="input" :placeholder="String(form.concurrency || 1)"
-            @input="form.load_factor = (form.load_factor &amp;&amp; form.load_factor >= 1) ? form.load_factor : null" />
+          <input
+            v-model.number="form.load_factor"
+            type="number"
+            inputmode="numeric"
+            min="1"
+            step="1"
+            class="input"
+            :placeholder="String(resolvedConcurrency)"
+            @blur="form.load_factor = resolveOptionalPositiveIntInput(form.load_factor)"
+          />
           <p class="input-hint">{{ t('admin.accounts.loadFactorHint') }}</p>
         </div>
         <div>
@@ -3621,18 +3473,31 @@
           <input
             v-model.number="form.priority"
             type="number"
+            inputmode="numeric"
             min="1"
+            step="1"
+            placeholder="1"
             class="input"
             data-tour="account-form-priority"
+            @blur="form.priority = normalizePositiveIntOnBlur(form.priority)"
           />
           <p class="input-hint">{{ t('admin.accounts.priorityHint') }}</p>
         </div>
-        <div>
+        <div v-if="!supplier">
           <label class="input-label">{{ t('admin.accounts.billingRateMultiplier') }}</label>
-          <input v-model.number="form.rate_multiplier" type="number" min="0" step="0.001" class="input" />
+          <input
+            v-model.number="form.rate_multiplier"
+            type="number"
+            inputmode="decimal"
+            min="0"
+            step="0.001"
+            placeholder="1"
+            class="input"
+            @blur="form.rate_multiplier = normalizeNonNegativeNumberOnBlur(form.rate_multiplier)"
+          />
           <p class="input-hint">{{ t('admin.accounts.billingRateMultiplierHint') }}</p>
         </div>
-        <div>
+        <div v-if="!supplier">
           <label class="input-label" for="account-cost-multiplier">{{ t('admin.accounts.costMultiplier') }}</label>
           <input
             id="account-cost-multiplier"
@@ -4308,6 +4173,13 @@
         scope="create"
       />
 
+      <OpenAIAudioInputSetting
+        v-if="form.platform === 'openai'"
+        v-model:allowed="audioInputAllowed"
+        :user-id="authStore.user?.id"
+        scope="create"
+      />
+
       <!-- Codex 指纹收敛模式（仅 OpenAI OAuth） -->
       <div
         v-if="form.platform === 'openai' && accountCategory === 'oauth-based'"
@@ -4426,36 +4298,11 @@
         </div>
       </div>
 
-      <!-- OpenAI APIKey images: backfill b64_json from url -->
-      <div
+      <OpenAIImageResponseSettings
         v-if="form.platform === 'openai' && accountCategory === 'apikey'"
-        class="flex items-center justify-between gap-4 border-t border-gray-200 pt-4 dark:border-dark-600"
-      >
-        <div>
-          <label class="input-label mb-0">{{ t('admin.accounts.openai.imagesUrlToB64Json') }}</label>
-          <p class="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {{ t('admin.accounts.openai.imagesUrlToB64JsonDesc') }}
-          </p>
-        </div>
-        <button
-          type="button"
-          data-testid="openai-images-url-to-b64-json-toggle"
-          role="switch"
-          :aria-checked="openAIImagesUrlToB64JsonEnabled"
-          @click="openAIImagesUrlToB64JsonEnabled = !openAIImagesUrlToB64JsonEnabled"
-          :class="[
-            'relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2',
-            openAIImagesUrlToB64JsonEnabled ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
-          ]"
-        >
-          <span
-            :class="[
-              'pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
-              openAIImagesUrlToB64JsonEnabled ? 'translate-x-5' : 'translate-x-0'
-            ]"
-          />
-        </button>
-      </div>
+        v-model="imageResponseSettings"
+        :user-id="authStore.user?.id"
+      />
 
       <!-- OpenAI images: size tier routing -->
       <div
@@ -4539,7 +4386,8 @@
         </div>
 
         <!-- Group Selection - 仅标准模式显示 -->
-        <GroupSelector
+        <SupplierTermsFields v-if="supplier" v-model="terms" />
+        <GroupSelector v-else
           v-model="form.group_ids"
           :groups="groups"
           :platform="form.platform"
@@ -4600,7 +4448,7 @@
         <button
           type="submit"
           form="create-account-form"
-          :disabled="submitting"
+          :disabled="submitting || nativeIpv6?.allocating"
           class="btn btn-primary"
           data-tour="account-form-submit"
         >
@@ -4969,12 +4817,20 @@ import type { CodexSessionImportRequest as UpstreamImportRequest, OpenAICodexPAT
 import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
 import Select from '@/components/common/Select.vue'
 import CodexVideoReadSettings from '@/components/account/CodexVideoReadSettings.vue'
-import { type VideoReadMode, writeVideoReadMode } from '@/utils/codexVideoRead'
+import OpenAIAudioInputSetting from '@/components/account/OpenAIAudioInputSetting.vue'
+import { writeAudioInput } from '@/utils/openaiAudioInput'
+import { type VideoAudioMode, videoAudioSetting, type VideoReadMode, writeVideoReadMode } from '@/utils/codexVideoRead'
 import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import MatureProviderImport, { type ProviderSelection } from './MatureProviderImport.vue'
 import GatewayAccountFields from './GatewayAccountFields.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import TempUnschedRuleList from './TempUnschedRuleList.vue'
+import type { TempUnschedRuleForm } from './tempUnschedRuleForm'
 import OpenAIAzureResponseHeaders from './OpenAIAzureResponseHeaders.vue'
+import OpenAIImageResponseSettings, {
+  applyImageResponseSettings,
+  readImageResponseSettings
+} from './OpenAIImageResponseSettings.vue'
 import UpstreamPoolNotice from './UpstreamPoolNotice.vue'
 import OpenAIProxySettings from '@/components/account/OpenAIProxySettings.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
@@ -4985,10 +4841,16 @@ import {
   applyOpenAIImageSizeTiersToExtra,
   type OpenAIImageSizeTier
 } from '@/components/account/openaiImageSizeTiers'
+import UpstreamRoutesEditor from '@/components/account/UpstreamRoutesEditor.vue'
+import { UPSTREAM_ROUTES_EXTRA_KEY, buildUpstreamRoutes, findUpstreamRouteProblem, supportsUpstreamRoutes, type UpstreamRouteRow } from '@/utils/upstreamRoutes'
 import UpstreamGroupSyncButton from '@/components/account/UpstreamGroupSyncButton.vue'
 import PlatformIcon from '@/components/common/PlatformIcon.vue'
 import Icon from '@/components/icons/Icon.vue'
 import ProxySelector from '@/components/common/ProxySelector.vue'
+import { useAccountProxies } from '@/composables/useAccountProxies'
+import { useCustomApiOptions } from '@/composables/useCustomApiOptions'
+import { normalizeCapabilities } from '@/utils/openaiCapabilities'
+import { extractApiErrorMessage } from '@/utils/apiError'
 import ProxyAdBanner from '@/components/common/ProxyAdBanner.vue'
 import GroupSelector from '@/components/common/GroupSelector.vue'
 import ModelWhitelistSelector from '@/components/account/ModelWhitelistSelector.vue'
@@ -5061,6 +4923,14 @@ import {
   type OpenAIWSMode
 } from '@/utils/openaiWsMode'
 import OAuthAuthorizationFlow from './OAuthAuthorizationFlow.vue'
+import {
+  normalizeNonNegativeNumberOnBlur,
+  normalizePositiveIntOnBlur,
+  resolveNonNegativeNumberInput,
+  resolveOptionalPositiveIntInput,
+  resolvePositiveIntInput,
+  type NumericInputValue
+} from '@/utils/numberInput'
 
 // Type for exposed OAuthAuthorizationFlow component
 // Note: defineExpose automatically unwraps refs, so we use the unwrapped types
@@ -5095,12 +4965,23 @@ const oauthStepTitle = computed(() => {
 // 上游ID：直接上游声明请求标识的响应头名，留空不记录。
 const costMultiplier = ref(DEFAULT_ACCOUNT_COST_MULTIPLIER)
 const upstreamRequestIdHeader = ref('')
+const upstreamRoutes = ref<UpstreamRouteRow[]>([])
+const upstreamRoutesSupported = computed(() => supportsUpstreamRoutes(form.platform, form.type))
 const withAccountExtraSettings = (extra?: Record<string, unknown>): Record<string, unknown> => {
   if (!isValidAccountCostMultiplier(costMultiplier.value)) {
     throw new Error(t('admin.accounts.costMultiplierInvalid'))
   }
   const name = upstreamRequestIdHeader.value.trim()
-  return { ...(extra || {}), cost_multiplier: costMultiplier.value, ...(name ? { upstream_request_id_header: name } : {}) }
+  const routes = upstreamRoutesSupported.value ? upstreamRoutes.value : []
+  if (findUpstreamRouteProblem(routes)) {
+    throw new Error(t('admin.accounts.upstreamRoutes.fixProblems'))
+  }
+  return {
+    ...(extra || {}),
+    cost_multiplier: costMultiplier.value,
+    ...(name ? { upstream_request_id_header: name } : {}),
+    ...(routes.length ? { [UPSTREAM_ROUTES_EXTRA_KEY]: buildUpstreamRoutes(routes) } : {})
+  }
 }
 
 const baseUrlHint = computed(() => {
@@ -5163,7 +5044,12 @@ const apiKeyValuePlaceholder = computed(() => {
   }
 })
 
+import { supplierAccounts, supplyTerms } from '@/api/supplierAccounts'
+import SupplierTermsFields from './SupplierTermsFields.vue'
+const terms = ref(supplyTerms())
+
 interface Props {
+  supplier?: boolean
   show: boolean
   mediaKind?: 'image' | 'video'
   proxies: Proxy[]
@@ -5182,6 +5068,9 @@ const emit = defineEmits<{
 
 const appStore = useAppStore()
 const authStore = useAuthStore()
+const { proxyOptions, nativeIpv6, ensureStatus } = useAccountProxies(props)
+const preparingOAuthProxy = ref(false)
+const oauthProxyError = ref('')
 const gatewayKind = ref<'sub2api' | 'new_api'>('sub2api')
 const gatewayBaseUrl = ref('')
 const gatewayApiKey = ref('')
@@ -5215,6 +5104,7 @@ const currentSessionId = computed(() => {
 })
 
 const currentOAuthLoading = computed(() => {
+  if (preparingOAuthProxy.value) return true
   if (form.platform === 'openai') return openaiOAuth.loading.value
   if (form.platform === 'gemini') return geminiOAuth.loading.value
   if (form.platform === 'antigravity') return antigravityOAuth.loading.value
@@ -5223,6 +5113,7 @@ const currentOAuthLoading = computed(() => {
 })
 
 const currentOAuthError = computed(() => {
+  if (oauthProxyError.value) return oauthProxyError.value
   if (form.platform === 'openai') return openaiOAuth.error.value
   if (form.platform === 'gemini') return geminiOAuth.error.value
   if (form.platform === 'antigravity') return antigravityOAuth.error.value
@@ -5237,18 +5128,6 @@ const oauthFlowRef = ref<OAuthFlowExposed | null>(null)
 interface ModelMapping {
   from: string
   to: string
-}
-
-interface TempUnschedRuleForm {
-  error_code: number | null
-  keywords: string
-  duration_minutes: number | null
-  description: string
-  // 作用范围：account 暂停整个账号，model 只冷却本次请求的模型。
-  scope: TempUnschedulableScope
-  stream_timing: TempUnschedulableStreamTiming
-  trigger_count: number
-  trigger_window_minutes: number
 }
 
 // State
@@ -5269,7 +5148,7 @@ const openaiProxyFingerprint = (proxy: Proxy) => JSON.stringify([
 ])
 const resolveOpenAIMaintenanceProxyId = () => {
   if (openaiProxyMode.value !== 'request') return form.proxy_id
-  return openaiProxyIds.value.find(id => props.proxies.some(proxy => proxy.id === id && proxy.status === 'active' &&
+  return openaiProxyIds.value.find(id => props.proxies.some(proxy => proxy.id === id && proxy.protocol !== 'ipv6' && proxy.status === 'active' &&
     (!proxy.expires_at || Date.parse(proxy.expires_at) > Date.now()))) ?? null
 }
 function validateOpenAIRequestProxies(): boolean {
@@ -5309,9 +5188,9 @@ const isOpenAITwoFA = computed(() => form.platform === 'openai' && accountCatego
 // 「降智后自动开启 BPS」：OpenAI OAuth / 2FA 添加时可选，账号建好后按这里的设置给每个新账号建一条质量运维规则。
 const autoBPS = useAccountAutoBPS()
 const globalBpsEnabled = computed(() => appStore.cachedPublicSettings?.excel_bps_enabled !== false)
-const autoBPSAvailable = computed(() => globalBpsEnabled.value && form.platform === 'openai' && accountCategory.value === 'oauth-based' && !isOpenAIBPSOAuth.value)
+const autoBPSAvailable = computed(() => !props.supplier && globalBpsEnabled.value && form.platform === 'openai' && accountCategory.value === 'oauth-based' && !isOpenAIBPSOAuth.value)
 const submitting = ref(false)
-const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>('oauth-based') // UI selection for account category
+const accountCategory = ref<'oauth-based' | 'apikey' | 'bedrock' | 'service_account'>(props.supplier ? 'apikey' : 'oauth-based') // UI selection for account category
 const addMethod = ref<AddMethod>('oauth') // For oauth-based: 'oauth' or 'setup-token'
 const geminiUpstreamProtocol = ref<GeminiUpstreamProtocol>('gemini')
 const geminiUpstreamURLs = ref(emptyGeminiProtocolURLs())
@@ -5778,9 +5657,8 @@ const openAIResponseTierBillingEnabled = ref(false)
 const openAICompactMode = ref<OpenAICompactMode>('auto')
 const openAIAzureHeaders = ref(false)
 const openAIResponsesMode = ref<OpenAIResponsesMode>('auto')
-// Images 非流式响应缺 b64_json 时由网关下载 url 回填（仅 OpenAI API Key）。
-const openAIImagesUrlToB64JsonEnabled = ref(false)
 const openAIImageSizeTiers = ref<OpenAIImageSizeTier[]>([...OPENAI_IMAGE_SIZE_TIERS])
+const imageResponseSettings = ref(readImageResponseSettings())
 const openAIEndpointCapabilities = ref<OpenAIEndpointCapability[]>(['chat_completions', 'embeddings'])
 const openaiOAuthResponsesWebSocketV2Mode = ref<OpenAIWSMode>(OPENAI_WS_MODE_OFF)
 const openaiOAuthWSSSEAcceleration = ref(false)
@@ -5789,7 +5667,8 @@ const codexCLIOnlyEnabled = ref(false)
 const codexCLIOnlyAppServerEnabled = ref(false)
 const codexRequestCompressionEnabled = ref(false)
 const videoMode = ref<VideoReadMode>('inherit')
-const videoAudio = ref(false)
+const videoAudio = ref<VideoAudioMode>('frames')
+const audioInputAllowed = ref(true)
 const showVideoSettings = computed(() => form.platform === 'openai' && (
   form.type === 'apikey' || (form.type === 'oauth' && !isOpenAIBPSOAuth.value && !openaiPassthroughEnabled.value)
 ))
@@ -5841,11 +5720,11 @@ const {
 } = useQuotaNotifyState()
 
 // Load global feature states once
-adminAPI.accounts.getManagementCapabilities().then(cfg => {
+if (!props.supplier) adminAPI.accounts.getManagementCapabilities().then(cfg => {
   webSearchGlobalEnabled.value = cfg?.web_search_enabled === true
 }).catch(() => { webSearchGlobalEnabled.value = false })
 
-loadQuotaNotifyGlobal()
+if (!props.supplier) loadQuotaNotifyGlobal()
 const mixedScheduling = ref(false) // For antigravity accounts: enable mixed scheduling
 const allowOverages = ref(false) // For antigravity accounts: enable AI Credits overages
 const antigravityAccountType = ref<'oauth' | 'upstream'>('oauth') // For antigravity: oauth or upstream
@@ -5885,10 +5764,12 @@ watch(vertexAuthMode, () => {
 })
 const tempUnschedEnabled = ref(false)
 const tempUnschedRules = ref<TempUnschedRuleForm[]>([])
+// The OAuth exchange validates on another step where the list is not mounted; the list
+// consumes this request once it is shown again.
+const tempUnschedRevealRequested = ref(false)
 const getModelMappingKey = createStableObjectKeyResolver<ModelMapping>('create-model-mapping')
 const getOpenAICompactModelMappingKey = createStableObjectKeyResolver<ModelMapping>('create-openai-compact-model-mapping')
 const getAntigravityModelMappingKey = createStableObjectKeyResolver<ModelMapping>('create-antigravity-model-mapping')
-const getTempUnschedRuleKey = createStableObjectKeyResolver<TempUnschedRuleForm>('create-temp-unsched-rule')
 const geminiOAuthType = ref<'code_assist' | 'google_one' | 'ai_studio'>('google_one')
 const geminiAIStudioOAuthEnabled = ref(false)
 const openAICompactModeOptions = computed(() => [
@@ -5914,21 +5795,17 @@ const openAITextEndpointCapabilityLabel = computed(() => {
   }
   return t('admin.accounts.openai.capabilityTextAuto')
 })
+const customApis = useCustomApiOptions(computed(() => !props.supplier && props.show && form.platform === 'openai' && accountCategory.value === 'apikey'))
 const openAIEndpointCapabilityOptions = computed<{ value: OpenAIEndpointCapability; label: string }[]>(() => [
   { value: 'chat_completions', label: openAITextEndpointCapabilityLabel.value },
   { value: 'embeddings', label: t('admin.accounts.openai.capabilityEmbeddings') },
   { value: 'seedance', label: 'Seedance (Ark)' },
-  { value: 'videos', label: 'OpenAI Videos' }
+  { value: 'videos', label: 'OpenAI Videos' },
+  ...customApis.withChosen(openAIEndpointCapabilities.value)
 ])
 const openAITextGenerationCapabilityEnabled = computed(() =>
   openAIEndpointCapabilities.value.includes('chat_completions')
 )
-
-const normalizeOpenAIEndpointCapabilities = (values: OpenAIEndpointCapability[]) => {
-  const allowed: OpenAIEndpointCapability[] = ['chat_completions', 'embeddings', 'seedance', 'videos']
-  const selected = allowed.filter((value) => values.includes(value))
-  return selected.length > 0 ? selected : ['chat_completions', 'embeddings'] as OpenAIEndpointCapability[]
-}
 
 const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, event?: Event) => {
   if (openAIEndpointCapabilities.value.includes(capability)) {
@@ -5945,14 +5822,14 @@ const toggleOpenAIEndpointCapability = (capability: OpenAIEndpointCapability, ev
     }
     return
   }
-  openAIEndpointCapabilities.value = normalizeOpenAIEndpointCapabilities([
+  openAIEndpointCapabilities.value = normalizeCapabilities([
     ...openAIEndpointCapabilities.value,
     capability
   ])
 }
 
 const applyOpenAIEndpointCapabilities = (credentials: Record<string, unknown>) => {
-  const capabilities = normalizeOpenAIEndpointCapabilities(openAIEndpointCapabilities.value)
+  const capabilities = normalizeCapabilities(openAIEndpointCapabilities.value)
   if (capabilities.length === 2 && capabilities.includes('chat_completions') && capabilities.includes('embeddings')) {
     delete credentials.openai_capabilities
     return
@@ -6081,31 +5958,6 @@ const geminiHelpLinks = {
 
 // Computed: current preset mappings based on platform
 const presetMappings = computed(() => getPresetMappingsByPlatform(form.platform))
-const tempUnschedScopeOptions = computed<Array<{ value: TempUnschedulableScope; label: string; description: string }>>(() => [
-  {
-    value: 'model',
-    label: t('admin.accounts.tempUnschedulable.scopeModel'),
-    description: t('admin.accounts.tempUnschedulable.scopeModelDesc')
-  },
-  {
-    value: 'account',
-    label: t('admin.accounts.tempUnschedulable.scopeAccount'),
-    description: t('admin.accounts.tempUnschedulable.scopeAccountDesc')
-  }
-])
-const tempUnschedStreamTimingOptions = computed<Array<{ value: TempUnschedulableStreamTiming; label: string; description: string }>>(() => [
-  {
-    value: 'before_stream',
-    label: t('admin.accounts.tempUnschedulable.streamTimingBefore'),
-    description: t('admin.accounts.tempUnschedulable.streamTimingBeforeDesc')
-  },
-  {
-    value: 'after_stream',
-    label: t('admin.accounts.tempUnschedulable.streamTimingAfter'),
-    description: t('admin.accounts.tempUnschedulable.streamTimingAfterDesc')
-  }
-])
-
 const tempUnschedPresets = computed(() => [
   {
     label: t('admin.accounts.tempUnschedulable.presets.overloadLabel'),
@@ -6155,13 +6007,27 @@ const form = reactive({
   type: 'oauth' as AccountType, // Will be 'oauth', 'setup-token', or 'apikey'
   credentials: {} as Record<string, unknown>,
   proxy_id: null as number | null,
-  concurrency: 10,
-  load_factor: null as number | null,
-  priority: 1,
-  rate_multiplier: 1,
+  concurrency: 10 as NumericInputValue,
+  load_factor: null as NumericInputValue,
+  priority: 1 as NumericInputValue,
+  rate_multiplier: 1 as NumericInputValue,
   group_ids: [] as number[],
   stream_only: false,
   expires_at: null as number | null
+})
+const resolvedConcurrency = computed(() => resolvePositiveIntInput(form.concurrency, 1))
+const resolvedLoadFactor = computed(() => resolveOptionalPositiveIntInput(form.load_factor))
+const resolvedPriority = computed(() => resolvePositiveIntInput(form.priority, 1))
+const resolvedRateMultiplier = computed(() => resolveNonNegativeNumberInput(form.rate_multiplier, 1))
+
+const usesRequestProxies = computed(() => form.platform === 'openai' && form.type === 'oauth' && openaiProxyMode.value === 'request')
+const autoAssignIpv6 = computed(() => {
+  const status = nativeIpv6.value?.status
+  return !!status?.configured && status.auto_assign && form.type !== 'gateway' && !usesRequestProxies.value &&
+    !(form.type === 'oauth' && status.static_pool_platform === form.platform)
+})
+watch(autoAssignIpv6, enabled => {
+  if (!enabled && form.proxy_id === 0) form.proxy_id = null
 })
 
 // Helper to check if current type needs OAuth flow
@@ -6192,6 +6058,7 @@ const expiresAtInput = computed({
 })
 
 const canExchangeCode = computed(() => {
+  if (preparingOAuthProxy.value || oauthProxyError.value) return false
   const authCode = oauthFlowRef.value?.authCode || ''
   if (form.platform === 'openai') {
     return authCode.trim() && openaiOAuth.sessionId.value && !openaiOAuth.loading.value
@@ -6214,7 +6081,7 @@ watch(
   (newVal) => {
     if (newVal) {
       // Load TLS fingerprint profiles
-      adminAPI.tlsFingerprintProfiles.list()
+      if (!props.supplier) adminAPI.tlsFingerprintProfiles.list()
         .then(profiles => { tlsFingerprintProfiles.value = profiles.map(p => ({ id: p.id, name: p.name })) })
         .catch(() => { tlsFingerprintProfiles.value = [] })
       // Modal opened - fill related models
@@ -6222,7 +6089,7 @@ watch(
       // Antigravity: 默认使用映射模式并填充默认映射
       if (form.platform === 'antigravity') {
         antigravityModelRestrictionMode.value = 'mapping'
-        fetchAntigravityDefaultMappings().then(mappings => {
+        if (!props.supplier) fetchAntigravityDefaultMappings().then(mappings => {
           antigravityModelMappings.value = [...mappings]
         })
         antigravityWhitelistModels.value = []
@@ -6307,12 +6174,12 @@ watch(
     // Antigravity: 默认使用映射模式并填充默认映射
     if (newPlatform === 'antigravity') {
       antigravityModelRestrictionMode.value = 'mapping'
-      fetchAntigravityDefaultMappings().then(mappings => {
+      if (!props.supplier) fetchAntigravityDefaultMappings().then(mappings => {
         antigravityModelMappings.value = [...mappings]
       })
       antigravityWhitelistModels.value = []
-      accountCategory.value = 'oauth-based'
-      antigravityAccountType.value = 'oauth'
+      accountCategory.value = props.supplier ? 'apikey' : 'oauth-based'
+      antigravityAccountType.value = props.supplier ? 'upstream' : 'oauth'
     } else {
       allowOverages.value = false
       antigravityProjectId.value = ''
@@ -6321,17 +6188,17 @@ watch(
       antigravityModelRestrictionMode.value = 'mapping'
     }
     if (newPlatform === 'grok') {
-      accountCategory.value = 'oauth-based'
+      accountCategory.value = props.supplier ? 'apikey' : 'oauth-based'
       addMethod.value = 'oauth'
       modelRestrictionMode.value = 'mapping'
       form.concurrency = 1
       form.load_factor = null
     }
     if (newPlatform !== 'gemini' && newPlatform !== 'anthropic' && accountCategory.value === 'service_account') {
-      accountCategory.value = 'oauth-based'
+      accountCategory.value = props.supplier ? 'apikey' : 'oauth-based'
     }
     if (newPlatform !== 'anthropic' && accountCategory.value === 'bedrock') {
-      accountCategory.value = 'oauth-based'
+      accountCategory.value = props.supplier ? 'apikey' : 'oauth-based'
     }
     // Reset Bedrock fields when switching platforms
     bedrockAccessKeyId.value = ''
@@ -6365,7 +6232,8 @@ watch(
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
       videoMode.value = 'inherit'
-      videoAudio.value = false
+      videoAudio.value = 'frames'
+      audioInputAllowed.value = true
     }
     if (newPlatform !== 'anthropic') {
       anthropicPassthroughEnabled.value = false
@@ -6385,8 +6253,8 @@ watch(
     headerOverrideEnabled.value = false
     headerOverrideRows.value = []
     openAIAzureHeaders.value = false
-    openAIImagesUrlToB64JsonEnabled.value = false
     openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
+    imageResponseSettings.value = readImageResponseSettings()
     grokOAuthCustomBaseUrlEnabled.value = false
     grokOAuthBaseUrl.value = ''
     // Reset OAuth states
@@ -6408,10 +6276,10 @@ watch(
       codexCLIOnlyAppServerEnabled.value = false
       codexRequestCompressionEnabled.value = false
       videoMode.value = category === 'apikey' && platform === 'openai' ? 'disabled' : 'inherit'
-      videoAudio.value = false
+      videoAudio.value = 'frames'
     } else if (platform === 'openai') {
       videoMode.value = 'inherit'
-      videoAudio.value = false
+      videoAudio.value = 'frames'
     }
     if (platform !== 'openai' || category !== 'apikey') {
       openAIIgnoreDefaultServiceTierDowngradeEnabled.value = false
@@ -6435,7 +6303,7 @@ watch(
 watch(
   [() => props.show, () => form.platform, accountCategory],
   async ([show, platform, category]) => {
-    if (!show || platform !== 'gemini' || category !== 'oauth-based') {
+    if (props.supplier || !show || platform !== 'gemini' || category !== 'oauth-based') {
       geminiAIStudioOAuthEnabled.value = false
       return
     }
@@ -6648,6 +6516,7 @@ const applyTempUnschedConfig = (credentials: Record<string, unknown>) => {
 
   const rules = buildTempUnschedRules(tempUnschedRules.value)
   if (rules.length === 0) {
+    tempUnschedRevealRequested.value = true
     appStore.showError(t('admin.accounts.tempUnschedulable.rulesInvalid'))
     return false
   }
@@ -6726,7 +6595,7 @@ const withAntigravityConfirmFlag = (payload: CreateAccountRequest): CreateAccoun
 }
 
 const ensureAntigravityMixedChannelConfirmed = async (onConfirm: () => Promise<void>): Promise<boolean> => {
-  if (!needsMixedChannelCheck(form.platform)) {
+  if (props.supplier || !needsMixedChannelCheck(form.platform)) {
     return true
   }
   if (antigravityMixedChannelConfirmed.value) {
@@ -6788,6 +6657,8 @@ async function runChannelCreation<T>(kind: string, payload: unknown, operation: 
 }
 function createAccountWithUpstream(payload: CreateAccountRequest) {
  payload = { ...payload, stream_only: form.stream_only }
+ if (props.supplier) return supplierAccounts.create(payload, terms.value)
+ if (autoAssignIpv6.value && payload.proxy_id === null) delete payload.proxy_id
  if (providerImportMode.value && payload.type === 'apikey' && providerSelection.value) {
    const credentials = { ...payload.credentials }
    delete credentials.api_key
@@ -6825,7 +6696,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       Object.values(modelMapping).some((target) =>
         typeof target === 'string' && target.trim() !== '' && !target.includes('*')
       )
-    if (upstreamModelsPreviewed.value || hasConcreteMappedTarget) {
+    if (!props.supplier && (upstreamModelsPreviewed.value || hasConcreteMappedTarget)) {
       try {
         const result = await adminAPI.accounts.syncUpstreamModels(account.id)
         const warnings = result.warnings ?? []
@@ -6839,7 +6710,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       }
     }
     if (
-      payload.type === 'apikey' &&
+      !props.supplier && payload.type === 'apikey' &&
       payload.upstream_billing_probe_enabled === true
     ) {
       try {
@@ -6862,7 +6733,8 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
       })
       return
     }
-    appStore.showError(error.response?.data?.message || error.response?.data?.detail || t('admin.accounts.failedToCreate'))
+    appStore.showError(error.response?.data?.message || error.response?.data?.detail ||
+      (nativeIpv6.value?.status?.configured && error.message) || t('admin.accounts.failedToCreate'))
   } finally {
     submitting.value = false
   }
@@ -6870,6 +6742,7 @@ const submitCreateAccount = async (payload: CreateAccountRequest) => {
 
 // Methods
 const resetForm = () => {
+  terms.value = supplyTerms()
   qwenSessionCache.value = false
   qwenStrictAffinity.value = false
   initialChannelId.value = 0
@@ -6891,7 +6764,7 @@ const resetForm = () => {
   extraImageModelPrefixes.value = ''
   form.notes = ''
   form.platform = 'anthropic'
-  form.type = 'oauth'
+  form.type = props.supplier ? 'apikey' : 'oauth'
   form.credentials = {}
   form.proxy_id = null
   form.concurrency = 10
@@ -6901,7 +6774,7 @@ const resetForm = () => {
   form.rate_multiplier = 1
   form.group_ids = []
   form.expires_at = null
-  accountCategory.value = 'oauth-based'
+  accountCategory.value = props.supplier ? 'apikey' : 'oauth-based'
   addMethod.value = 'oauth'
   accountMode.value = 'payg'
   openCodeAccountMode.value = 'zen'
@@ -6917,6 +6790,7 @@ const resetForm = () => {
   providerSelection.value = null
   apiKeyValue.value = ''
   upstreamRequestIdHeader.value = ''
+  upstreamRoutes.value = []
   upstreamBillingAutoProbeEnabled.value = true
   upstreamGroupSyncEnabled.value = false
   createSchedulingThresholdOverrideEnabled.value = false
@@ -6937,7 +6811,7 @@ const resetForm = () => {
 
   antigravityModelRestrictionMode.value = 'mapping'
   antigravityWhitelistModels.value = []
-  fetchAntigravityDefaultMappings().then(mappings => {
+  if (!props.supplier) fetchAntigravityDefaultMappings().then(mappings => {
     antigravityModelMappings.value = [...mappings]
   })
   poolModeEnabled.value = false
@@ -6952,8 +6826,8 @@ const resetForm = () => {
   customErrorCodeInput.value = null
   headerOverrideEnabled.value = false
   headerOverrideRows.value = []
-  openAIImagesUrlToB64JsonEnabled.value = false
   openAIImageSizeTiers.value = [...OPENAI_IMAGE_SIZE_TIERS]
+  imageResponseSettings.value = readImageResponseSettings()
   grokOAuthCustomBaseUrlEnabled.value = false
   grokOAuthBaseUrl.value = ''
   interceptWarmupRequests.value = false
@@ -6977,7 +6851,8 @@ const resetForm = () => {
   codexCLIOnlyAppServerEnabled.value = false
   codexRequestCompressionEnabled.value = false
   videoMode.value = 'inherit'
-  videoAudio.value = false
+  videoAudio.value = 'frames'
+  audioInputAllowed.value = true
   codexFingerprintMode.value = 'off'
   anthropicPassthroughEnabled.value = false
   anthropicPayloadPassthroughEnabled.value = false
@@ -7010,7 +6885,7 @@ const resetForm = () => {
   customBaseUrlEnabled.value = false
   customBaseUrl.value = ''
   allowOverages.value = false
-  antigravityAccountType.value = 'oauth'
+  antigravityAccountType.value = props.supplier ? 'upstream' : 'oauth'
   antigravityProjectId.value = ''
   gatewayKind.value = 'sub2api'
   gatewayBaseUrl.value = ''
@@ -7043,7 +6918,7 @@ const resetForm = () => {
 function openUpstreamPool() {
   emit('start-pool', {
     kind: gatewayKind.value, name: form.name.trim(), url: gatewayBaseUrl.value.trim(),
-    key: gatewayApiKey.value.trim(), concurrency: form.concurrency, groups: [...form.group_ids], models: [...allowedModels.value]
+    key: gatewayApiKey.value.trim(), concurrency: resolvedConcurrency.value, groups: [...form.group_ids], models: [...allowedModels.value]
   })
 }
 
@@ -7148,8 +7023,9 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   if (showVideoSettings.value) {
     if (form.type === 'apikey' && videoMode.value === 'disabled') writeVideoReadMode(extra, 'inherit')
     else writeVideoReadMode(extra, videoMode.value)
-    if (videoAudio.value) extra.codex_video_read_audio = true
+    if (videoAudio.value !== 'frames') extra.codex_video_read_audio = videoAudioSetting(videoAudio.value)
   }
+  writeAudioInput(extra, audioInputAllowed.value)
   // 收敛是显式 opt-in：off 即默认值，不落键；device/session/full 必须显式写入，
   // 否则管理员的选择会被当成默认而丢失（#5610）。
   if (codexFingerprintMode.value !== 'off') {
@@ -7177,12 +7053,8 @@ const buildOpenAIExtra = (base?: Record<string, unknown>): Record<string, unknow
   } else {
     delete extra.openai_azure_response_headers
   }
-  if (accountCategory.value === 'apikey' && openAIImagesUrlToB64JsonEnabled.value) {
-    extra.images_url_to_b64_json = true
-  } else {
-    delete extra.images_url_to_b64_json
-  }
   applyOpenAIImageSizeTiersToExtra(extra, openAIImageSizeTiers.value)
+  applyImageResponseSettings(extra, accountCategory.value === 'apikey' ? imageResponseSettings.value : undefined)
 
   return Object.keys(extra).length > 0 ? extra : undefined
 }
@@ -7365,6 +7237,7 @@ const handleVertexServiceAccountDrop = async (event: DragEvent) => {
 }
 
 const handleSubmit = async () => {
+  if (nativeIpv6.value?.allocating) return
   if (form.platform === 'gateway') {
     await createAccountAndFinish('gateway', 'gateway', {
       upstream_kind: gatewayKind.value,
@@ -7716,6 +7589,10 @@ const handleSubmit = async () => {
 
   await doCreateAccount({
     ...form,
+    concurrency: resolvedConcurrency.value,
+    load_factor: resolvedLoadFactor.value ?? undefined,
+    priority: resolvedPriority.value,
+    rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     extra: withAccountExtraSettings(extra),
     upstream_billing_probe_enabled: upstreamBillingAutoProbeEnabled.value,
@@ -7734,20 +7611,55 @@ const goBackToBasicInfo = () => {
   oauthFlowRef.value?.reset()
 }
 
+// A late allocation may remain in the proxy list, but must never start a login
+// after the administrator went back or reopened the dialog.
+let oauthAttempt = 0
+watch([() => props.show, step], () => {
+  oauthAttempt++
+  preparingOAuthProxy.value = false
+  oauthProxyError.value = ''
+})
+
 const handleGenerateUrl = async () => {
+  if (currentOAuthLoading.value || !validateOpenAIRequestProxies()) return
+  if (nativeIpv6.value && form.proxy_id === null && !usesRequestProxies.value) {
+    const attempt = ++oauthAttempt
+    preparingOAuthProxy.value = true
+    oauthProxyError.value = ''
+    try {
+      await ensureStatus()
+      if (attempt !== oauthAttempt || !nativeIpv6.value) return
+      const status = nativeIpv6.value.status
+      if (!status) throw new Error(t('admin.proxies.nativeIpv6.loadFailed'))
+      if (autoAssignIpv6.value) {
+        if (!status.available) throw new Error(status.error || t('admin.proxies.nativeIpv6.unavailable'))
+        const id = await nativeIpv6.value.allocate()
+        if (id === null || attempt !== oauthAttempt) return
+        form.proxy_id = id
+      }
+    } catch (error) {
+      if (attempt === oauthAttempt) {
+        oauthProxyError.value = extractApiErrorMessage(error, t('admin.proxies.nativeIpv6.allocateFailed'))
+        appStore.showError(oauthProxyError.value)
+      }
+      return
+    } finally {
+      if (attempt === oauthAttempt) preparingOAuthProxy.value = false
+    }
+  }
   if (form.platform === 'openai') {
-    if (!validateOpenAIRequestProxies()) return
     const mode = openaiProxyMode.value
-    const fingerprints = new Map(props.proxies.map(proxy => [proxy.id, openaiProxyFingerprint(proxy)]))
+    const singleProxyId = form.proxy_id
+    const fingerprints = new Map(proxyOptions.value.map(proxy => [proxy.id, openaiProxyFingerprint(proxy)]))
     openaiAuthorizationProxy.value = null
     const generated = await openaiOAuth.generateAuthUrl(
-      mode === 'request' ? undefined : form.proxy_id,
+      mode === 'request' ? undefined : singleProxyId,
       undefined,
       isOpenAIBPSOAuth.value ? 'excel' : 'codex',
       mode === 'request' ? { mode, ids: [...openaiProxyIds.value] } : undefined,
     )
     if (generated) {
-      const proxyId = mode === 'request' ? openaiOAuth.authorizationProxyId.value : form.proxy_id
+      const proxyId = mode === 'request' ? openaiOAuth.authorizationProxyId.value : singleProxyId
       openaiAuthorizationProxy.value = {
         sessionId: openaiOAuth.sessionId.value, mode, proxyId,
         fingerprint: proxyId === null ? null : fingerprints.get(proxyId) ?? null,
@@ -7859,10 +7771,10 @@ const createAccountAndFinish = async (
     credentials,
     extra: finalExtra,
     proxy_id: authStore.isObserver ? undefined : form.proxy_id,
-    concurrency: form.concurrency,
-    load_factor: form.load_factor ?? undefined,
-    priority: form.priority,
-    rate_multiplier: form.rate_multiplier,
+    concurrency: resolvedConcurrency.value,
+    load_factor: resolvedLoadFactor.value ?? undefined,
+    priority: resolvedPriority.value,
+    rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     expires_at: form.expires_at,
     // 上游倍率探测对全部 API-key 平台开放（antigravity upstream 走本 helper）；
@@ -7927,10 +7839,10 @@ const handleGrokValidateRT = async (refreshTokenInput: string) => {
           credentials,
           extra: withAccountExtraSettings(extra),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
@@ -7995,10 +7907,10 @@ const handleGrokImportSSO = async (ssoInput: string) => {
       proxy_id: form.proxy_id,
       group_ids: form.group_ids,
       credentials,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
+      concurrency: resolvedConcurrency.value,
+      load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value,
+      rate_multiplier: resolvedRateMultiplier.value,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value
     })
@@ -8104,10 +8016,10 @@ const handleGrokAuthorizePassword = async (emailPasswordInput: string) => {
           credentials,
           extra: withAccountExtraSettings(extra),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
@@ -8228,10 +8140,10 @@ const handleOpenAIExchange = async (authCode: string) => {
         credentials,
         extra: withAccountExtraSettings(extra),
         proxy_id: form.proxy_id,
-        concurrency: form.concurrency,
-        load_factor: form.load_factor ?? undefined,
-        priority: form.priority,
-        rate_multiplier: form.rate_multiplier,
+        concurrency: resolvedConcurrency.value,
+        load_factor: resolvedLoadFactor.value ?? undefined,
+        priority: resolvedPriority.value,
+        rate_multiplier: resolvedRateMultiplier.value,
         group_ids: form.group_ids,
         expires_at: form.expires_at,
         auto_pause_on_expired: autoPauseOnExpired.value
@@ -8243,7 +8155,8 @@ const handleOpenAIExchange = async (authCode: string) => {
     emit('created')
     handleClose()
   } catch (error: any) {
-    oauthClient.error.value = error.response?.data?.detail || t('admin.accounts.oauth.authFailed')
+    oauthClient.error.value = error.response?.data?.detail ||
+      (nativeIpv6.value?.status?.configured && error.message) || t('admin.accounts.oauth.authFailed')
     appStore.showError(oauthClient.error.value)
   } finally {
     oauthClient.loading.value = false
@@ -8338,10 +8251,10 @@ const importTwoFACredential = async (credential: Record<string, unknown>, email:
     name: form.name.trim() ? `${form.name.trim()} (${email})` : email,
     notes: form.notes || null,
     proxy_id: form.proxy_id,
-    concurrency: form.concurrency,
-    load_factor: form.load_factor ?? undefined,
-    priority: form.priority,
-    rate_multiplier: form.rate_multiplier,
+    concurrency: resolvedConcurrency.value,
+    load_factor: resolvedLoadFactor.value ?? undefined,
+    priority: resolvedPriority.value,
+    rate_multiplier: resolvedRateMultiplier.value,
     group_ids: form.group_ids,
     expires_at: form.expires_at,
     auto_pause_on_expired: autoPauseOnExpired.value,
@@ -8413,10 +8326,10 @@ const handleOpenAIImportCodexSession = async (content: string) => {
       name: form.name,
       notes: form.notes || null,
       proxy_id: form.proxy_id,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
+      concurrency: resolvedConcurrency.value,
+      load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value,
+      rate_multiplier: resolvedRateMultiplier.value,
       group_ids: form.group_ids,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value,
@@ -8499,10 +8412,10 @@ const handleOpenAIImportCodexPAT = async (accessToken: string) => {
       name: form.name,
       notes: form.notes || null,
       proxy_id: form.proxy_id,
-      concurrency: form.concurrency,
-      load_factor: form.load_factor ?? undefined,
-      priority: form.priority,
-      rate_multiplier: form.rate_multiplier,
+      concurrency: resolvedConcurrency.value,
+      load_factor: resolvedLoadFactor.value ?? undefined,
+      priority: resolvedPriority.value,
+      rate_multiplier: resolvedRateMultiplier.value,
       group_ids: form.group_ids,
       expires_at: form.expires_at,
       auto_pause_on_expired: autoPauseOnExpired.value,
@@ -8601,10 +8514,10 @@ const handleOpenAIBatchRT = async (refreshTokenInput: string, clientId?: string)
             credentials,
             extra: withAccountExtraSettings(extra),
             proxy_id: form.proxy_id,
-            concurrency: form.concurrency,
-            load_factor: form.load_factor ?? undefined,
-            priority: form.priority,
-            rate_multiplier: form.rate_multiplier,
+            concurrency: resolvedConcurrency.value,
+            load_factor: resolvedLoadFactor.value ?? undefined,
+            priority: resolvedPriority.value,
+            rate_multiplier: resolvedRateMultiplier.value,
             group_ids: form.group_ids,
             expires_at: form.expires_at,
             auto_pause_on_expired: autoPauseOnExpired.value
@@ -8702,10 +8615,10 @@ const handleAntigravityValidateRT = async (refreshTokenInput: string) => {
           credentials,
           extra: withAccountExtraSettings(buildAntigravityExtra()),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value
@@ -8983,6 +8896,7 @@ const handleCookieAuth = async (sessionKey: string) => {
       ? buildTempUnschedRules(tempUnschedRules.value)
       : []
     if (tempUnschedEnabled.value && tempUnschedPayload.length === 0) {
+      tempUnschedRevealRequested.value = true
       appStore.showError(t('admin.accounts.tempUnschedulable.rulesInvalid'))
       return
     }
@@ -9075,10 +8989,10 @@ const handleCookieAuth = async (sessionKey: string) => {
           credentials,
           extra: withAccountExtraSettings(extra),
           proxy_id: form.proxy_id,
-          concurrency: form.concurrency,
-          load_factor: form.load_factor ?? undefined,
-          priority: form.priority,
-          rate_multiplier: form.rate_multiplier,
+          concurrency: resolvedConcurrency.value,
+          load_factor: resolvedLoadFactor.value ?? undefined,
+          priority: resolvedPriority.value,
+          rate_multiplier: resolvedRateMultiplier.value,
           group_ids: form.group_ids,
           expires_at: form.expires_at,
           auto_pause_on_expired: autoPauseOnExpired.value

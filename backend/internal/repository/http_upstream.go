@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/transporttrace"
 	"github.com/Wei-Shaw/sub2api/internal/requestcapture"
 	"io"
 	"log/slog"
@@ -33,6 +34,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/nativeipv6"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyurl"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/proxyutil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
@@ -257,13 +259,17 @@ func newHTTPUpstream(cfg *config.Config, provider OpenAIResponseHeaderTimeoutPro
 //   - 调用方必须关闭 resp.Body，否则会导致 inFlight 计数泄漏
 //   - inFlight > 0 的客户端不会被淘汰，确保活跃请求不被中断
 func (s *httpUpstreamService) Do(req *http.Request, proxyURL string, accountID int64, accountConcurrency int) (response *http.Response, resultErr error) {
+	req = service.ApplyRequestRewrites(req, accountID)
 	req, finishDrain := bindUpstreamDrain(req)
 	if finishDrain != nil {
 		defer func() { finishDrain(response, resultErr) }()
 	}
 	// Reject blocked/invalid proxy routes before host validation can resolve DNS.
-	if _, _, err := proxyurl.Parse(proxyURL); err != nil {
+	if _, route, err := proxyurl.Parse(proxyURL); err != nil {
 		return nil, err
+	} else if route != nil && route.Scheme == nativeipv6.Scheme && !nativeipv6.IsReady(route.Hostname()) {
+		// A pooled connection can outlive the source's ready state.
+		return nil, nativeipv6.ErrSourceNotReady
 	}
 	if req != nil {
 		if err := service.ValidateOAuth429Upstream(req, accountID); err != nil {
@@ -361,13 +367,17 @@ func reqContext(req *http.Request) context.Context {
 // profile 为 nil 时不启用 TLS 指纹，行为与 Do 方法相同。
 // profile 非 nil 时使用指定的 Profile 进行 TLS 指纹伪装。
 func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, accountID int64, accountConcurrency int, profile *tlsfingerprint.Profile) (response *http.Response, resultErr error) {
+	req = service.ApplyRequestRewrites(req, accountID)
 	req, finishDrain := bindUpstreamDrain(req)
 	if finishDrain != nil {
 		defer func() { finishDrain(response, resultErr) }()
 	}
 	// Reject blocked/invalid proxy routes before host validation can resolve DNS.
-	if _, _, err := proxyurl.Parse(proxyURL); err != nil {
+	if _, route, err := proxyurl.Parse(proxyURL); err != nil {
 		return nil, err
+	} else if route != nil && route.Scheme == nativeipv6.Scheme && !nativeipv6.IsReady(route.Hostname()) {
+		// A pooled connection can outlive the source's ready state.
+		return nil, nativeipv6.ErrSourceNotReady
 	}
 	if req != nil {
 		if err := service.ValidateOAuth429Upstream(req, accountID); err != nil {
@@ -442,7 +452,12 @@ func (s *httpUpstreamService) DoWithTLS(req *http.Request, proxyURL string, acco
 		}
 		atomic.AddInt64(&entry.inFlight, -1)
 		atomic.StoreInt64(&entry.lastUsed, time.Now().UnixNano())
-		slog.Debug("tls_fingerprint_request_failed", "account_id", accountID, "error", err)
+		cause := err
+		var failed *url.Error
+		if errors.As(err, &failed) {
+			cause = failed.Err // The address may carry the account's key.
+		}
+		slog.Debug("tls_fingerprint_request_failed", "account_id", accountID, "error", cause)
 		return nil, err
 	}
 
@@ -547,6 +562,8 @@ func doUpstreamRequest(client *http.Client, req *http.Request, drainTimeouts ...
 	req = ensureUpstreamResponseBodyState(req)
 	req, timingTrace := requesttiming.StartTransport(req)
 	defer func() { timingTrace.Response(result, resultErr) }()
+	req, finishTransport := transporttrace.StartUpstreamHTTP(req)
+	defer func() { finishTransport(result, resultErr) }()
 	_, observeCapture := requestcapture.FromContext(req.Context()).ObserveHTTPRequest(req, requestcapture.AccountFromContext(req.Context()))
 	defer func() { observeCapture(result, resultErr) }()
 
@@ -1652,6 +1669,10 @@ func normalizeProxyURL(raw string) (string, *url.URL, error) {
 	if parsed == nil {
 		return directProxyKey, nil, nil
 	}
+	if parsed.Scheme == nativeipv6.Scheme {
+		// proxyurl.Parse 已统一写法；下面的 host 处理会去掉 IPv6 方括号
+		return parsed.String(), parsed, nil
+	}
 	// 规范化：小写 scheme/host，去除路径和查询参数
 	parsed.Scheme = strings.ToLower(parsed.Scheme)
 	parsed.Host = strings.ToLower(parsed.Host)
@@ -1842,6 +1863,7 @@ func enableHTTP2KeepAlive(transport *http.Transport, protocolMode string) (*http
 //   - nil/空: 直连，使用 TLSFingerprintDialer
 //   - http/https: HTTP 代理，使用 HTTPProxyDialer（CONNECT 隧道 + utls 握手）
 //   - socks5: SOCKS5 代理，使用 SOCKS5ProxyDialer（SOCKS5 隧道 + utls 握手）
+//   - ipv6: 本机固定 IPv6 出口，使用 TLSFingerprintDialer 并绑定源地址
 func buildUpstreamTransportWithTLSFingerprint(settings poolSettings, proxyURL *url.URL, profile *tlsfingerprint.Profile) (*http.Transport, error) {
 	transport := &http.Transport{
 		MaxIdleConns:          settings.maxIdleConns,
@@ -1876,6 +1898,15 @@ func buildUpstreamTransportWithTLSFingerprint(settings poolSettings, proxyURL *u
 			slog.Debug("tls_fingerprint_transport_http_connect", "proxy", proxyURL.Host)
 			httpDialer := tlsfingerprint.NewHTTPProxyDialer(profile, proxyURL)
 			transport.DialTLSContext = httpDialer.DialTLSContext
+		case nativeipv6.Scheme:
+			// 本机固定 IPv6 出口：没有代理隧道，保留 TLS 指纹，只换 TCP 源地址
+			slog.Debug("tls_fingerprint_transport_native_ipv6", "source", proxyURL.Host)
+			baseDial, err := nativeipv6.Dialer(proxyURL)
+			if err != nil {
+				return nil, err
+			}
+			transport.DialContext = baseDial
+			transport.DialTLSContext = tlsfingerprint.NewDialer(profile, baseDial).DialTLSContext
 		default:
 			// 未知代理类型，回退到普通代理配置（无 TLS 指纹）
 			slog.Debug("tls_fingerprint_transport_unknown_scheme_fallback", "scheme", scheme)

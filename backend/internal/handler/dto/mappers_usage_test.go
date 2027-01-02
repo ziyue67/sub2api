@@ -274,6 +274,40 @@ func TestUsageLogFromService_OmitsUpstreamReasoningEffortWhenUnmapped(t *testing
 	adminJSON, err := json.Marshal(adminDTO)
 	require.NoError(t, err)
 	require.NotContains(t, string(adminJSON), "upstream_reasoning_effort")
+
+	// Persistent mode: omitted upstream_reasoning_effort when unmapped, preserved when downgraded
+	persistent := "persistent"
+	samePersistent := UsageLogFromServiceAdmin(&service.UsageLog{
+		RequestID:                "req_persistent_same",
+		Model:                    "gpt-6.3-astra",
+		ReasoningEffort:          &persistent,
+		RequestedReasoningEffort: &persistent,
+	})
+	require.NotNil(t, samePersistent.ReasoningEffort)
+	require.Equal(t, "persistent", *samePersistent.ReasoningEffort)
+	require.Nil(t, samePersistent.UpstreamReasoningEffort)
+
+	downgradedPersistent := UsageLogFromServiceAdmin(&service.UsageLog{
+		RequestID:                "req_persistent_capped",
+		Model:                    "gpt-6.3-astra",
+		ReasoningEffort:          &effort,
+		RequestedReasoningEffort: &persistent,
+	})
+	require.NotNil(t, downgradedPersistent.ReasoningEffort)
+	require.Equal(t, "persistent", *downgradedPersistent.ReasoningEffort)
+	require.NotNil(t, downgradedPersistent.UpstreamReasoningEffort)
+	require.Equal(t, "high", *downgradedPersistent.UpstreamReasoningEffort)
+
+	// Distinct non-ceiling values ("none" vs "persistent") must not collide as equal
+	none := "none"
+	distinctNonCeiling := UsageLogFromServiceAdmin(&service.UsageLog{
+		RequestID:                "req_none_vs_persistent",
+		Model:                    "gpt-6.3-astra",
+		ReasoningEffort:          &persistent,
+		RequestedReasoningEffort: &none,
+	})
+	require.NotNil(t, distinctNonCeiling.UpstreamReasoningEffort)
+	require.Equal(t, "persistent", *distinctNonCeiling.UpstreamReasoningEffort)
 }
 
 func TestUsageLogFromService_FallsBackToLegacyModelWhenRequestedModelMissing(t *testing.T) {
@@ -439,4 +473,55 @@ func TestUsageLogApplyResponseModel(t *testing.T) {
 			require.NotContains(t, string(raw), "upstream_model")
 		})
 	}
+}
+
+func TestUsageLogFromService_ExposesDiscountSnapshotOnlyWhenPresent(t *testing.T) {
+	original := 1.0
+	discounted := UsageLogFromService(&service.UsageLog{RateMultiplier: .9091, DiscountOriginalRate: &original})
+	require.NotNil(t, discounted.DiscountOriginalRate)
+	require.Equal(t, 1.0, *discounted.DiscountOriginalRate)
+	historical := UsageLogFromService(&service.UsageLog{RateMultiplier: 1})
+	require.Nil(t, historical.DiscountOriginalRate)
+	raw, err := json.Marshal(historical)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "discount_original_rate")
+}
+
+func TestUsageLogFromService_InboundHostSharedAndTransportTimingAdminOnly(t *testing.T) {
+	t.Parallel()
+
+	host := "hk.example.com"
+	bodyRead := 18
+	upTTFB := 620
+	log := &service.UsageLog{
+		RequestID:   "req_transport_visibility",
+		Model:       "gpt-5.4",
+		InboundHost: &host,
+		TransportTiming: &service.UsageTransportTiming{
+			Version:          1,
+			ClientBodyReadMs: &bodyRead,
+			UpstreamHost:     "upstream.example.com",
+			UpstreamTTFBMs:   &upTTFB,
+		},
+	}
+
+	userDTO := UsageLogFromService(log)
+	adminDTO := UsageLogFromServiceAdmin(log)
+
+	require.NotNil(t, userDTO.InboundHost)
+	require.Equal(t, "hk.example.com", *userDTO.InboundHost)
+	userJSON, err := json.Marshal(userDTO)
+	require.NoError(t, err)
+	require.Contains(t, string(userJSON), `"inbound_host":"hk.example.com"`)
+	require.NotContains(t, string(userJSON), "transport_timing")
+	require.NotContains(t, string(userJSON), "upstream.example.com")
+
+	require.NotNil(t, adminDTO.InboundHost)
+	require.Equal(t, "hk.example.com", *adminDTO.InboundHost)
+	require.NotNil(t, adminDTO.TransportTiming)
+	require.Equal(t, "upstream.example.com", adminDTO.TransportTiming.UpstreamHost)
+	adminJSON, err := json.Marshal(adminDTO)
+	require.NoError(t, err)
+	require.Contains(t, string(adminJSON), `"transport_timing"`)
+	require.Contains(t, string(adminJSON), `"upstream_host":"upstream.example.com"`)
 }

@@ -19,6 +19,7 @@ type CustomMenuItem struct {
 	Visibility     string `json:"visibility"` // "user" or "admin"
 	SortOrder      int    `json:"sort_order"`
 	HideOpenButton bool   `json:"hide_open_button,omitempty"`
+	HideInSidebar  bool   `json:"hide_in_sidebar,omitempty"`
 }
 
 // CustomEndpoint represents an admin-configured API endpoint for quick copy.
@@ -32,6 +33,8 @@ type SystemSettings struct {
 	OpenAICodexTicketFailClosed         bool                            `json:"openai_codex_ticket_fail_closed"`
 	OpenAICodexTicketStrategy           string                          `json:"openai_codex_ticket_strategy"`
 	RegistrationEnabled                 bool                            `json:"registration_enabled"`
+	EmailCodeProtectionRevision         string                          `json:"email_code_protection_revision"`
+	EmailCodeProtection                 service.EmailCodeProtection     `json:"email_code_protection"`
 	LoginRateLimitEnabled               bool                            `json:"login_rate_limit_enabled"`
 	RegistrationIPLimitEnabled          bool                            `json:"registration_ip_limit_enabled"`
 	PrismBrowserEnabled                 bool                            `json:"prism_browser_enabled"`
@@ -44,6 +47,7 @@ type SystemSettings struct {
 	PromoCodeEnabled                    bool                            `json:"promo_code_enabled"`
 	PasswordResetEnabled                bool                            `json:"password_reset_enabled"`
 	FrontendURL                         string                          `json:"frontend_url"`
+	FrontendURLAllowlist                []string                        `json:"frontend_url_allowlist"`
 	InvitationCodeEnabled               bool                            `json:"invitation_code_enabled"`
 	TotpEnabled                         bool                            `json:"totp_enabled"`                   // TOTP 双因素认证
 	TotpEncryptionKeyConfigured         bool                            `json:"totp_encryption_key_configured"` // TOTP 加密密钥是否已配置
@@ -72,6 +76,7 @@ type SystemSettings struct {
 	TurnstileEnabled                       bool     `json:"turnstile_enabled"`
 	TurnstileSiteKey                       string   `json:"turnstile_site_key"`
 	TurnstileSecretKeyConfigured           bool     `json:"turnstile_secret_key_configured"`
+	TurnstileLoginExemptThreshold          float64  `json:"turnstile_login_exempt_threshold"`
 	TencentCaptchaEnabled                  bool     `json:"tencent_captcha_enabled"`
 	TencentCaptchaAppID                    string   `json:"tencent_captcha_app_id"`
 	TencentCaptchaAppSecretKeyConfigured   bool     `json:"tencent_captcha_app_secret_key_configured"`
@@ -165,25 +170,34 @@ type SystemSettings struct {
 	GoogleOAuthRedirectURL            string `json:"google_oauth_redirect_url"`
 	GoogleOAuthFrontendRedirectURL    string `json:"google_oauth_frontend_redirect_url"`
 
-	SiteName                    string           `json:"site_name"`
-	SiteLogo                    string           `json:"site_logo"`
-	SiteSubtitle                string           `json:"site_subtitle"`
-	APIBaseURL                  string           `json:"api_base_url"`
-	ContactInfo                 string           `json:"contact_info"`
-	DocURL                      string           `json:"doc_url"`
-	HomeContent                 string           `json:"home_content"`
-	CompactHomeEnabled          bool             `json:"compact_home_enabled"`
-	HideCcsImportButton         bool             `json:"hide_ccs_import_button"`
-	PurchaseSubscriptionEnabled bool             `json:"purchase_subscription_enabled"`
-	PurchaseSubscriptionURL     string           `json:"purchase_subscription_url"`
-	TableDefaultPageSize        int              `json:"table_default_page_size"`
-	TablePageSizeOptions        []int            `json:"table_page_size_options"`
-	CatfkEnabled                bool             `json:"catfk_enabled"`
-	CatfkShopURL                string           `json:"catfk_shop_url"`
-	CustomMenuItems             []CustomMenuItem `json:"custom_menu_items"`
-	CaptchaScenes               string           `json:"captcha_scenes"`
-	UploadProbeCaptcha          bool             `json:"upload_probe_captcha"`
-	CustomEndpoints             []CustomEndpoint `json:"custom_endpoints"`
+	SiteName                         string                         `json:"site_name"`
+	SiteLogo                         string                         `json:"site_logo"`
+	SiteSubtitle                     string                         `json:"site_subtitle"`
+	APIBaseURL                       string                         `json:"api_base_url"`
+	ContactInfo                      string                         `json:"contact_info"`
+	DocURL                           string                         `json:"doc_url"`
+	HomeContent                      string                         `json:"home_content"`
+	CompactHomeEnabled               bool                           `json:"compact_home_enabled"`
+	HideCcsImportButton              bool                           `json:"hide_ccs_import_button"`
+	PurchaseSubscriptionEnabled      bool                           `json:"purchase_subscription_enabled"`
+	PurchaseSubscriptionURL          string                         `json:"purchase_subscription_url"`
+	TableDefaultPageSize             int                            `json:"table_default_page_size"`
+	TablePageSizeOptions             []int                          `json:"table_page_size_options"`
+	CatfkEnabled                     bool                           `json:"catfk_enabled"`
+	CatfkShopURL                     string                         `json:"catfk_shop_url"`
+	LiandongEnabled                  bool                           `json:"liandong_enabled"`
+	LiandongDisplayName              string                         `json:"liandong_display_name"`
+	LiandongShopURL                  string                         `json:"liandong_shop_url"`
+	LiandongMerchantTokenConfigured  bool                           `json:"liandong_merchant_token_configured"`
+	LiandongMerchantCookieConfigured bool                           `json:"liandong_merchant_cookie_configured"`
+	LiandongProxyID                  int64                          `json:"liandong_proxy_id"`
+	LiandongProxyURL                 string                         `json:"liandong_proxy_url"`
+	LiandongGoodsMap                 []service.LiandongGoodsMapping `json:"liandong_goods_map"`
+	LiandongSyncPricing              bool                           `json:"liandong_sync_pricing"`
+	CustomMenuItems                  []CustomMenuItem               `json:"custom_menu_items"`
+	CaptchaScenes                    string                         `json:"captcha_scenes"`
+	UploadProbeCaptcha               bool                           `json:"upload_probe_captcha"`
+	CustomEndpoints                  []CustomEndpoint               `json:"custom_endpoints"`
 
 	DefaultConcurrency           int                          `json:"default_concurrency"`
 	DefaultBalance               float64                      `json:"default_balance"`
@@ -226,6 +240,7 @@ type SystemSettings struct {
 
 	// Gateway forwarding behavior
 	OpenAITTFTMode                          string   `json:"openai_ttft_mode"`
+	OpenAIPreserveReasoningID               bool     `json:"openai_preserve_reasoning_id"`
 	EnableFingerprintUnification            bool     `json:"enable_fingerprint_unification"`
 	EnableMetadataPassthrough               bool     `json:"enable_metadata_passthrough"`
 	EnableCCHSigning                        bool     `json:"enable_cch_signing"`
@@ -240,6 +255,8 @@ type SystemSettings struct {
 	OpenAICodexClientVersion                string   `json:"openai_codex_client_version"`
 	OpenAICodexClientVersionSynced          string   `json:"openai_codex_client_version_synced"`
 	OpenAICodexVersionAutoSyncEnabled       bool     `json:"openai_codex_version_auto_sync_enabled"`
+	ReasoningEffortFallbackEnabled          bool     `json:"reasoning_effort_fallback_enabled"`
+	ReasoningEffortFallbackDefault          string   `json:"reasoning_effort_fallback_default"`
 	OpenAIRequestTimezoneEnabled            bool     `json:"openai_request_timezone_enabled"`
 	OpenAIRequestTimezoneAuto               bool     `json:"openai_request_timezone_auto"`
 	OpenAICodexTicketEnabled                bool     `json:"openai_codex_ticket_enabled"`
@@ -252,6 +269,7 @@ type SystemSettings struct {
 	ClaudeCodeVersionAutoSyncEnabled        bool     `json:"claude_code_version_auto_sync_enabled"`
 
 	// codex_cli_only 加固
+	RetryMode                            string `json:"retry_mode"`
 	MinCodexVersion                      string `json:"min_codex_version"`
 	MaxCodexVersion                      string `json:"max_codex_version"`
 	CodexCLIOnlyBlacklist                string `json:"codex_cli_only_blacklist"`
@@ -309,6 +327,8 @@ type SystemSettings struct {
 	PaymentBalanceRechargeMultiplier float64  `json:"payment_balance_recharge_multiplier"`
 	PaymentSubscriptionUSDToCNYRate  float64  `json:"payment_subscription_usd_to_cny_rate"`
 	PaymentRechargeFeeRate           float64  `json:"payment_recharge_fee_rate"`
+	PaymentRechargeFeeWaiverMin      float64  `json:"payment_recharge_fee_waiver_min"`
+	PaymentUSDTRechargeFeeWaiverMin  float64  `json:"payment_usdt_recharge_fee_waiver_min"`
 	// 充值赠送阶梯与活动文案
 	PaymentRechargeBonusTiers  []RechargeBonusTier `json:"payment_recharge_bonus_tiers"`
 	PaymentRechargeBonusMode   string              `json:"payment_recharge_bonus_mode"`
@@ -372,12 +392,14 @@ type SystemSettings struct {
 	SubscriptionEnabled              bool `json:"subscription_enabled"`
 	APIKeyMultiGroupEnabled          bool `json:"api_key_multi_group_enabled"`
 	APIKeyGroupQualityRoutingEnabled bool `json:"api_key_group_quality_routing_enabled"`
+	APIKeyGroupFailoverEnabled       bool `json:"api_key_group_failover_enabled"`
 
 	// Model Plaza feature (public group/model pricing showcase)
 	ModelPlazaEnabled            bool                               `json:"model_plaza_enabled"`
 	ModelPlazaMode               string                             `json:"model_plaza_mode"`
 	ModelPlazaRequireAuth        bool                               `json:"model_plaza_require_auth"`
 	ModelPlazaPerformanceEnabled bool                               `json:"model_plaza_performance_enabled"`
+	ModelPlazaScoresEnabled      bool                               `json:"model_plaza_scores_enabled"`
 	ModelPlazaDescription        string                             `json:"model_plaza_description"`
 	ModelPlazaUSDToCNYRate       float64                            `json:"model_plaza_usd_to_cny_rate"`
 	ModelPlazaCurrency           service.ModelPlazaCurrencySettings `json:"model_plaza_currency"`
@@ -419,6 +441,7 @@ type SystemSettings struct {
 	RequestCaptureEnabled                 bool   `json:"request_capture_enabled"`
 	RequestCaptureQuotaMiB                int64  `json:"request_capture_quota_mib"`
 	RequestCaptureRetentionDays           int    `json:"request_capture_retention_days"`
+	PaofuOpsEnabled                       bool   `json:"paofu_ops_enabled"`
 	ExcelBPSImageMode                     string `json:"excel_bps_image_mode"`
 	ExcelBPSImageRelayEnabled             bool   `json:"excel_bps_image_relay_enabled"`
 	ExcelBPSImageBaseURL                  string `json:"excel_bps_image_base_url"`
@@ -435,6 +458,7 @@ type SystemSettings struct {
 	ExcelBPSImageStorageEntries           int    `json:"excel_bps_image_storage_entries"`
 	ExcelBPSImageTTLMinutes               int    `json:"excel_bps_image_ttl_minutes"`
 
+	SidebarHiddenMenuItems  []string `json:"sidebar_hidden_menu_items"`
 	SmartOpsHiddenMenuItems []string `json:"smart_ops_hidden_menu_items"`
 }
 
@@ -531,10 +555,14 @@ type PublicSettings struct {
 	AvailableChannelsEnabled bool `json:"available_channels_enabled"`
 	PelicanShowcaseEnabled   bool `json:"pelican_showcase_enabled"`
 
+	SidebarHiddenMenuItems []string `json:"sidebar_hidden_menu_items"`
+
 	SubscriptionEnabled      bool `json:"subscription_enabled"`
 	APIKeyMultiGroupEnabled  bool `json:"api_key_multi_group_enabled"`
 	PublicTransitEnabled     bool `json:"public_transit_enabled"`
 	PublicTransitPageEnabled bool `json:"public_transit_page_enabled"`
+
+	BillingSettlementCurrency string `json:"billing_settlement_currency"`
 
 	ModelPlazaEnabled       bool   `json:"model_plaza_enabled"`
 	ModelPlazaMode          string `json:"model_plaza_mode"`

@@ -96,6 +96,40 @@ func TestRefundReversesAffiliateReward(t *testing.T) {
 	}
 }
 
+func TestRefundAccountsForPriorManualAffiliateReversal(t *testing.T) {
+	ctx := context.Background()
+	for _, frozen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("frozen=%t", frozen), func(t *testing.T) {
+			quota, held := 15.0, 0.0
+			if frozen {
+				quota, held = 0, 15
+			}
+			s, p, id := affiliateRefundFixture(t, quota, held, 0, false)
+			_, err := s.entClient.ExecContext(ctx, `INSERT INTO user_affiliate_ledger(user_id,action,amount,source_user_id,source_order_id,frozen_until,created_at,updated_at) SELECT user_id,'reverse',-5,source_user_id,source_order_id,frozen_until,created_at,updated_at FROM user_affiliate_ledger WHERE source_order_id=$1 AND action='accrue'`, p.OrderID)
+			require.NoError(t, err)
+			_, err = s.entClient.ExecContext(ctx, `UPDATE user_affiliates SET aff_history_quota=15 WHERE user_id=$1`, id)
+			require.NoError(t, err)
+			_, err = s.markRefundOk(ctx, p)
+			require.NoError(t, err)
+			q, f, b, r := affiliateRefundSnapshot(t, s.entClient, id)
+			require.Zero(t, q)
+			require.Zero(t, f)
+			require.Zero(t, b)
+			require.Equal(t, 15.0, r)
+			logs, err := s.GetOrderAuditLogs(ctx, p.OrderID)
+			require.NoError(t, err)
+			var count int
+			for _, entry := range logs {
+				if entry.Action == "AFFILIATE_REBATE_REVERSED" {
+					count++
+					require.JSONEq(t, `{"refundAmount":100,"reversedRebate":15}`, entry.Detail)
+				}
+			}
+			require.Equal(t, 1, count)
+		})
+	}
+}
+
 func TestPendingRefundReversesAffiliateAndRollsBackAtomically(t *testing.T) {
 	s, p, id := affiliateRefundFixture(t, 0, 0, 20, true)
 	result, err := s.finalizePendingRefundSuccess(context.Background(), p)
@@ -129,7 +163,7 @@ func TestAffiliateReversalIsProportionalAndIdempotent(t *testing.T) {
 		tx, err := s.entClient.Tx(context.Background())
 		require.NoError(t, err)
 		p.RefundAmount = amount
-		err = s.reverseRefundAffiliateTx(context.Background(), tx.Client(), p)
+		_, err = s.reverseRefundAffiliateTx(context.Background(), tx.Client(), p)
 		if err != nil {
 			_ = tx.Rollback()
 		}

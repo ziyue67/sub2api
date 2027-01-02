@@ -51,6 +51,7 @@ func NewAuthHandler(cfg *config.Config, authService *service.AuthService, userSe
 
 // RegisterRequest represents the registration request payload
 type RegisterRequest struct {
+	SupplierInviteToken   string `json:"supplier_invite_token"`
 	Email                 string `json:"email" binding:"required,email"`
 	Password              string `json:"password" binding:"required,min=6"`
 	VerifyCode            string `json:"verify_code"`
@@ -215,7 +216,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 	if strings.TrimSpace(attributionToken) != "" {
 		affiliateCode = ""
 	}
-	_, user, err := h.authService.RegisterWithVerification(
+	_, user, err := h.authService.RegisterWithSupplierInvite(
 		c.Request.Context(),
 		req.Email,
 		req.Password,
@@ -223,6 +224,7 @@ func (h *AuthHandler) Register(c *gin.Context) {
 		req.PromoCode,
 		req.InvitationCode,
 		affiliateCode,
+		req.SupplierInviteToken,
 	)
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -307,6 +309,12 @@ func clearAffiliateAttributionCookie(c *gin.Context) {
 	})
 }
 
+func emailCodeContext(c *gin.Context) context.Context {
+	return service.WithEmailCodeSource(c.Request.Context(), ip.GetTrustedClientIP(c), func(purpose, result, reason string, degraded bool) {
+		middleware2.SetAuditExtra(c, map[string]any{"source": purpose, "result": result, "reason_code": reason, "degraded": degraded})
+	})
+}
+
 // SendVerifyCode 发送邮箱验证码
 // POST /api/v1/auth/send-verify-code
 func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
@@ -322,7 +330,7 @@ func (h *AuthHandler) SendVerifyCode(c *gin.Context) {
 		return
 	}
 
-	result, err := h.authService.SendVerifyCodeAsync(c.Request.Context(), req.Email, c.GetHeader("Accept-Language"))
+	result, err := h.authService.SendVerifyCodeAsync(emailCodeContext(c), req.Email, c.GetHeader("Accept-Language"))
 	if err != nil && !errors.Is(err, service.ErrEmailExists) {
 		response.ErrorFrom(c, err)
 		return
@@ -348,7 +356,9 @@ func (h *AuthHandler) Login(c *gin.Context) {
 	}
 
 	proof := captchaProof(req.TurnstileToken, req.TencentCaptchaTicket, req.TencentCaptchaRandstr)
-	if err := h.authService.VerifyScene(c.Request.Context(), "login", c.GetHeader("X-Captcha-Proof"), ip.GetClientIP(c), func() error { return h.authService.VerifyCaptcha(c.Request.Context(), proof, ip.GetClientIP(c)) }); err != nil {
+	if err := h.authService.VerifyScene(c.Request.Context(), "login", c.GetHeader("X-Captcha-Proof"), ip.GetClientIP(c), func() error {
+		return h.authService.VerifyCaptchaForLogin(c.Request.Context(), proof, ip.GetClientIP(c), req.Email)
+	}); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}
@@ -722,8 +732,8 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 		return
 	}
 
-	frontendBaseURL := strings.TrimSpace(h.settingSvc.GetFrontendURL(c.Request.Context()))
-	if frontendBaseURL == "" {
+	frontendBaseURL := h.settingSvc.ResolvePasswordResetFrontendURL(c.Request.Context(), c.GetHeader("Origin"))
+	if frontendBaseURL == "" && service.SubsiteIDFromContext(c.Request.Context()) == nil {
 		slog.Error("frontend_url not configured in settings or config; cannot build password reset link")
 		response.InternalError(c, "Password reset is not configured")
 		return
@@ -731,7 +741,7 @@ func (h *AuthHandler) ForgotPassword(c *gin.Context) {
 
 	// Request password reset (async)
 	// Note: This returns success even if email doesn't exist (to prevent enumeration)
-	if err := h.authService.RequestPasswordResetAsync(c.Request.Context(), req.Email, frontendBaseURL, c.GetHeader("Accept-Language")); err != nil {
+	if err := h.authService.RequestPasswordResetAsync(emailCodeContext(c), req.Email, frontendBaseURL, c.GetHeader("Accept-Language")); err != nil {
 		response.ErrorFrom(c, err)
 		return
 	}

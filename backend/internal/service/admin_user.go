@@ -181,6 +181,7 @@ func (s *adminServiceImpl) CreateUser(ctx context.Context, input *CreateUserInpu
 		input.ObserverGroupIDs = []int64{}
 	}
 	user := &User{
+		SupplierID:       input.SupplierID,
 		Email:            input.Email,
 		Username:         input.Username,
 		Notes:            input.Notes,
@@ -260,11 +261,11 @@ func (s *adminServiceImpl) assignDefaultSubscriptions(ctx context.Context, userI
 }
 
 func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *UpdateUserInput) (*User, error) {
-	// 校验用户专属分组倍率：必须 > 0（nil 合法，表示清除专属倍率）
+	// 用户专属分组倍率为 0 表示免费，nil 表示清除专属倍率。
 	if input.GroupRates != nil {
 		for groupID, rate := range input.GroupRates {
-			if rate != nil && *rate <= 0 {
-				return nil, fmt.Errorf("rate_multiplier must be > 0 (group_id=%d)", groupID)
+			if rate != nil && *rate < 0 {
+				return nil, infraerrors.BadRequest("INVALID_RATE_MULTIPLIER", fmt.Sprintf("rate_multiplier must be >= 0 (group_id=%d)", groupID))
 			}
 		}
 	}
@@ -382,7 +383,7 @@ func (s *adminServiceImpl) UpdateUser(ctx context.Context, id int64, input *Upda
 		}
 	}
 
-	if err := s.userRepo.Update(ctx, user, fields); err != nil {
+	if err := s.updateUserWithSupplier(ctx, user, fields, input.Supplier); err != nil {
 		return nil, err
 	}
 	concurrencyDiff := user.Concurrency - oldConcurrency
@@ -639,24 +640,11 @@ func (s *adminServiceImpl) BatchUpdateLimits(ctx context.Context, userIDs []int6
 }
 
 func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, balance float64, operation string, notes string) (*User, error) {
-	if s.lottery != nil {
-		return s.updateUserBalanceLottery(ctx, userID, balance, operation, notes)
+	if s.entClient != nil {
+		return s.updateAdminBalance(ctx, userID, balance, operation, notes)
 	}
-	// 余额调整必须走原子接口：先读后整行写回会把并发的计费扣款覆盖掉。
-	var (
-		change BalanceChange
-		err    error
-	)
-	switch operation {
-	case "set":
-		change, err = s.userRepo.SetBalance(ctx, userID, balance)
-	case "add":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, balance)
-	case "subtract":
-		change, err = s.userRepo.AdjustBalance(ctx, userID, -balance)
-	default:
-		return nil, fmt.Errorf("unsupported balance operation: %q", operation)
-	}
+	// In-memory repositories without an Ent transaction manager.
+	change, err := s.applyAdminBalance(ctx, userID, balance, operation, nil)
 	if errors.Is(err, ErrBalanceNegative) {
 		return nil, fmt.Errorf("balance cannot be negative, current balance: %.2f, requested operation would result in: %.2f", change.Old, change.New)
 	}
@@ -673,7 +661,21 @@ func (s *adminServiceImpl) UpdateUserBalance(ctx context.Context, userID int64, 
 	if s.authCacheInvalidator != nil && balanceDiff != 0 {
 		s.authCacheInvalidator.InvalidateAuthCacheByUserID(ctx, userID)
 	}
+	// 管理员上分与在线充值同口径计入累计充值：工单门槛与 Turnstile 豁免都认
+	// users.total_recharged，只走 UpdateBalance 的入账路径会让线下结算客户
+	// 永远为 0。余额已落库，这里失败只记日志不回滚，避免管理员重试造成重复上分。
+	if operation == "add" && balance > 0 {
+		if acc, ok := s.userRepo.(TotalRechargedAccrualRepository); ok {
+			if err := acc.AddTotalRecharged(ctx, userID, balance); err != nil {
+				logger.LegacyPrintf("service.admin", "accrue total_recharged for admin recharge failed: user_id=%d err=%v", userID, err)
+			}
+		}
+	}
 	s.tryAccrueAffiliateRebateForAdminRecharge(ctx, userID, operation, balance)
+	if err := s.reverseAffiliateRebateForAdminRefund(ctx, userID, operation, balance); err != nil {
+		// 此路径的余额扣减已单独提交，只能记录失败，不能让调用方误以为退款未执行。
+		logger.LegacyPrintf("service.admin", "affiliate rebate reversal failed for admin refund: user_id=%d amount=%.8f err=%v", userID, balance, err)
+	}
 
 	if s.billingCacheService != nil {
 		go func() {
@@ -727,6 +729,33 @@ func (s *adminServiceImpl) tryAccrueAffiliateRebateForAdminRecharge(ctx context.
 	if rebate > 0 {
 		logger.LegacyPrintf("service.admin", "affiliate rebate accrued for admin recharge: user_id=%d amount=%.8f rebate=%.8f", userID, amount, rebate)
 	}
+}
+
+type skipAffiliateReversalKey struct{}
+
+// WithSkipAffiliateReversal 标记本次管理员退款不扣回邀请返利，
+// 用于冲正误充值等不对应真实充值的扣款。
+func WithSkipAffiliateReversal(ctx context.Context) context.Context {
+	return context.WithValue(ctx, skipAffiliateReversalKey{}, true)
+}
+
+// reverseAffiliateRebateForAdminRefund 管理员退款（subtract）时按比例扣回邀请人的返利。
+// 与返利开关无关：关闭返利只停止新增，已入账的返利仍随退款扣回。
+func (s *adminServiceImpl) reverseAffiliateRebateForAdminRefund(ctx context.Context, userID int64, operation string, amount float64) error {
+	if operation != "subtract" || amount <= 0 || s.affiliateService == nil {
+		return nil
+	}
+	if skip, _ := ctx.Value(skipAffiliateReversalKey{}).(bool); skip {
+		return nil
+	}
+	reversed, err := s.affiliateService.ReverseInviteRebate(ctx, userID, amount)
+	if err != nil {
+		return err
+	}
+	if reversed > 0 {
+		logger.LegacyPrintf("service.admin", "affiliate rebate reversed for admin refund: user_id=%d amount=%.8f rebate=%.8f", userID, amount, reversed)
+	}
+	return nil
 }
 
 func (s *adminServiceImpl) GetUserAPIKeys(ctx context.Context, userID int64, page, pageSize int, sortBy, sortOrder string) ([]APIKey, int64, error) {
@@ -827,6 +856,20 @@ func (s *adminServiceImpl) GetUserUsageStats(ctx context.Context, userID int64, 
 // GetUserBalanceHistory returns paginated balance/concurrency change records for a user.
 func (s *adminServiceImpl) GetUserBalanceHistory(ctx context.Context, userID int64, page, pageSize int, codeType string) ([]RedeemCode, int64, float64, error) {
 	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
+	if codeType == "gift" || codeType == "compensation" || codeType == "gift_expiry" {
+		gifts, err := s.giftHistory(ctx, userID)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		filtered := make([]RedeemCode, 0, len(gifts))
+		for _, g := range gifts {
+			if g.Type == codeType {
+				filtered = append(filtered, g)
+			}
+		}
+		totalPaid, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
+		return mergeBalanceHistoryCodes(filtered, nil, params), int64(len(filtered)), totalPaid, err
+	}
 	if codeType == RedeemTypeAffiliateBalance || codeType == BalanceHistoryTypeAutoCredit {
 		var codes []RedeemCode
 		var total int64
@@ -881,13 +924,17 @@ func (s *adminServiceImpl) getAllUserBalanceHistory(ctx context.Context, userID 
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	codes := mergeBalanceHistoryCodes(redeemCodes, affiliateCodes, params, autoCreditCodes)
+	gifts, err := s.giftHistory(ctx, userID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	codes := mergeBalanceHistoryCodes(redeemCodes, affiliateCodes, params, autoCreditCodes, gifts)
 
 	totalRecharged, err := s.redeemCodeRepo.SumPositiveBalanceByUser(ctx, userID)
 	if err != nil {
 		return nil, 0, 0, err
 	}
-	return codes, redeemTotal + affiliateTotal + autoCreditTotal, totalRecharged, nil
+	return codes, redeemTotal + affiliateTotal + autoCreditTotal + int64(len(gifts)), totalRecharged, nil
 }
 
 func (s *adminServiceImpl) listRedeemBalanceHistoryForMerge(ctx context.Context, userID int64, needed int) ([]RedeemCode, int64, error) {

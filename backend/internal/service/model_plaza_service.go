@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// PlazaOfficialPricing 模型广场展示用的官方参考价（USD per token），与计费同源：
+// PlazaOfficialPricing 模型广场展示用的官方参考价（原始币种每 token），与计费同源：
 // LiteLLM → 内置兜底价卡 → 模型策略。字段为 nil 表示该项缺失（0 视为未配置）。
 type PlazaOfficialPricing struct {
 	// Currency is the currency the numeric values are denominated in:
@@ -27,18 +27,28 @@ type PlazaOfficialPricing struct {
 
 // PlazaModel 模型广场中单个模型条目：按实收口径合成的展示定价 + 官方参考价。
 type PlazaModel struct {
+	TaskPricing       []PlazaTaskPrice
 	TokenRates        *PlazaTokenRates
 	DefaultTokenRates *PlazaTokenRates
 	Profile           *CatalogProfile
 	Provider          string
 	TariffMode        string
+	PriceUnit         string // 按次价格实际对应的单位（秒、张等），空表示每次
+	PriceRules        *PlazaPriceRules
+	ExpressionPricing *PlazaExpressionPricing
 	Name              string
 	Platform          string
 	Pricing           *ChannelModelPricing
 	OfficialPricing   *PlazaOfficialPricing
-	// V2 public defaults are independent of the group quote and its billing model.
-	DefaultPricing          *ChannelModelPricing
-	DefaultLongContextBasis ContextPricingBasis
+	// Public defaults use the public model's catalog denomination and rates.
+	DefaultPricing           *ChannelModelPricing
+	DefaultLongContextBasis  ContextPricingBasis
+	DefaultExpressionPricing *PlazaExpressionPricing
+	DefaultPriceRules        *PlazaPriceRules
+	DefaultPriceCurrency     string
+	DefaultPriceUnit         string
+	// APIs are the client APIs that admit this model in this group (V2).
+	APIs []string
 	// LongContextBasis 多档时的计价基准（整单 / 仅超出部分），单档为空。
 	LongContextBasis ContextPricingBasis
 	// TimePricing 计费会生效的分时倍率时段；无分时为 nil。
@@ -70,7 +80,10 @@ type PlazaGroup struct {
 	VideoRateMultiplier  float64
 	// LongContextPricingEnabled 分组是否按上下文长度应用阶梯价；关闭时模型展示的是最低档。
 	LongContextPricingEnabled bool
-	Models                    []PlazaModel
+	// StreamOnly and Client restrict how the group can be called.
+	StreamOnly bool
+	Client     string
+	Models     []PlazaModel
 }
 
 // ModelPlazaService 聚合模型广场数据。
@@ -123,6 +136,7 @@ func (s *ModelPlazaService) ListGroups(ctx context.Context) ([]PlazaGroup, error
 //
 // 可见性过滤（专属分组）不在此层做，由 handler 按登录态裁剪。
 func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) ([]PlazaGroup, error) {
+	ctx = s.plazaPricingContext(ctx)
 	channels, err := s.channelRepo.ListAll(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list channels: %w", err)
@@ -158,22 +172,28 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 	if err != nil {
 		return nil, err
 	}
+	taskAPIs := s.plazaTaskAPIs(ctx)
 
 	officialMemo := make(map[string]*PlazaOfficialPricing)
 	defaults := make(plazaDefaultPrices)
+	facts := make(map[string]ModelFacts)
 	out := make([]PlazaGroup, 0, len(ids))
 	for i := range groups {
 		g := &groups[i]
 		if len(accounts[g.ID]) == 0 {
 			continue
 		}
-		models := s.pricedGroupModels(ctx, g, byGroup[g.ID], accounts[g.ID], nil, defaults)
+		models := s.pricedGroupModels(ctx, g, byGroup[g.ID], accounts[g.ID], nil, defaults, taskAPIs)
 		if len(models) == 0 {
 			continue
 		}
 		if mode != ModelPlazaModeV2 {
 			for j := range models {
-				models[j].OfficialPricing = s.lookupOfficialPricing(ctx, models[j].Name, officialMemo)
+				models[j].OfficialPricing = s.lookupOfficialPricing(models[j].Name, officialMemo)
+			}
+		} else {
+			for j := range models {
+				models[j].APIs = plazaModelAPIs(g, &models[j], s.modelFacts(models[j].Name, facts))
 			}
 		}
 		out = append(out, PlazaGroup{
@@ -195,6 +215,8 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 			VideoRateIndependent:      g.VideoRateIndependent,
 			VideoRateMultiplier:       g.VideoRateMultiplier,
 			LongContextPricingEnabled: g.LongContextPricingEnabled,
+			StreamOnly:                g.StreamOnly,
+			Client:                    plazaGroupClient(g),
 		})
 	}
 
@@ -205,6 +227,39 @@ func (s *ModelPlazaService) ListGroupsForMode(ctx context.Context, mode string) 
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func (s *ModelPlazaService) modelFacts(name string, memo map[string]ModelFacts) ModelFacts {
+	facts, ok := memo[name]
+	if !ok {
+		facts = s.pricingService.ModelFacts(name)
+		memo[name] = facts
+	}
+	return facts
+}
+
+// VisibleFacts describes the given public model IDs. Independent scores are
+// optional, and their source is returned only with them.
+func (s *ModelPlazaService) VisibleFacts(names []string, scores bool) (map[string]*ModelFacts, *ModelScoreSource) {
+	out := make(map[string]*ModelFacts, len(names))
+	var source *ModelScoreSource
+	for _, name := range names {
+		if _, done := out[name]; done {
+			continue
+		}
+		facts := s.pricingService.ModelFacts(name)
+		if !scores {
+			facts.Scores = nil
+		}
+		if len(facts.Scores) > 0 && source == nil {
+			value := s.pricingService.BenchmarkSource()
+			source = &value
+		}
+		if !facts.empty() {
+			out[name] = &facts
+		}
+	}
+	return out, source
 }
 
 func (s *ModelPlazaService) plazaAccounts(ctx context.Context, ids []int64) (map[int64][]Account, error) {
@@ -226,7 +281,7 @@ func (s *ModelPlazaService) plazaAccounts(ctx context.Context, ids []int64) (map
 
 // RestrictModels controls admission, not the source of a model's price.
 // The status panel uses this same catalog, including group and user limits.
-func (s *ModelPlazaService) pricedGroupModels(ctx context.Context, g *Group, channels []*Channel, accounts []Account, selected *PlazaPerformanceModel, defaults plazaDefaultPrices) []PlazaModel {
+func (s *ModelPlazaService) pricedGroupModels(ctx context.Context, g *Group, channels []*Channel, accounts []Account, selected *PlazaPerformanceModel, defaults plazaDefaultPrices, taskAPIs ...map[string]*CustomAPIRoute) []PlazaModel {
 	seen := make(map[plazaModelKey]bool)
 	var models []PlazaModel
 
@@ -275,9 +330,17 @@ func (s *ModelPlazaService) pricedGroupModels(ctx context.Context, g *Group, cha
 			if !ok && platform == PlatformOpenAI && billingKey != key {
 				m, ok = s.plazaQuote(ctx, g, prices, key, key, defaults)
 			}
+			var taskPricing []PlazaTaskPrice
+			if len(taskAPIs) != 0 {
+				taskPricing = s.plazaTaskPrices(ctx, g, accounts, key, taskAPIs[0])
+			}
+			if !ok && len(taskPricing) != 0 {
+				m, ok = PlazaModel{Name: name, Platform: platform}, true
+			}
 			if !ok {
 				return
 			}
+			m.TaskPricing = taskPricing
 			// Only disclose operator-supplied metadata of the public model.
 			// Mapped/internal model descriptions and identifiers stay private.
 			m.Profile, m.Provider = s.pricingService.catalogProfile(name)
@@ -358,24 +421,10 @@ func (s *ModelPlazaService) plazaQuote(ctx context.Context, g *Group, prices *ch
 				if card.operatorRule.err != nil || plazaHostedClaudeAlias(key) {
 					return PlazaModel{}, false
 				}
-				m.TariffMode = card.operatorRule.tariff.Mode
-				m.TokenRates = publicTokenRates(card)
-				previous := m.Pricing
-				m.Pricing = catalogDisplayCard(card)
-				if override != nil {
-					previous = override
-				} else if previous != nil {
-					m.TimePricing = resolvedTimePricingSchedule(&ResolvedPricing{channelPricing: previous, Source: PricingSourceChannel})
-				}
-				if previous != nil && m.Pricing != nil {
-					m.Pricing.ReasoningEffortMultipliers = reasoningEffortMultipliersFromPricing(previous)
-				}
-				if m.Pricing == nil {
-					return PlazaModel{}, false
-				}
-				return m, true
+				s.fillPlazaCatalogTariff(ctx, &m, card, override)
+				return m, m.Pricing != nil || m.PriceRules != nil || m.ExpressionPricing != nil
 			}
-			base := s.plazaDefaultPrice(g, key, defaults)
+			base := s.plazaDefaultPrice(ctx, g, key, defaults)
 			if base == nil {
 				return PlazaModel{}, false
 			}
@@ -531,7 +580,7 @@ func plazaImageDisplayPricing(p *ChannelModelPricing, g *Group) *ChannelModelPri
 // lookupOfficialPricing 查询模型的官方参考价（与计费同源：LiteLLM → 内置兜底 → 模型策略），
 // 带 memo 避免同名模型重复解析。官方阶梯按无分组、无渠道的口径查阶梯表。
 // billingService 为 nil（测试场景）或查不到时返回 nil。
-func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName string, memo map[string]*PlazaOfficialPricing) *PlazaOfficialPricing {
+func (s *ModelPlazaService) lookupOfficialPricing(modelName string, memo map[string]*PlazaOfficialPricing) *PlazaOfficialPricing {
 	if s.billingService == nil {
 		return nil
 	}
@@ -546,14 +595,11 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 	var result *PlazaOfficialPricing
 	if mp, err := s.billingService.GetModelPricing(officialModel); err == nil && mp != nil && mp.operatorRule == nil {
 		result = &PlazaOfficialPricing{
-			Currency:        "USD",
+			Currency:        mp.OriginalCurrency(),
 			InputPrice:      nonZeroPtr(mp.InputPricePerToken),
 			OutputPrice:     nonZeroPtr(mp.OutputPricePerToken),
 			CacheWritePrice: nonZeroPtr(mp.CacheCreationPricePerToken),
 			CacheReadPrice:  nonZeroPtr(mp.CacheReadPricePerToken),
-		}
-		if mp.domesticLedgerModel != "" {
-			result.Currency = "CNY"
 		}
 		// 计费只在支持 5m/1h 分档时使用 1h 价，其余情况 1h 价对用户无意义。
 		if mp.SupportsCacheBreakdown {
@@ -561,7 +607,8 @@ func (s *ModelPlazaService) lookupOfficialPricing(ctx context.Context, modelName
 		}
 		result.CacheWrite12hPrice = mp.CacheCreation12hPricePerToken
 		if s.resolver != nil {
-			sched, schedErr := s.billingService.ResolveContextPricingSchedule(ctx, s.resolver, ContextPricingScheduleInput{Model: officialModel})
+			resolved := &ResolvedPricing{Mode: BillingModeToken, BasePricing: mp, longContextPricingEnabled: true}
+			sched, schedErr := s.billingService.plazaOriginalTokenSchedule(s.resolver, resolved, officialModel)
 			if schedErr == nil && sched != nil && len(sched.Tiers) > 1 {
 				result.Intervals = plazaIntervalsFromTiers(sched.Tiers)
 			}

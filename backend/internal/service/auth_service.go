@@ -39,6 +39,7 @@ var (
 	ErrRefreshTokenExpired          = infraerrors.Unauthorized("REFRESH_TOKEN_EXPIRED", "refresh token has expired")
 	ErrRefreshTokenReused           = infraerrors.Unauthorized("REFRESH_TOKEN_REUSED", "refresh token has been reused")
 	ErrEmailVerifyRequired          = infraerrors.BadRequest("EMAIL_VERIFY_REQUIRED", "email verification is required")
+	ErrEmailVerifyNotEnabled        = infraerrors.BadRequest("EMAIL_VERIFY_NOT_ENABLED", "email verification is not enabled")
 	ErrEmailSuffixNotAllowed        = infraerrors.BadRequest("EMAIL_SUFFIX_NOT_ALLOWED", "email suffix is not allowed")
 	ErrEmailDomainRegistrationLimit = infraerrors.BadRequest(
 		"EMAIL_DOMAIN_REGISTRATION_LIMIT",
@@ -101,6 +102,7 @@ type AuthService struct {
 	defaultSubAssigner    DefaultSubscriptionAssigner
 	userPlatformQuotaRepo UserPlatformQuotaRepository
 	mcpGrantRevoker       MCPGrantRevoker
+	revokeWebChat         func(int64)
 }
 
 type CaptchaProof struct {
@@ -271,6 +273,10 @@ func (s *AuthService) ValidateAffiliateAttributionToken(tokenString string) (int
 
 // RegisterWithVerification 用户注册（支持邮件验证、优惠码、邀请码和邀请返利码），返回token和用户。
 func (s *AuthService) RegisterWithVerification(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode string) (string, *User, error) {
+	return s.RegisterWithSupplierInvite(ctx, email, password, verifyCode, promoCode, invitationCode, affiliateCode, "")
+}
+
+func (s *AuthService) RegisterWithSupplierInvite(ctx context.Context, email, password, verifyCode, promoCode, invitationCode, affiliateCode, supplierToken string) (string, *User, error) {
 	// 检查是否开放注册（默认关闭：settingService 未配置时不允许注册）
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
 		return "", nil, ErrRegDisabled
@@ -326,7 +332,7 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化，防止单个收件箱批量派生注册）
 	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email exists: %v", err)
+		logger.LegacyPrintf("service.auth", "%s", "[Auth] Database error checking email exists")
 		return "", nil, ErrServiceUnavailable
 	}
 	if existsEmail {
@@ -361,7 +367,11 @@ func (s *AuthService) RegisterWithVerification(ctx context.Context, email, passw
 		Status:       StatusActive,
 	}
 
-	if err := s.createUserAndClaimInvitation(ctx, user, invitationRedeemCode); err != nil {
+	grantSupplier, err := s.settingService.matchesSupplierInvite(ctx, supplierToken)
+	if err != nil || grantSupplier && s.entClient == nil {
+		return "", nil, ErrServiceUnavailable
+	}
+	if err := s.createUserAndClaimInvitation(ctx, user, invitationRedeemCode, grantSupplier); err != nil {
 		// 优先检查邮箱冲突错误（竞态条件下可能发生）
 		switch {
 		case errors.Is(err, ErrEmailAliasNotAllowed):
@@ -430,6 +440,11 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 	if s.settingService == nil || !s.settingService.IsRegistrationEnabled(ctx) {
 		return ErrRegDisabled
 	}
+	// 注册不要求邮箱验证时，注册验证码没有用途，不得发信。
+	// 换绑邮箱、通知邮箱和 OAuth 补邮箱走各自的发码方法，不受此开关影响。
+	if !s.settingService.IsEmailVerifyEnabled(ctx) {
+		return ErrEmailVerifyNotEnabled
+	}
 
 	if isReservedEmail(email) {
 		return ErrEmailReserved
@@ -443,7 +458,7 @@ func (s *AuthService) SendVerifyCode(ctx context.Context, email string, locale .
 	// 检查邮箱是否已存在（含 +别名 / Gmail 点号变体归一化，防止单个收件箱批量派生注册）
 	existsEmail, err := s.existsByEmailOrAlias(ctx, email)
 	if err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email exists: %v", err)
+		logger.LegacyPrintf("service.auth", "%s", "[Auth] Database error checking email exists")
 		return ErrServiceUnavailable
 	}
 	if existsEmail {
@@ -474,9 +489,16 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 		logger.LegacyPrintf("service.auth", "%s", "[Auth] Registration is disabled")
 		return nil, ErrRegDisabled
 	}
+	// 与 SendVerifyCode 一致：未开启邮箱验证时，在查重和入队之前拒绝。
+	if !s.settingService.IsEmailVerifyEnabled(ctx) {
+		return nil, ErrEmailVerifyNotEnabled
+	}
 
 	if isReservedEmail(email) {
 		return nil, ErrEmailReserved
+	}
+	if s.settingService.IsRegistrationEmailBlacklisted(ctx, email) {
+		return nil, ErrEmailBlocked
 	}
 	if err := s.validateRegistrationEmailAlias(ctx, email); err != nil {
 		return nil, err
@@ -499,13 +521,14 @@ func (s *AuthService) SendVerifyCodeAsync(ctx context.Context, email string, loc
 
 	// Defer membership lookup until after admission to the same queue for both paths.
 	lang := firstEmailLocale(locale)
-	if err := s.emailQueueService.enqueueRegistration(func(workerCtx context.Context) error {
+	countdown, err := s.emailQueueService.enqueueRegistration(ctx, s.emailService, email, func(workerCtx context.Context) error {
 		return s.sendRegistrationMail(workerCtx, email, siteName, lang)
-	}); err != nil {
-		return nil, fmt.Errorf("enqueue registration mail: %w", err)
+	})
+	if err != nil {
+		return nil, err
 	}
 	return &SendVerifyCodeResult{
-		Countdown: 60, // 60秒倒计时
+		Countdown: countdown,
 	}, nil
 }
 
@@ -577,6 +600,45 @@ func (s *AuthService) verifyConfiguredCaptcha(ctx context.Context, providerConfi
 		return ErrTurnstileNotConfigured
 	}
 	return nil
+}
+
+// VerifyCaptchaForLogin 登录场景的人机验证校验。
+// 在 VerifyCaptcha 之前先做累计充值豁免判定：启用 Cloudflare Turnstile 时，
+// 累计充值（users.total_recharged）严格大于后台阈值
+// （SettingKeyTurnstileLoginExemptThreshold，默认 100，0 表示关闭豁免）的账号
+// 直接跳过 Turnstile 校验——部分用户网络无法加载 Cloudflare 挑战脚本，
+// 否则会被卡死在登录页。账号不存在、未达标或未启用 Turnstile 时维持原校验。
+// 豁免只发生在登录请求内部，响应不透露是否命中（后续密码校验与报错与正常流程一致）。
+func (s *AuthService) VerifyCaptchaForLogin(ctx context.Context, proof CaptchaProof, remoteIP, email string) error {
+	if s.isLoginTurnstileExemptByRecharge(ctx, email) {
+		logger.LegacyPrintf("service.auth", "%s", "[Auth] Login Turnstile exempted by cumulative recharge threshold")
+		return nil
+	}
+	return s.VerifyCaptcha(ctx, proof, remoteIP)
+}
+
+// isLoginTurnstileExemptByRecharge 判断登录账号是否命中累计充值豁免。
+// 仅当 Turnstile 是唯一启用的人机验证服务商时生效；任何读取失败都按不豁免处理（fail-closed 回原校验）。
+func (s *AuthService) isLoginTurnstileExemptByRecharge(ctx context.Context, email string) bool {
+	if s == nil || s.settingService == nil || s.userRepo == nil {
+		return false
+	}
+	providerConfig, err := s.settingService.GetCaptchaProviderConfig(ctx)
+	if err != nil {
+		return false
+	}
+	if !providerConfig.TurnstileEnabled || providerConfig.Tencent.Enabled || providerConfig.Aliyun.Enabled {
+		return false
+	}
+	threshold := s.settingService.GetTurnstileLoginExemptThreshold(ctx)
+	if threshold <= 0 {
+		return false
+	}
+	user, err := s.userRepo.GetByEmail(ctx, strings.TrimSpace(email))
+	if err != nil || CheckSubsiteUser(ctx, user) != nil {
+		return false
+	}
+	return user.TotalRecharged > threshold
 }
 
 // VerifyActionCaptchaIfEnabled 仅保护动作触发的扩展入口（OAuth 登录启动、passkey 登录），
@@ -1439,10 +1501,15 @@ func (s *AuthService) createUserWithRegistrationEmailGuard(ctx context.Context, 
 //
 // 无邀请码时保持原单次创建路径（不开事务）；entClient 缺失的异常配置下退化为顺序执行，
 // 并发正确性仍由 Use 的条件更新兜底（可能产生孤儿用户，但不会放行第二个注册）。
-func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *User, invitation *RedeemCode) error {
+func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *User, invitation *RedeemCode, grantSupplier bool) error {
 	commitUser := func(execCtx context.Context) error {
 		if err := s.createUserWithRegistrationEmailGuard(execCtx, user); err != nil {
 			return err
+		}
+		if grantSupplier {
+			if err := setSupplierIdentity(execCtx, dbent.TxFromContext(execCtx).Client(), user, true, "invite"); err != nil {
+				return err
+			}
 		}
 		if invitation == nil {
 			return nil
@@ -1460,7 +1527,7 @@ func (s *AuthService) createUserAndClaimInvitation(ctx context.Context, user *Us
 		return nil
 	}
 
-	if invitation == nil {
+	if invitation == nil && !grantSupplier {
 		return commitUser(ctx)
 	}
 	if s.entClient == nil {
@@ -1680,7 +1747,9 @@ func (s *AuthService) RefreshToken(ctx context.Context, oldTokenString string) (
 		}
 	}
 
-	// 生成新token
+	if err := CheckSubsiteUser(ctx, user); err != nil {
+		return "", err
+	}
 	// A legacy refresh must retain its original session generation: upgrading it
 	// to the current generation would allow a concurrent revoke-all to be undone.
 	return s.generateAccessToken(user, claims.SessionID, sessionBindingHashFromContext(ctx), claims.SessionVersion)
@@ -1699,38 +1768,23 @@ func (s *AuthService) IsPasswordResetEnabled(ctx context.Context) bool {
 	return s.settingService.IsPasswordResetEnabled(ctx)
 }
 
-// preparePasswordReset validates the password reset request and returns necessary data
-// Returns (siteName, resetURL, shouldProceed)
-// shouldProceed is false when we should silently return success (to prevent enumeration)
-func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (string, string, bool) {
-	// Check if user exists (but don't reveal this to the caller)
+// Keep account lookup and the decision to deliver private, including across sites.
+func (s *AuthService) preparePasswordReset(ctx context.Context, email, frontendBaseURL string) (passwordResetDelivery, bool) {
 	user, err := s.userRepo.GetByEmail(ctx, email)
-	if err != nil {
-		if errors.Is(err, ErrUserNotFound) {
-			// Security: Log but don't reveal that user doesn't exist
-			logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for non-existent email: %s", email)
-			return "", "", false
+	if err != nil || !user.IsActive() || CheckSubsiteUser(ctx, user) != nil {
+		if err != nil && !errors.Is(err, ErrUserNotFound) {
+			logger.LegacyPrintf("service.auth", "%s", "[Auth] Database error checking email for password reset")
 		}
-		logger.LegacyPrintf("service.auth", "[Auth] Database error checking email for password reset: %v", err)
-		return "", "", false
+		return passwordResetDelivery{}, false
 	}
-
-	// Check if user is active
-	if !user.IsActive() {
-		logger.LegacyPrintf("service.auth", "[Auth] Password reset requested for inactive user: %s", email)
-		return "", "", false
+	// The mailer resolves the current verified domain in the worker, including
+	// when recovery for a subsite account started on the main endpoint.
+	delivery := passwordResetDelivery{userID: user.ID, subsiteID: user.SubsiteID}
+	if user.SubsiteID == nil {
+		delivery.siteName = s.settingService.GetSiteName(ctx)
+		delivery.resetURL = strings.TrimSuffix(frontendBaseURL, "/") + "/reset-password"
 	}
-
-	// Get site name
-	siteName := "Sub2API"
-	if s.settingService != nil {
-		siteName = s.settingService.GetSiteName(ctx)
-	}
-
-	// Build reset URL base
-	resetURL := fmt.Sprintf("%s/reset-password", strings.TrimSuffix(frontendBaseURL, "/"))
-
-	return siteName, resetURL, true
+	return delivery, true
 }
 
 // RequestPasswordReset 请求密码重置（同步发送）
@@ -1743,17 +1797,19 @@ func (s *AuthService) RequestPasswordReset(ctx context.Context, email, frontendB
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
+	if _, err := s.emailService.reserveEmailCode(ctx, emailRecovery, 0, email, false); err != nil {
+		return nil
+	}
+
+	delivery, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
 	if !shouldProceed {
 		return nil // Silent success to prevent enumeration
 	}
 
-	if err := s.emailService.SendPasswordResetEmail(ctx, email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to send password reset email to %s: %v", email, err)
+	if err := s.emailService.sendReservedPasswordReset(ctx, email, delivery, firstEmailLocale(locale)); err != nil {
 		return nil // Silent success to prevent enumeration
 	}
 
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset email sent to: %s", email)
 	return nil
 }
 
@@ -1767,17 +1823,10 @@ func (s *AuthService) RequestPasswordResetAsync(ctx context.Context, email, fron
 		return ErrServiceUnavailable
 	}
 
-	siteName, resetURL, shouldProceed := s.preparePasswordReset(ctx, email, frontendBaseURL)
-	if !shouldProceed {
-		return nil // Silent success to prevent enumeration
-	}
-
-	if err := s.emailQueueService.EnqueuePasswordReset(email, siteName, resetURL, firstEmailLocale(locale)); err != nil {
-		logger.LegacyPrintf("service.auth", "[Auth] Failed to enqueue password reset email for %s: %v", email, err)
-		return nil // Silent success to prevent enumeration
-	}
-
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset email enqueued for: %s", email)
+	// Never reveal eligibility, backpressure or cooldown to the caller.
+	_ = s.emailQueueService.enqueuePasswordReset(ctx, email, firstEmailLocale(locale), func(workerCtx context.Context) (passwordResetDelivery, bool) {
+		return s.preparePasswordReset(workerCtx, email, frontendBaseURL)
+	})
 	return nil
 }
 
@@ -1793,8 +1842,9 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		return ErrServiceUnavailable
 	}
 
-	// Verify and consume the reset token (one-time use)
-	if err := s.emailService.ConsumePasswordResetToken(ctx, email, token); err != nil {
+	// Reject a different tenant or a replacement account before consuming the token.
+	record, err := s.emailService.verifiedResetToken(ctx, email, token)
+	if err != nil {
 		return err
 	}
 
@@ -1808,9 +1858,14 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		return ErrServiceUnavailable
 	}
 
-	// Check if user is active
+	if record.UserID != user.ID || !int64PointerEqual(record.SubsiteID, user.SubsiteID) {
+		return ErrInvalidResetToken
+	}
 	if !user.IsActive() {
 		return ErrUserNotActive
+	}
+	if err := s.emailService.consumeVerifiedResetToken(ctx, email, token); err != nil {
+		return err
 	}
 
 	// Hash new password
@@ -1836,7 +1891,7 @@ func (s *AuthService) ResetPassword(ctx context.Context, email, token, newPasswo
 		// Don't return error - password was already changed successfully
 	}
 
-	logger.LegacyPrintf("service.auth", "[Auth] Password reset successful for user: %s", email)
+	logger.LegacyPrintf("service.auth", "%s", "[Auth] Password reset successful")
 	return nil
 }
 
@@ -1858,6 +1913,9 @@ type TokenPairWithUser struct {
 // GenerateTokenPair 生成Access Token和Refresh Token对
 // familyID: 可选的Token家族ID，用于Token轮转时保持家族关系
 func (s *AuthService) GenerateTokenPair(ctx context.Context, user *User, familyID string) (*TokenPair, error) {
+	if err := CheckSubsiteUser(ctx, user); err != nil {
+		return nil, err
+	}
 	version, err := s.sessionVersion(ctx, user.ID)
 	if err != nil {
 		return nil, err
@@ -2009,6 +2067,9 @@ func (s *AuthService) RefreshTokenPair(ctx context.Context, refreshToken string)
 		logger.LegacyPrintf("service.auth", "[Auth] Database error getting user for token refresh: %v", err)
 		return nil, ErrServiceUnavailable
 	}
+	if err := CheckSubsiteUser(ctx, user); err != nil {
+		return nil, err
+	}
 
 	// 检查用户状态
 	if !user.IsActive() {
@@ -2139,6 +2200,9 @@ func (s *AuthService) RevokeAllUserTokens(ctx context.Context, userID int64) err
 	if err := s.RevokeAllUserSessions(ctx, userID); err != nil {
 		logger.LegacyPrintf("service.auth", "[Auth] Failed to revoke refresh sessions after token invalidation for user %d: %v", userID, err)
 		return err
+	}
+	if s.revokeWebChat != nil {
+		s.revokeWebChat(userID)
 	}
 	// A browser JWT can mint a long-lived MCP grant, so revoking every session
 	// must also revoke those grants. Fail loudly: the caller can retry.

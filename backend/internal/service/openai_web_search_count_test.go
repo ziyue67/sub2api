@@ -140,6 +140,7 @@ func TestCalculateOpenAIRecordUsageCost_WebSearchIsAdditiveToImage(t *testing.T)
 func TestBuildOpenAIToolSurcharges_MatchesNewAPIFormula(t *testing.T) {
 	svc := &OpenAIGatewayService{billingService: &BillingService{}}
 	items := svc.buildOpenAIToolSurcharges(
+		context.Background(),
 		&OpenAIForwardResult{WebSearchCalls: 3},
 		&APIKey{Group: &Group{}},
 		0.75,
@@ -154,6 +155,7 @@ func TestBuildOpenAIToolSurcharges_TracksAccountCostWhenUserPriceIsFree(t *testi
 	zero := 0.0
 	svc := &OpenAIGatewayService{billingService: &BillingService{}}
 	items := svc.buildOpenAIToolSurcharges(
+		context.Background(),
 		&OpenAIForwardResult{WebSearchCalls: 2},
 		&APIKey{Group: &Group{WebSearchPricePerCall: &zero}},
 		0.75,
@@ -168,6 +170,7 @@ func TestBuildOpenAIToolSurcharges_TracksXAIUpstreamSearchCost(t *testing.T) {
 	pricePer1K := 10.0
 	svc := &OpenAIGatewayService{billingService: &BillingService{}}
 	items := svc.buildOpenAIToolSurcharges(
+		context.Background(),
 		&OpenAIForwardResult{SearchCount: 3},
 		&APIKey{Group: &Group{SearchPricePer1k: &pricePer1K}},
 		0.75,
