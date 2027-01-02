@@ -116,6 +116,9 @@ func TestEasyPayRecoveryAfterUnconfirmedCallbackAndExpiry(t *testing.T) {
 	count, err := f.svc.ExpireTimedOutOrders(ctx)
 	require.NoError(t, err)
 	require.Zero(t, count, "temporarily unreachable payment provider must get another expiry attempt")
+	pending, err := f.client.PaymentOrder.Get(ctx, f.order.ID)
+	require.NoError(t, err)
+	require.Equal(t, OrderStatusPending, pending.Status)
 	f.mode.Store(3) // Confirm unpaid before actually expiring the order.
 	count, err = f.svc.ExpireTimedOutOrders(ctx)
 	require.NoError(t, err)

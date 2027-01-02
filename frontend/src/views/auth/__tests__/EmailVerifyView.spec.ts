@@ -844,12 +844,13 @@ describe('EmailVerifyView', () => {
     expect(showSuccessMock).not.toHaveBeenCalled()
   })
 
-  it('keeps the normal email registration flow unchanged', async () => {
+  it.each([{}, { supplier_invite_token: 'invited-token' }])('preserves optional supplier registration fields %j', async fields => {
     sessionStorage.setItem(
       'register_data',
       JSON.stringify({
         email: 'normal@example.com',
         password: 'secret-456',
+        ...fields,
         promo_code: 'PROMO',
         invitation_code: 'INVITE',
       })
@@ -875,6 +876,7 @@ describe('EmailVerifyView', () => {
     expect(registerMock).toHaveBeenCalledWith({
       email: 'normal@example.com',
       password: 'secret-456',
+      ...fields,
       verify_code: '654321',
       turnstile_token: undefined,
       tencent_captcha_ticket: undefined,

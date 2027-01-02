@@ -36,6 +36,36 @@ func TestPlazaPerformanceWeightedWindow(t *testing.T) {
 	require.Equal(t, PlazaPerformanceMetrics{}, buildPlazaPerformance(start, nil).Summary)
 }
 
+func TestPlazaPerformanceOutputRate(t *testing.T) {
+	start := time.Date(2026, 1, 2, 4, 0, 0, 0, time.UTC)
+	hours := []PlazaPerformanceHour{
+		{Start: start, Success: 10, DurationCount: 10, DurationSum: 10000, TTFTSum: 5000, TTFTCount: 10, OutputTokens: 500},
+		{Start: start.Add(time.Hour), Success: 5, DurationCount: 5, DurationSum: 30000, OutputTokens: 600},
+		{Start: start.Add(2 * time.Hour), Errors: 5},
+	}
+	got := buildPlazaPerformance(start, hours)
+	require.Equal(t, 50.0, *got.Buckets[0].OutputTokensPerSecond)
+	require.Nil(t, got.Buckets[1].OutputTokensPerSecond)
+	require.Nil(t, got.Buckets[2].OutputTokensPerSecond)
+	// The two successful hours contribute 1,100 tokens in 40 seconds including TTFT.
+	require.Equal(t, 27.5, *got.Summary.OutputTokensPerSecond)
+	require.Equal(t, 75.0, *got.Summary.SuccessRate)
+
+	for _, h := range []PlazaPerformanceHour{
+		{Success: 9, Errors: 1, DurationCount: 9, DurationSum: 3000, OutputTokens: 80},
+		{Success: 10, DurationCount: 9, DurationSum: 3000, OutputTokens: 80},
+		{Success: 10, DurationCount: 11, DurationSum: 3000, OutputTokens: 80},
+		{Success: 10, DurationCount: 10, OutputTokens: 80},
+		{Success: 10, DurationCount: 10, DurationSum: 3000},
+		{Errors: 10},
+	} {
+		require.Nil(t, h.Summary().OutputTokensPerSecond, "%+v", h)
+	}
+	hours[1].DurationCount--
+	hours[0].DurationCount++
+	require.Nil(t, buildPlazaPerformance(start, hours).Summary.OutputTokensPerSecond)
+}
+
 type plazaPerformanceSpy struct {
 	ModelPlazaPerformanceRepository
 	pairs   []PlazaPerformanceModel
@@ -112,4 +142,37 @@ func TestPlazaPerformanceRestrictsToCurrentViewerAndGroupCatalog(t *testing.T) {
 	require.ErrorIs(t, err, restrictions.lookupErr)
 	require.Nil(t, result)
 	require.Equal(t, 2, repo.calls)
+}
+
+type plazaTotalsRepo struct {
+	ModelPlazaPerformanceRepository
+	calls  int
+	err    error
+	totals map[PlazaPerformanceKey]PlazaPerformanceHour
+}
+
+func (r *plazaTotalsRepo) Totals(ctx context.Context, start time.Time) (map[PlazaPerformanceKey]PlazaPerformanceHour, error) {
+	r.calls++
+	if _, limited := ctx.Deadline(); !limited || start.Minute() != 0 {
+		return nil, errors.New("unbounded read")
+	}
+	return r.totals, r.err
+}
+
+func TestPlazaTotalsAreSharedAndNeverBlockPrices(t *testing.T) {
+	key := PlazaPerformanceKey{GroupID: 1, PlazaPerformanceModel: PlazaPerformanceModel{Platform: "openai", Model: "a"}}
+	repo := &plazaTotalsRepo{totals: map[PlazaPerformanceKey]PlazaPerformanceHour{key: {Success: 9, Errors: 1}}}
+	s := &ModelPlazaPerformanceService{repo: repo}
+	require.Len(t, s.Totals(t.Context()), 1)
+	require.Len(t, s.Totals(t.Context()), 1)
+	require.Equal(t, 1, repo.calls)
+	// After the interval a failing read keeps the last totals and is not retried at once.
+	s.totalsAt = time.Now().Add(-2 * plazaTotalsTTL)
+	repo.err = errors.New("down")
+	require.Len(t, s.Totals(t.Context()), 1)
+	require.Len(t, s.Totals(t.Context()), 1)
+	require.Equal(t, 2, repo.calls)
+
+	require.Nil(t, PlazaPerformanceHour{Success: 8, Errors: 1}.Summary())
+	require.Equal(t, 90.0, *PlazaPerformanceHour{Success: 9, Errors: 1}.Summary().SuccessRate)
 }

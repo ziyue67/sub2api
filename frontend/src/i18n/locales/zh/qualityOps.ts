@@ -23,6 +23,33 @@ export default {
     "busy": "此账号已有检测在进行",
     "storage": "浏览器无法读写检测历史"
   },
+  "probe": {
+    "title": "账号探针监控", "hint": "直连单账号 · 仅观察，不调整调度或分组。每轮一发，ciallo 每账号每小时至多一次。",
+    "config": "配置面板", "enabled": "启用低成本探针", "interval_seconds": "间隔（30–600 秒）", "window_samples": "有效大狗样本窗口", "ciallo_every_n_runs": "每 N 轮替换为 ciallo", "max_results": "每账号保留记录数", "max_concurrency": "全局并发上限",
+    "save": "保存探针配置", "saved": "探针配置已保存", "empty": "暂无探针数据", "deep": "高成本推理 · 仅手动", "run": "手动深测", "confirm": "将对 {name} 发起 20 次高推理强度请求，会消耗额度。确认继续？", "queued": "深测已排队", "manual": "手动触发", "history": "深测历史", "refresh": "刷新结果",
+    "account": "账号", "score": "最新质量分", "grade": "等级", "rate": "大狗叫率 (n)", "success": "成功完整率", "latency": "平均耗时", "updated": "更新时间", "trend": "走势", "today": "今天", "day": "24 小时", "week": "7 天", "complete": "已完成", "records": "最近记录", "time": "北京时间", "kind": "探针", "verdict": "判定", "duration": "耗时", "excerpt": "回答摘录",
+    "healthy": "健康", "attention": "注意", "suspected": "疑似降智", "degraded": "降智", "unknown": "无法判定", "dog": "大狗叫", "wozai": "叮咚我在", "other": "其他", "matched": "命中", "unmatched": "未命中", "incomplete": "不完整"
+  },
+  "strictPatrol": {
+    "title": "严格降智巡检",
+    "hint": "只巡检有严格降智承诺的分组：组内每个账号一视同仁，周期性跑糖果题并核对推理 token 量，双重标准判定；连续多轮不合格才把账号移出该分组（只出组，不关调度、不影响其他分组），后续巡检达标自动加回。",
+    "enabled": "启用严格降智巡检",
+    "groups": "巡检分组（可多选）",
+    "groupsHint": "只有选中的分组会被巡检，组内每个在册账号都会生成一条巡检规则。",
+    "noGroups": "暂无可选分组",
+    "model": "测试模型",
+    "effort": "推理强度",
+    "parallelCount": "每轮并发发数",
+    "minCorrect": "最低答对数",
+    "minReasoningTokens": "推理 token 下限（中位数，0 = 不检查）",
+    "confirmRounds": "确认轮数（连续不合格轮数）",
+    "confirmRoundsHint": "单轮成绩波动很大，连续达到该轮数不合格才移出分组；无法判断的轮次不计也不清零，通过一轮即清零。默认 2 轮。",
+    "cron": "巡检计划（Cron）",
+    "maxResults": "每号保留结果数",
+    "save": "保存巡检配置",
+    "saved": "严格降智巡检配置已保存，规则将在一分钟内同步。",
+    "actionNote": "处理动作固定为移出分组：账号可能同时服务多个分组，巡检绝不关闭账号调度。"
+  },
   "oauth401MaxRounds": "OAuth 连续 401 后清理规则（轮）",
   "oauth401MaxRoundsHint": "仅对 OAuth 账号生效，API Key 账号不会自动清理。新规则默认 6 轮，可填 1–100；0 关闭，旧规则默认关闭。自身直连 401 当前支持 OpenAI OAuth，整轮样本均满足时计数；含 model_unavailable 跳过的轮次，还须账号明确 401 且凭据已撤销，其余样本均为自身直连 401。BPS 或借用凭据的 401 不计数，成功或其他错误清零。达到上限后删除检测规则及其历史，保留账号；规则仍持有隔离或冷却状态时会保留规则。",
   "invalidOAuth401MaxRounds": "上限须为 0–100 之间的整数轮数。",

@@ -107,6 +107,7 @@
             <span class="text-sm text-gray-600 dark:text-gray-300">
               {{ targetingSummary(row.targeting) }}
               <span v-if="row.targeting?.public" class="badge badge-primary">{{ displayLabel('public') }}</span>
+              <span class="block text-xs">{{ t(row.targeting?.include_subsites ? 'admin.announcements.allSites' : 'admin.announcements.mainOnly') }}</span>
             </span>
           </template>
 
@@ -278,6 +279,18 @@
             </div>
           </template>
         </fieldset>
+
+        <div class="flex items-center justify-between gap-4">
+          <div>
+            <div class="flex items-center gap-2">
+              <label for="announcement-subsites" class="input-label mb-0">{{ t('admin.announcements.form.includeSubsites') }}</label>
+              <NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.announcementSubsites" :user-id="authStore.user?.id" />
+            </div>
+            <p id="announcement-subsites-hint" class="input-hint">{{ t('admin.announcements.form.includeSubsitesHint') }}</p>
+          </div>
+          <Toggle id="announcement-subsites" v-model="includeSubsites" aria-describedby="announcement-subsites-hint" />
+        </div>
+
         <AnnouncementTargetingEditor
           v-if="!display.pages.length"
           v-model="form.targeting"
@@ -548,6 +561,11 @@ async function loadSubscriptionGroups() {
   }
 }
 
+const includeSubsites = computed({
+  get: () => form.targeting.include_subsites ?? false,
+  set: (value: boolean) => { form.targeting = { ...form.targeting, include_subsites: value } }
+})
+
 function resetForm() {
   form.title = ''
   form.content = ''
@@ -575,7 +593,7 @@ function fillFormFromAnnouncement(a: Announcement) {
   form.starts_at_str = a.starts_at ? formatDateTimeLocalInput(Math.floor(new Date(a.starts_at).getTime() / 1000)) : ''
   form.ends_at_str = a.ends_at ? formatDateTimeLocalInput(Math.floor(new Date(a.ends_at).getTime() / 1000)) : ''
 
-  form.targeting = { any_of: a.targeting?.any_of ?? [] }
+  form.targeting = { any_of: a.targeting?.any_of ?? [], include_subsites: a.targeting?.include_subsites }
   resetDisplay(a.targeting?.public)
 }
 
@@ -654,9 +672,10 @@ async function handleSave() {
     appStore.showError(displayLabel('invalid'))
     return
   }
-  form.targeting = display.pages.length
-    ? { public: { ...display, public_only: !dashboard.value } }
-    : { any_of: anyOf }
+  form.targeting = {
+    ...(display.pages.length ? { public: { ...display, public_only: !dashboard.value } } : { any_of: anyOf }),
+    include_subsites: form.targeting.include_subsites
+  }
   if (anyOf.length > 50) {
     appStore.showError(t('admin.announcements.failedToCreate'))
     return

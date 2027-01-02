@@ -20,7 +20,7 @@ ARG NPM_CONFIG_REGISTRY=
 # -----------------------------------------------------------------------------
 # --platform=$BUILDPLATFORM: the frontend output is JS (arch-neutral), so build
 # it on the native host arch instead of under QEMU emulation for the target.
-FROM --platform=${BUILDPLATFORM} ${NODE_IMAGE} AS frontend-builder
+FROM --platform=${BUILDPLATFORM} ${NODE_IMAGE} AS frontend-deps
 ARG NPM_CONFIG_REGISTRY
 
 WORKDIR /app/frontend
@@ -34,6 +34,14 @@ RUN --mount=type=cache,id=sub2api-pnpm-store,target=/root/.local/share/pnpm/stor
     if [ -n "${NPM_CONFIG_REGISTRY}" ]; then pnpm config set registry "${NPM_CONFIG_REGISTRY}"; fi && \
     pnpm install --frozen-lockfile --prefer-offline
 
+# 工作台与管理面分别构建，运行时无需 Node 或 Git
+FROM frontend-deps AS chat-builder
+COPY frontend/src/api/ /app/frontend/src/api/
+RUN apk add --no-cache git bash python3 make g++
+COPY deploy/web-chat/ /app/deploy/web-chat/
+RUN --mount=type=cache,id=sub2api-chat-npm,target=/root/.npm bash /app/deploy/web-chat/build.sh /output/chat
+
+FROM frontend-deps AS frontend-builder
 # Copy frontend source and build.
 # LegalDocumentView.vue (admin-compliance gate) build-time imports
 # ../../../../docs/legal/*.md?raw, so docs/legal/ must sit beside frontend/
@@ -96,6 +104,7 @@ COPY backend/ ./
 
 # Copy frontend dist from previous stage (must be after backend copy to avoid being overwritten)
 COPY --from=frontend-builder /app/backend/internal/web/dist ./internal/web/dist
+COPY --from=chat-builder /output/chat ./internal/web/dist/chat
 
 # Build the binary (BuildType=release for CI builds, embed frontend)
 # Version precedence: build arg VERSION > exact git tag > cmd/server/VERSION
@@ -131,12 +140,18 @@ RUN apk add --no-cache \
     ca-certificates \
     tzdata \
     su-exec \
+    iproute2 \
+    libcap \
+    setpriv \
     libpq \
     zstd-libs \
     lz4-libs \
     krb5-libs \
     libldap \
     libedit \
+    && ip_bin="$(readlink -f "$(command -v ip)")" \
+    && test "$(basename "$ip_bin")" = ip \
+    && setcap cap_net_admin=ep "$ip_bin" \
     && rm -rf /var/cache/apk/*
 
 # Copy pg_dump and psql from the same postgres image used in docker-compose
@@ -163,8 +178,7 @@ COPY LICENSES/BEpusdt-GPL-3.0.txt /app/LICENSES/BEpusdt-GPL-3.0.txt
 RUN mkdir -p /app/data && chown sub2api:sub2api /app/data
 
 # Copy entrypoint script (fixes volume permissions then drops to sub2api)
-COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
-RUN chmod +x /app/docker-entrypoint.sh
+COPY --chmod=0755 deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
 
 # Expose port (can be overridden by SERVER_PORT env var)
 EXPOSE 8080

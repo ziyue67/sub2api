@@ -10,6 +10,7 @@ import (
 )
 
 type User struct {
+	SupplierID       *int64     `json:"supplier_id,omitempty"`
 	ID               int64      `json:"id"`
 	Email            string     `json:"email"`
 	Username         string     `json:"username"`
@@ -103,8 +104,9 @@ type APIKey struct {
 	Reset1dAt        *time.Time `json:"reset_1d_at,omitempty"`
 	Reset7dAt        *time.Time `json:"reset_7d_at,omitempty"`
 
-	User  *User  `json:"user,omitempty"`
-	Group *Group `json:"group,omitempty"`
+	User          *User                       `json:"user,omitempty"`
+	Group         *Group                      `json:"group,omitempty"`
+	UsageDiscount *service.UsageDiscountGrant `json:"usage_discount,omitempty"`
 }
 
 type Group struct {
@@ -127,15 +129,17 @@ type Group struct {
 	LongContextPricingEnabled bool     `json:"long_context_pricing_enabled"`
 
 	// 图片生成计费配置（仅 antigravity 平台使用）
-	AllowImageGeneration         bool    `json:"allow_image_generation"`
-	AllowBatchImageGeneration    bool    `json:"allow_batch_image_generation"`
-	ImageCountBilling            bool    `json:"image_count_billing"`
-	ImageRateIndependent         bool    `json:"image_rate_independent"`
-	ImageRateMultiplier          float64 `json:"image_rate_multiplier"`
-	BatchImageDiscountMultiplier float64 `json:"batch_image_discount_multiplier"`
-	BatchImageHoldMultiplier     float64 `json:"batch_image_hold_multiplier"`
-	VideoRateIndependent         bool    `json:"video_rate_independent"`
-	VideoRateMultiplier          float64 `json:"video_rate_multiplier"`
+	AllowImageGeneration      bool `json:"allow_image_generation"`
+	AllowBatchImageGeneration bool `json:"allow_batch_image_generation"`
+	ImageCountBilling         bool `json:"image_count_billing"`
+	// 对客户开放的生图接口格式；空数组表示平台原生格式
+	APIFormats                   []string `json:"api_formats"`
+	ImageRateIndependent         bool     `json:"image_rate_independent"`
+	ImageRateMultiplier          float64  `json:"image_rate_multiplier"`
+	BatchImageDiscountMultiplier float64  `json:"batch_image_discount_multiplier"`
+	BatchImageHoldMultiplier     float64  `json:"batch_image_hold_multiplier"`
+	VideoRateIndependent         bool     `json:"video_rate_independent"`
+	VideoRateMultiplier          float64  `json:"video_rate_multiplier"`
 	// 高峰时段倍率配置
 	PeakRateEnabled    bool     `json:"peak_rate_enabled"`
 	PeakStart          string   `json:"peak_start"`
@@ -659,12 +663,16 @@ type UsageLog struct {
 	ResponseModel *string `json:"response_model,omitempty"`
 	// ServiceTier records the OpenAI service tier used for billing, e.g. "priority" / "flex".
 	ServiceTier *string `json:"service_tier,omitempty"`
+	// PriceRules names the price rules that set this charge. The model plaza shows the same names.
+	PriceRules string `json:"price_rules,omitempty"`
 	// ReasoningEffort is the client-requested effort (mapping-hidden, like Model).
 	// OpenAI: "low"/"medium"/"high"/"xhigh"; Claude: "low"/"medium"/"high"/"max".
 	// Historical rows without requested_reasoning_effort fall back to the stored effective value.
 	ReasoningEffort *string `json:"reasoning_effort,omitempty"`
 	// InboundEndpoint is the client-facing API endpoint path, e.g. /v1/chat/completions.
 	InboundEndpoint *string `json:"inbound_endpoint,omitempty"`
+	// InboundHost is the normalized client-facing request domain/host, e.g. hk.example.com.
+	InboundHost *string `json:"inbound_host,omitempty"`
 	// UpstreamEndpoint is the normalized upstream endpoint path, e.g. /v1/responses.
 	UpstreamEndpoint *string `json:"upstream_endpoint,omitempty"`
 
@@ -681,14 +689,15 @@ type UsageLog struct {
 	CacheCreation30mTokens int `json:"cache_creation_30m_tokens"`
 	CacheCreation12hTokens int `json:"cache_creation_12h_tokens"`
 
-	InputCost                 float64 `json:"input_cost"`
-	OutputCost                float64 `json:"output_cost"`
-	CacheCreationCost         float64 `json:"cache_creation_cost"`
-	CacheReadCost             float64 `json:"cache_read_cost"`
-	TotalCost                 float64 `json:"total_cost"`
-	ActualCost                float64 `json:"actual_cost"`
-	RateMultiplier            float64 `json:"rate_multiplier"`
-	LongContextBillingApplied bool    `json:"long_context_billing_applied"`
+	InputCost                 float64  `json:"input_cost"`
+	OutputCost                float64  `json:"output_cost"`
+	CacheCreationCost         float64  `json:"cache_creation_cost"`
+	CacheReadCost             float64  `json:"cache_read_cost"`
+	TotalCost                 float64  `json:"total_cost"`
+	ActualCost                float64  `json:"actual_cost"`
+	RateMultiplier            float64  `json:"rate_multiplier"`
+	DiscountOriginalRate      *float64 `json:"discount_original_rate,omitempty"`
+	LongContextBillingApplied bool     `json:"long_context_billing_applied"`
 
 	BillingType  int8   `json:"billing_type"`
 	RequestType  string `json:"request_type"`
@@ -790,6 +799,9 @@ type AdminUsageLog struct {
 
 	// IPAddress 用户请求 IP
 	IPAddress *string `json:"ip_address,omitempty"`
+
+	// TransportTiming captures bounded client<->site and site<->upstream transfer timings (admin-only).
+	TransportTiming *service.UsageTransportTiming `json:"transport_timing,omitempty"`
 
 	// Account 最小账号信息（避免泄露敏感字段）
 	Account *AccountSummary `json:"account,omitempty"`

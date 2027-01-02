@@ -27,6 +27,7 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 		"service_tier":                 usage.ServiceTier,
 		"reasoning_effort":             usage.ReasoningEffort,
 		"inbound_endpoint":             usage.InboundEndpoint,
+		"inbound_host":                 usage.InboundHost,
 		"upstream_endpoint":            usage.UpstreamEndpoint,
 		"group_id":                     usage.GroupID,
 		"subscription_id":              usage.SubscriptionID,
@@ -54,6 +55,7 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 		"first_token_ms":               usage.FirstTokenMs,
 		"queue_wait_ms":                usage.QueueWaitMs,
 		"queue_timing":                 usage.QueueTiming,
+		"transport_timing":             usage.TransportTiming,
 		"image_count":                  usage.ImageCount,
 		"image_size":                   usage.ImageSize,
 		"image_input_size":             usage.ImageInputSize,
@@ -79,6 +81,7 @@ func scopedAdminUsageLogResponse(record *service.UsageLog) gin.H {
 		"model_mapping_chain":          usage.ModelMappingChain,
 		"upstream_request_id":          usage.UpstreamRequestID,
 		"billing_tier":                 usage.BillingTier,
+		"price_rules":                  usage.PriceRules,
 		"account_rate_multiplier":      usage.AccountRateMultiplier,
 		"account_stats_cost":           usage.AccountStatsCost,
 	}

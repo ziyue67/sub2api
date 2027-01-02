@@ -20,6 +20,9 @@ const configKey = "qq_bot_config"
 func (c *Config) UnmarshalJSON(data []byte) error {
 	type configJSON Config
 	decoded := configJSON(*c)
+	decoded.WebSearchDailyLimit = 100
+	decoded.Tickets = defaultTicketConfig()
+	decoded.ArchiveRetentionDays = 30
 	decoded.Moderation = DefaultModerationConfig()
 	decoded.Autonomous = DefaultAutonomousConfig()
 	decoded.HealthNotifications = DefaultHealthNotificationConfig()
@@ -29,6 +32,59 @@ func (c *Config) UnmarshalJSON(data []byte) error {
 	// Spam reporting is retired. Ignore the old switch in saved settings and
 	// requests so it cannot collect evidence or authorize queued punishments.
 	decoded.Moderation.ReportEnabled = false
+	var moderationFields struct {
+		Moderation struct {
+			Ad json.RawMessage `json:"ad"`
+		} `json:"moderation"`
+	}
+	_ = json.Unmarshal(data, &moderationFields)
+	adFields := moderationFields.Moderation.Ad
+	if len(adFields) == 0 || string(adFields) == "null" {
+		decoded.Moderation.Ad = defaultAdModerationConfig()
+	} else {
+		defaults := defaultAdModerationConfig()
+		var fields map[string]json.RawMessage
+		_ = json.Unmarshal(adFields, &fields)
+		if _, ok := fields["price_enabled"]; !ok {
+			decoded.Moderation.Ad.PriceEnabled = defaults.PriceEnabled
+		}
+		if _, ok := fields["link_enabled"]; !ok {
+			decoded.Moderation.Ad.LinkEnabled = defaults.LinkEnabled
+		}
+		if _, ok := fields["contact_enabled"]; !ok {
+			decoded.Moderation.Ad.ContactEnabled = defaults.ContactEnabled
+		}
+		if _, ok := fields["keywords"]; !ok {
+			decoded.Moderation.Ad.Keywords = defaults.Keywords
+		}
+		if decoded.Moderation.Ad.Keywords == nil {
+			decoded.Moderation.Ad.Keywords = []string{}
+		}
+		if _, ok := fields["fingerprints"]; !ok {
+			decoded.Moderation.Ad.Fingerprints = []PosterFingerprint{}
+		}
+		if decoded.Moderation.Ad.Fingerprints == nil {
+			decoded.Moderation.Ad.Fingerprints = []PosterFingerprint{}
+		}
+		if _, ok := fields["threshold"]; !ok {
+			decoded.Moderation.Ad.Threshold = defaults.Threshold
+		}
+		if _, ok := fields["fingerprint_distance"]; !ok {
+			decoded.Moderation.Ad.FingerprintDistance = defaults.FingerprintDistance
+		}
+		if _, ok := fields["new_member_minutes"]; !ok {
+			decoded.Moderation.Ad.NewMemberMinutes = defaults.NewMemberMinutes
+		}
+		if _, ok := fields["new_member_messages"]; !ok {
+			decoded.Moderation.Ad.NewMemberMessages = defaults.NewMemberMessages
+		}
+		if _, ok := fields["notify"]; !ok {
+			decoded.Moderation.Ad.Notify = defaults.Notify
+		}
+		if _, ok := fields["notification_locale"]; !ok {
+			decoded.Moderation.Ad.NotificationLocale = defaults.NotificationLocale
+		}
+	}
 	var history struct {
 		Messages      *int  `json:"history_messages"`
 		Turns         *int  `json:"history_turns"`
@@ -123,6 +179,12 @@ func validateURL(raw string) error {
 	return nil
 }
 func validateConfig(c Config) error {
+	if c.Tickets.Recall && !c.Tickets.Sensitive {
+		return errors.New("代撤回需要开启敏感拦截")
+	}
+	if c.ArchiveRetentionDays < 0 {
+		return errors.New("归档保留天数不能为负数")
+	}
 	if err := validateOptionalCoupon(c.InviteCouponTemplateID, c.InviteCouponQuantity); err != nil {
 		return err
 	}
@@ -184,6 +246,9 @@ func validateConfig(c Config) error {
 				return err
 			}
 		}
+	}
+	if c.WebSearchDailyLimit < 0 || len(c.WebSearchModel) > 200 {
+		return errors.New("联网搜索每日上限不能为负，模型名最长 200 字节")
 	}
 	for _, n := range []int{c.DailyChatLimit, c.DailyImageLimit, c.TotalDailyChatLimit, c.TotalDailyImageLimit, c.InviteDailyLimit} {
 		if n < 0 || n > 100000 {
@@ -255,6 +320,7 @@ func (s *Service) SaveBasicConfig(ctx context.Context, c Config) (Config, error)
 		// Knowledge has its own independently versioned module. Legacy clients
 		// saving the full basic configuration must not erase or overwrite it.
 		c.SiteKnowledge = old.SiteKnowledge
+		c.Tickets = old.Tickets
 		c.RewardBudgetDaily = old.RewardBudgetDaily
 		c.AIConnection, c.SiteAPIKeyID, c.SiteGroupID, c.SiteOwnerID = old.AIConnection, old.SiteAPIKeyID, old.SiteGroupID, old.SiteOwnerID
 		preserveImageConnectionMetadata(&c, old)
@@ -325,6 +391,13 @@ func (s *Service) saveConfigTransaction(ctx context.Context, update func(*sql.Tx
 	c.AppID = strings.TrimSpace(c.AppID)
 	c.GroupAdmins = normalizeGroupAdmins(c.GroupAdmins)
 	c.Moderation.Exemptions = normalizeModerationExemptions(c.Moderation.Exemptions)
+	c.SitePublicURL = strings.TrimSpace(c.SitePublicURL)
+	if c.SitePublicURL != "" {
+		if validateURL(c.SitePublicURL) != nil || strings.ContainsAny(c.SitePublicURL, "?# ") {
+			return c, errors.New("站点公开地址必须是完整的 HTTP(S) 地址，不能包含账号、查询参数或片段")
+		}
+		c.SitePublicURL = strings.TrimRight(c.SitePublicURL, "/")
+	}
 	c.BaseURL = strings.TrimRight(strings.TrimSpace(c.BaseURL), "/")
 	c.ImageBaseURL = strings.TrimRight(strings.TrimSpace(c.ImageBaseURL), "/")
 	// Exemptions predate per-entry AppID fields. Never reinterpret an existing

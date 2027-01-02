@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import CaptchaScenePrompt from '@/components/CaptchaScenePrompt.vue'
 import { RouterView, useRouter, useRoute } from 'vue-router'
+import { flushWorkspaceLogout } from '@/api/webChatSync'
 import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import Toast from '@/components/common/Toast.vue'
 import NavigationProgress from '@/components/common/NavigationProgress.vue'
@@ -185,12 +186,16 @@ router.afterEach(() => {
   }
 })
 
+const retryWorkspaceLogout = () => { void flushWorkspaceLogout() }
 onBeforeUnmount(() => {
+  window.removeEventListener('online', retryWorkspaceLogout)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('admin-compliance-required', onAdminComplianceRequired)
 })
 
 onMounted(async () => {
+  retryWorkspaceLogout()
+  window.addEventListener('online', retryWorkspaceLogout)
   window.addEventListener('admin-compliance-required', onAdminComplianceRequired)
 
   // Check if setup is needed

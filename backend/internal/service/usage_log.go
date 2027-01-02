@@ -135,7 +135,7 @@ type UsageLog struct {
 	ChannelID *int64
 	// ModelMappingChain 模型映射链，如 "a→b→c"
 	ModelMappingChain *string
-	// BillingTier 计费层级标签（per_request/image 模式）
+	// BillingTier 计费层级标签：per_request/image 模式的层级，或 token 模式命中的计费规则名称
 	BillingTier *string
 	// BillingMode 计费模式：token/image
 	BillingMode *string
@@ -152,6 +152,8 @@ type UsageLog struct {
 	RequestedReasoningEffort *string
 	// InboundEndpoint is the client-facing API endpoint path, e.g. /v1/chat/completions.
 	InboundEndpoint *string
+	// InboundHost is the normalized client-facing request domain/host, e.g. hk.example.com.
+	InboundHost *string
 	// UpstreamEndpoint is the normalized upstream endpoint path, e.g. /v1/responses.
 	UpstreamEndpoint *string
 
@@ -180,6 +182,7 @@ type UsageLog struct {
 	TotalCost                 float64
 	ActualCost                float64
 	RateMultiplier            float64
+	DiscountOriginalRate      *float64
 	LongContextBillingApplied bool
 	// AccountRateMultiplier 账号计费倍率快照（nil 表示历史数据，按 1.0 处理）
 	AccountRateMultiplier *float64
@@ -197,8 +200,11 @@ type UsageLog struct {
 	// measured source and separate server/forward scopes.
 	QueueWaitMs *int
 	QueueTiming *QueueTiming
-	UserAgent   *string
-	IPAddress   *string
+	// TransportTiming captures bounded client<->site and site<->upstream transfer
+	// timings (admin-only in API DTOs). Nil for historical rows.
+	TransportTiming *UsageTransportTiming
+	UserAgent       *string
+	IPAddress       *string
 	// SessionID is the explicit client-provided request correlation identifier
 	// (e.g. the session_id / X-Session-Id headers). Nil when the client sent no
 	// valid session header. It is never derived from prompt_cache_key or content.

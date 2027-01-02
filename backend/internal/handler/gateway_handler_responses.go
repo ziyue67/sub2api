@@ -209,7 +209,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.responsesErrorResponse(c, status, code, message)
+		h.responsesStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
 
@@ -221,7 +221,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if retryAfter > 0 {
 			c.Header("Retry-After", strconv.Itoa(retryAfter))
 		}
-		h.responsesErrorResponse(c, status, code, message)
+		h.responsesStreamingAwareError(c, status, code, message, streamStarted)
 		return
 	}
 	defer inflightRelease()
@@ -291,6 +291,8 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 	if groupPlatform == service.PlatformGemini {
 		fs = NewFailoverState(h.maxAccountSwitchesGemini, false)
 	}
+	startRequestFailover(c, h.gatewayService, fs.MaxSwitches, reqStream, SSEPingFormatComment)
+	requestCtx = c.Request.Context()
 	var lastPolicyFailure compositePoolAttemptPolicyFailure
 	schedAPIKey := apiKey
 	schedChannelMapping := channelMapping
@@ -325,7 +327,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 					cls.Message = "No available accounts: " + err.Error()
 				}
 				cls = customizeCompositeNoAccountResponse(c, schedAPIKey, err, cls)
-				h.responsesErrorResponse(c, cls.Status, cls.ErrType, cls.Message)
+				h.responsesStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				return
 			}
 			action := fs.HandleSelectionExhausted(requestCtx)
@@ -465,7 +467,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if !selection.Acquired {
 			if selection.WaitPlan == nil {
 				markOpsRoutingCapacityLimited(c)
-				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", "No available accounts")
+				h.responsesStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", "No available accounts", streamStarted)
 				return
 			}
 			// Keep the wait queue counter in the same admission namespace as the
@@ -539,7 +541,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			if fs.RecordProfitVeto(account.ID) == FailoverExhausted {
 				reqLog.Warn("gateway.responses.profit_veto_attempts_exhausted", zap.Int("profit_veto_count", fs.ProfitVetoCount()))
-				h.responsesErrorResponse(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage)
+				h.responsesStreamingAwareError(c, http.StatusServiceUnavailable, "api_error", profitVetoExhaustedMessage, streamStarted)
 				return
 			}
 			continue
@@ -557,7 +559,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		accountReleaseFunc = wrapReleaseOnDone(slotCtx, accountReleaseFunc)
 
 		// 5. Forward request
-		writerSizeBeforeForward := c.Writer.Size()
+		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
 		// 渠道模型映射只作用于本次账号尝试：池请求按选中平台的渠道映射（attempt
 		// 策略产出，platform-scoped）派生，非池保持请求级映射语义不变。
 		attemptChannelMapping := schedChannelMapping
@@ -623,9 +625,10 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		if isPoolRequest {
 			attemptCtx = compositePoolAttemptContext(attemptCtx, account)
 		}
+		attemptCtx = compositePoolReasoningEffortContext(attemptCtx, c, schedAPIKey, account, body, false)
 		if shouldUseAntigravityCompat(account) {
 			if h.antigravityGatewayService == nil {
-				h.responsesErrorResponse(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured")
+				h.responsesStreamingAwareError(c, http.StatusBadGateway, "upstream_error", "Antigravity compatibility service is not configured", streamStarted)
 				if accountReleaseFunc != nil {
 					accountReleaseFunc()
 				}
@@ -687,13 +690,19 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			return
 		}
 		if delegated {
-			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+			h.recordDelegatedCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && delegatedResult == nil, err, body, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
 		} else if service.GetOpsCyberPolicy(c) != nil {
 			quotaPlatformForCyber := service.QuotaPlatform(c.Request.Context(), apiKey)
 			if isPoolAttempt {
 				quotaPlatformForCyber = service.QuotaPlatform(attemptPolicy.AttemptCtx, apiKey)
 			}
 			h.recordGatewayCyberPolicyIfMarked(c, apiKey, account, subscription, reqModel, err != nil && result == nil, body, quotaPlatformForCyber, pricingAt, clientRequestedUsageFields(c, billingChannelMapping, reqModel, ""))
+		} else if service.GetOpsOpenAISafety(c) != nil {
+			if isUpstreamFailoverError(err) {
+				service.ClearOpsOpenAISafety(c)
+			} else {
+				h.recordGatewayOpenAISafetyIfMarked(c, apiKey, account, reqModel, body)
+			}
 		}
 
 		// 池委派 OpenAI 网关链的结果按 OpenAI 口径入账（见 submitDelegatedOpenAIUsage）。
@@ -718,7 +727,12 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		// 提交 usage 记录。成功路径与"流中断但 Forward 已观测到 usage 的部分结果"
 		// 错误路径共用；failover 错误恒定 result=nil，不会重复计费。
 		submitForwardUsage := func(result *service.ForwardResult) {
-			logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
+			if result == nil {
+				if probeResponse != nil {
+					probeResponse.settlementError()
+				}
+				return
+			}
 			h.apiKeyService.ObserveClaudeGroupAntiDistillationUsage(c.Request.Context(), apiKey, account, result, err, body)
 			logNonStreamDisconnectBilling(c, reqLog, nonStreamDrain, account, result)
 			userAgent := c.GetHeader("User-Agent")
@@ -732,7 +746,7 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 			}
 			quotaPlatform := service.QuotaPlatform(attemptCtx, apiKey)
 			sessionID := service.ExtractClientSessionID(c)
-			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContext(c.Request.Context()))
+			stampForwardRequestedReasoningEffort(result, service.RequestedReasoningEffortFromContextForModels(c.Request.Context(), result.UpstreamModel, result.Model))
 
 			cyberBlocked := service.GetOpsCyberPolicy(c) != nil
 			channelUsageFields := clientRequestedUsageFields(c, billingChannelMapping, reqModel, result.UpstreamModel)
@@ -776,12 +790,26 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 		}
 
 		if err != nil {
+			if !delegated && service.IsReasoningEffortPolicyDenied(err) {
+				respondOpenAIReasoningEffortPolicyError(c, err, func(cc *gin.Context, status int, code, message string) {
+					if streamStarted {
+						h.handleStreamingAwareError(cc, status, code, message, true)
+					} else {
+						h.responsesErrorResponse(cc, status, code, message)
+					}
+				})
+				return
+			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
-				// Can't failover if streaming content already sent
-				if c.Writer.Size() != writerSizeBeforeForward {
+				// Can't failover if streaming semantic content was already sent
+				if !openAIForwardMayFailover(c, writerSizeBeforeForward, failoverErr) {
 					h.handleResponsesFailoverExhausted(c, failoverErr, true)
 					return
+				}
+				// 委派链仅写出过心跳时仍可换号，但响应头已按 SSE 提交，后续错误须走流内错误。
+				if c.Writer.Written() {
+					streamStarted = true
 				}
 				action := fs.HandleFailoverError(requestCtx, h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
@@ -846,12 +874,24 @@ func (h *GatewayHandler) Responses(c *gin.Context) {
 
 // responsesErrorResponse writes an error in OpenAI Responses API format.
 func (h *GatewayHandler) responsesErrorResponse(c *gin.Context, status int, code, message string) {
+	if securityAuditStreamCommitted(c) {
+		h.handleStreamingAwareError(c, status, code, message, true)
+		return
+	}
 	c.JSON(status, gin.H{
 		"error": gin.H{
 			"code":    code,
 			"message": message,
 		},
 	})
+}
+
+func (h *GatewayHandler) responsesStreamingAwareError(c *gin.Context, status int, code, message string, streamStarted bool) {
+	if streamStarted {
+		h.handleStreamingAwareError(c, status, code, message, true)
+		return
+	}
+	h.responsesErrorResponse(c, status, code, message)
 }
 
 // handleResponsesFailoverExhausted writes a failover-exhausted error in Responses format.

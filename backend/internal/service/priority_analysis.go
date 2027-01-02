@@ -68,8 +68,33 @@ func (s *OpenAIGatewayService) PriorityAnalysis(ctx context.Context, q PriorityA
 	release()
 	released = true
 	return s.priorityAnalysis.read(ctx, key, func(work context.Context) (*PriorityAnalysis, error) {
-		return ReadPriorityAnalysis(work, s.accountRepo, s.usageLogRepo, cfg, q)
+		result, err := ReadPriorityAnalysis(work, s.accountRepo, s.usageLogRepo, cfg, q)
+		if err == nil {
+			s.attachPerformanceDisplay(result.Snapshot, cfg, q)
+		}
+		return result, err
 	})
+}
+
+// Reuse only recent measurements from the same routing scope and performance
+// window. Cold analysis leaves the optional fields empty without starting work.
+func (s *OpenAIGatewayService) attachPerformanceDisplay(snapshot *PrioritySchedulingSnapshot, cfg PrioritySchedulingConfig, q PriorityAnalysisQuery) {
+	route := strings.TrimSpace(q.RouteModel)
+	if route == "" {
+		route = q.Model
+	}
+	req := OpenAIAccountScheduleRequest{RequestedModel: route, HistoryModel: q.Model, GroupID: q.GroupID}
+	pool := make([]openAIAccountCandidateScore, 0, len(snapshot.Candidates))
+	for _, score := range snapshot.Candidates {
+		pool = append(pool, openAIAccountCandidateScore{account: &Account{ID: score.AccountID}})
+	}
+	history := s.cachedPriorityHistory(req, cfg, pool)
+	for _, score := range snapshot.Candidates {
+		current, cached := score.Performance, history.signals[score.AccountID].Performance
+		if current != nil && cached != nil && current.WindowEnd.Sub(current.WindowStart) == cached.WindowEnd.Sub(cached.WindowStart) {
+			current.PerformanceDisplayMetrics = cloneAccountPerformance(cached).PerformanceDisplayMetrics
+		}
+	}
 }
 
 // ReadPriorityAnalysis only uses repository reads and locally owned scores. It
@@ -101,11 +126,11 @@ func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage
 	if routeModel == "" {
 		routeModel = q.Model
 	}
-	selected := make([]Account, 0, len(pool))
+	selected := make([]openAIAccountCandidateScore, 0, len(pool))
 	ids := make([]int64, 0, len(pool))
 	for _, a := range pool {
 		if a.IsModelSupported(routeModel) && a.IsModelAllowedInGroup(q.GroupID, routeModel) {
-			selected = append(selected, a)
+			selected = append(selected, openAIAccountCandidateScore{account: &a})
 			ids = append(ids, a.ID)
 		}
 	}
@@ -118,22 +143,22 @@ func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage
 	cfg.WindowMinutes = q.Minutes
 	signals := map[int64]PrioritySchedulingSignal{}
 	if len(ids) > 0 {
-		signals, err = reader.ReadPrioritySchedulingSignals(ctx, PrioritySchedulingQuery{AccountIDs: ids, Model: q.Model, QualityModel: routeModel, GroupID: q.GroupID, UsageSince: since, UsageUntil: now, QualitySince: now.Add(-time.Duration(cfg.QualityMaxAgeHours) * time.Hour), LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, TargetTTFTMs: cfg.TargetTTFTMs})
+		signals, err = reader.ReadPrioritySchedulingSignals(ctx, PrioritySchedulingQuery{AnalysisOnly: true, PerModel: cfg.perModel(), ErrorWindowMinutes: cfg.ErrorRateWindowMinutes, AccountIDs: ids, Model: q.Model, QualityModel: routeModel, GroupID: q.GroupID, UsageSince: since, UsageUntil: now, QualitySince: now.Add(-time.Duration(cfg.QualityMaxAgeHours) * time.Hour), LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, TargetTTFTMs: cfg.TargetTTFTMs})
 		if err != nil {
 			return nil, fmt.Errorf("priority analysis history: %w", err)
 		}
 
 	}
-	snapshot := &PrioritySchedulingSnapshot{At: now, EvaluatedAt: now, Model: q.Model, GroupID: q.GroupID, Mode: cfg.Mode, SelectionPolicy: "read_only_analysis", PerformanceSource: "account_performance", ConfigRevision: revision, WindowMinutes: q.Minutes, MinSamples: cfg.MinSamples, LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, LatencyPenaltyMode: cfg.LatencyPenaltyMode, HistoryReady: true, HistoryStatus: "ready", HistoryObservedAt: &now, HistoryWindowEnd: &now, Candidates: make([]PrioritySchedulingScore, 0, len(ids))}
+	snapshot := &PrioritySchedulingSnapshot{At: now, EvaluatedAt: now, Model: q.Model, GroupID: q.GroupID, Mode: cfg.Mode, SelectionPolicy: "read_only_analysis", PerformanceSource: "account_performance", PerformanceScope: cfg.PerformanceScope, ConfigRevision: revision, WindowMinutes: q.Minutes, MinSamples: cfg.MinSamples, LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, LatencyPenaltyMode: cfg.LatencyPenaltyMode, HistoryReady: true, HistoryStatus: "ready", HistoryObservedAt: &now, HistoryWindowEnd: &now, Candidates: make([]PrioritySchedulingScore, 0, len(ids))}
 	series := &PriorityLatencySeries{ConfigRevision: revision, TargetTTFTMs: cfg.TargetTTFTMs, At: now, Model: q.Model, GroupID: q.GroupID, BucketMinutes: 5, LatencyPercentile: cfg.LatencyPercentile, LatencyMeasurement: cfg.LatencyMeasurement, Accounts: make([]PriorityLatencyAccountSeries, 0, len(ids))}
-	for i := range selected {
-		a := &selected[i]
-		item := openAIAccountCandidateScore{account: a}
+	priors := priorityPoolPriors(cfg, selected, signals)
+	for _, item := range selected {
+		a := item.account
 		signal, present := signals[a.ID]
 		if !present {
 			return nil, errors.New("priority analysis incomplete history")
 		}
-		score := applyPriorityCandidate(cfg, &item, signal, now)
+		score := applyPriorityCandidate(cfg, &item, signal, now, priors)
 		score.HistoryStatus = "ready"
 		score.CapacityBand = priorityCapacityBand(item)
 		score.SelectionWeight = prioritySelectionWeight(item, now)
@@ -141,7 +166,7 @@ func ReadPriorityAnalysis(ctx context.Context, accounts AccountRepository, usage
 		snapshot.Candidates = append(snapshot.Candidates, score)
 
 	}
-	slices.SortStableFunc(snapshot.Candidates, comparePrioritySnapshotScores)
+	rankPriorityScores(snapshot.Candidates)
 	return &PriorityAnalysis{Snapshot: snapshot, Latency: series}, nil
 }
 

@@ -250,6 +250,7 @@ const DingTalkConnectSyntheticEmailDomain = "@dingtalk-connect.invalid"
 const (
 	// 注册设置
 	SettingKeyRegistrationEnabled                = "registration_enabled"                   // 是否开放注册
+	SettingKeyEmailCodeProtection                = "email_code_protection"                  // 发码前跨接口限额，默认关闭
 	SettingKeyLoginRateLimitEnabled              = "login_rate_limit_enabled"               // 登录频率限制与失败 IP 封禁（默认开启）
 	SettingKeyRegistrationIPLimitEnabled         = "registration_ip_limit_enabled"          // 同一 IP 最多注册两个账号（默认开启）
 	SettingKeyEmailVerifyEnabled                 = "email_verify_enabled"                   // 是否开启邮件验证
@@ -283,6 +284,8 @@ const (
 	SettingKeyLoginAgreementMode                  = "login_agreement_mode"                  // 条款确认展示模式：modal / checkbox
 	SettingKeyLoginAgreementUpdatedAt             = "login_agreement_updated_at"            // 条款更新日期（展示用）
 	SettingKeyLoginAgreementDocuments             = "login_agreement_documents"             // 条款文档列表（JSON，Markdown 内容）
+	SettingKeyFrontendURLAllowlist                = "frontend_url_allowlist"                // 允许生成密码重置链接的前端基础URL白名单（JSON 数组）
+
 	// 邮件服务设置
 	SettingKeySMTPHost      = "smtp_host"      // SMTP服务器地址
 	SettingKeySMTPPort      = "smtp_port"      // SMTP端口
@@ -298,6 +301,9 @@ const (
 	SettingKeyTurnstileEnabled   = "turnstile_enabled"    // 是否启用 Turnstile 验证
 	SettingKeyTurnstileSiteKey   = "turnstile_site_key"   // Turnstile Site Key
 	SettingKeyTurnstileSecretKey = "turnstile_secret_key" // Turnstile Secret Key
+	// SettingKeyTurnstileLoginExemptThreshold 登录 Turnstile 累计充值豁免阈值（金额，站内余额口径）：
+	// 累计充值（users.total_recharged）严格大于该值的账号登录时免 Turnstile 校验；0 表示关闭豁免。
+	SettingKeyTurnstileLoginExemptThreshold = "turnstile_login_exempt_threshold"
 
 	// 腾讯天御验证码设置
 	SettingKeyTencentCaptchaEnabled        = "tencent_captcha_enabled"
@@ -437,6 +443,15 @@ const (
 	SettingKeyTablePageSizeOptions        = "table_page_size_options"       // 表格可选每页条数（JSON 数组）
 	SettingKeyCatfkEnabled                = "catfk_enabled"
 	SettingKeyCatfkShopURL                = "catfk_shop_url"
+	SettingKeyLiandongEnabled             = "liandong_enabled"
+	SettingKeyLiandongDisplayName         = "liandong_display_name"
+	SettingKeyLiandongShopURL             = "liandong_shop_url"
+	SettingKeyLiandongMerchantToken       = "liandong_merchant_token"
+	SettingKeyLiandongMerchantCookie      = "liandong_merchant_cookie"
+	SettingKeyLiandongProxyID             = "liandong_proxy_id"
+	SettingKeyLiandongProxyURL            = "liandong_proxy_url"
+	SettingKeyLiandongGoodsMap            = "liandong_goods_map"
+	SettingKeyLiandongSyncPricing         = "liandong_sync_pricing"
 	SettingKeyCustomMenuItems             = "custom_menu_items" // 自定义菜单项（JSON 数组）
 	SettingKeyCaptchaScenes               = "captcha_scenes"
 	SettingKeyUploadProbeCaptcha          = "upload_probe_captcha"
@@ -636,6 +651,8 @@ const (
 
 	// The plaza may publish aggregate performance to its viewers only by explicit opt-in.
 	SettingKeyModelPlazaPerformanceEnabled = "model_plaza_performance_enabled"
+	// SettingKeyModelPlazaScoresEnabled shows bundled independent benchmark scores in V2. On unless "false".
+	SettingKeyModelPlazaScoresEnabled = "model_plaza_scores_enabled"
 
 	// SettingKeyModelPlazaRequireAuth controls whether the Model Plaza page requires a
 	// logged-in user. When false the page is public and anonymous visitors see only
@@ -686,6 +703,15 @@ const (
 	// SettingKeyOpenAIResponseHeaderTimeoutSettings stores the admin-configurable
 	// OpenAI/Codex response-header timeout and enable toggle.
 	SettingKeyOpenAIResponseHeaderTimeoutSettings = "openai_response_header_timeout_settings"
+	// SettingKeyRequestFailoverSettings stores when a request moves to another
+	// account and how long it may stay silent first.
+	SettingKeyRequestFailoverSettings       = "request_failover_settings"
+	SettingKeyOpenAIWebSocketIngressMode    = "openai_websocket_ingress_mode"
+	SettingKeyOpenAIWebSocketIngressEnabled = "openai_websocket_ingress_enabled"
+
+	OpenAIWebSocketIngressModeAuto     = "auto"
+	OpenAIWebSocketIngressModeEnabled  = "enabled"
+	OpenAIWebSocketIngressModeDisabled = "disabled"
 
 	// =========================
 	// Stream Timeout Handling
@@ -773,6 +799,8 @@ const (
 	SettingKeyOpenAITTFTMode = "openai_ttft_mode"
 	OpenAITTFTModeSemantic   = "semantic"
 	OpenAITTFTModeVisible    = "visible"
+	// SettingKeyOpenAIPreserveReasoningID 控制 API Key 在 store=false 时是否保留带密文的 reasoning.id。
+	SettingKeyOpenAIPreserveReasoningID = "openai_preserve_reasoning_id"
 	// SettingKeyEnableFingerprintUnification 是否统一 OAuth 账号的 X-Stainless-* 指纹头（默认 true）
 	SettingKeyEnableFingerprintUnification = "enable_fingerprint_unification"
 	// SettingKeyEnableMetadataPassthrough 是否透传客户端原始 metadata.user_id（默认 false）
@@ -907,3 +935,7 @@ const SettingKeyUsageShowCacheRateToUsers = "usage_show_cache_rate_to_users"
 // records. Default false. Admins always see it. This does not change billing
 // or the client-facing model rewritten into gateway responses.
 const SettingKeyUsageShowUpstreamResponseModelToUsers = "usage_show_upstream_response_model_to_users"
+const (
+	SettingKeyReasoningEffortFallbackEnabled = "reasoning_effort_fallback_enabled"
+	SettingKeyReasoningEffortFallbackDefault = "reasoning_effort_fallback_default"
+)

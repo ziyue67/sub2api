@@ -12,7 +12,9 @@
         </p>
       </div>
 
-      <!-- Registration Disabled Message -->
+      <p v-if="supplierInvite" role="status" class="rounded-lg bg-primary-50 p-3 text-sm text-primary-800 dark:bg-primary-950 dark:text-primary-200">
+        {{ t('supplierPortal.invited') }}
+      </p>
       <div v-if="lotteryInviteNotice" role="status" class="rounded-lg border border-primary-200 bg-primary-50 p-3 text-sm leading-6 text-primary-800 dark:border-primary-800 dark:bg-primary-950 dark:text-primary-200">
         <p v-if="lotteryInviteName" class="font-semibold">{{ lotteryInviteName }}</p>
         {{ lotteryInviteNotice }}
@@ -423,6 +425,10 @@ const LOGIN_AGREEMENT_STORAGE_KEY = 'sub2api_login_agreement_consent'
 
 const router = useRouter()
 const route = useRoute()
+const supplierInvite = computed(() => {
+  const token = route.query.supplier_invite
+  return typeof token === 'string' ? token.trim() : ''
+})
 const appRedirect = computed(() => registrationRedirect(route.query?.redirect))
 const authStore = useAuthStore()
 const lotteryVisitLoading = ref(false)
@@ -1133,6 +1139,7 @@ async function handleRegister(): Promise<void> {
       formData.aff_code = affCode
     }
 
+    const supplierFields = supplierInvite.value ? { supplier_invite_token: supplierInvite.value } : {}
     const registration = {
       email: formData.email,
       password: formData.password,
@@ -1142,6 +1149,7 @@ async function handleRegister(): Promise<void> {
       tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
       promo_code: formData.promo_code || undefined,
       invitation_code: formData.invitation_code || undefined,
+      ...supplierFields,
       ...(affCode ? { aff_code: affCode } : {})
     }
     if (!emailVerifyEnabled.value) {

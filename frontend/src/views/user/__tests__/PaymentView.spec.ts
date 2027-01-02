@@ -3,6 +3,7 @@ import { flushPromises, shallowMount } from '@vue/test-utils'
 import PaymentView from '../PaymentView.vue'
 import { PAYMENT_RECOVERY_STORAGE_KEY } from '@/components/payment/paymentFlow'
 import { formatPaymentAmount } from '@/components/payment/currency'
+import RechargeCouponPicker from '@/components/payment/RechargeCouponPicker.vue'
 import AmountInput from '@/components/payment/AmountInput.vue'
 import PaymentMethodSelector from '@/components/payment/PaymentMethodSelector.vue'
 import StripeSubtypeSelector from '@/components/payment/StripeSubtypeSelector.vue'
@@ -27,6 +28,8 @@ const activeSubscriptionsState = vi.hoisted(() => ({ value: [] as Array<Record<s
 const showError = vi.hoisted(() => vi.fn())
 const showInfo = vi.hoisted(() => vi.fn())
 const showWarning = vi.hoisted(() => vi.fn())
+const liandongProducts = vi.hoisted(() => vi.fn())
+const liandongOrder = vi.hoisted(() => vi.fn())
 const getCheckoutInfo = vi.hoisted(() => vi.fn())
 const bridgeInvoke = vi.hoisted(() => vi.fn())
 const translate = vi.hoisted(() => vi.fn((key: string) => key))
@@ -103,6 +106,9 @@ vi.mock('@/stores', async () => {
 vi.mock('@/api/payment', () => ({
   paymentAPI: {
     getCheckoutInfo,
+    liandongProducts,
+    liandongOrder,
+    liandongReadiness: async () => ({ data: { status: 'ready' } }),
   },
 }))
 
@@ -466,6 +472,18 @@ describe('PaymentView recharge rate preview', () => {
     })
     expect(en.payment.rechargeExchangeRate).toBe('Current rate: 1:{rate}')
     expect(zh.payment.rechargeExchangeRate).toBe('当前汇率：1:{rate}')
+    expect(translate).toHaveBeenCalledWith('payment.rechargeRatePreviewSettlement', {
+      currency: 'USD', amount: '0.50', settlement: 'USD',
+    })
+    appStoreState.setPublicSettings({ billing_settlement_currency: 'CNY' })
+    await flushPromises()
+    expect(translate).toHaveBeenCalledWith('payment.rechargeRatePreviewSettlement', {
+      currency: 'USD', amount: '0.50', settlement: 'CNY',
+    })
+    expect(en.payment.rechargeRatePreviewSettlement).toBe('Current rate: 1 {currency} = {amount} {settlement}')
+    expect(zh.payment.rechargeRatePreviewSettlement).toBe('当前倍率：1 {currency} = {amount} {settlement}')
+    wrapper.unmount()
+    appStoreState.setPublicSettings(undefined)
   })
 
   it('switches to the selected EasyPay method exchange rate', async () => {
@@ -502,6 +520,7 @@ describe('PaymentView recharge rate preview', () => {
     await flushPromises()
 
     expect(translate).toHaveBeenCalledWith('payment.rechargeExchangeRate', { rate: '6.5' })
+    wrapper.unmount()
   })
 })
 
@@ -1006,16 +1025,73 @@ describe('PaymentView subscription feature flag', () => {
 })
 
 
+describe('PaymentView Liandong', () => {
+  async function mountShop(faces: number[], feeRate = 0) {
+    vi.useRealTimers()
+    routeState.query = {}
+    window.localStorage.clear()
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ methods: {}, balance_recharge_multiplier: 2 }))
+    liandongProducts.mockResolvedValueOnce({ data: {
+      channel: 'WeixinNative', faces, display_name: 'WeChat Shop', prices: { 20: 1850 }, fee_rate: feeRate,
+    } })
+    const wrapper = shallowMount(PaymentView, { global: { stubs: {
+      AppLayout: { template: '<div><slot /></div>' }, LiandongNative: false, Teleport: true,
+    } } })
+    await flushPromises()
+    return wrapper
+  }
+
+  it('hides the channel when the catalog has no faces', async () => {
+    const wrapper = await mountShop([])
+    expect(wrapper.findComponent(PaymentMethodSelector).exists()).toBe(false)
+    expect(wrapper.find('[data-testid="ld-native"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('excludes coupons when the customer pays the channel fee', async () => {
+    const wrapper = await mountShop([20], 2)
+    expect(wrapper.findComponent(RechargeCouponPicker).exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('supports a standalone channel and requires a face before quoting in yuan', async () => {
+    const wrapper = await mountShop([20])
+    expect(wrapper.getComponent(PaymentMethodSelector).props('methods')).toContainEqual(
+      expect.objectContaining({ type: 'liandong', display_name: 'WeChat Shop' }),
+    )
+    const input = wrapper.getComponent(AmountInput)
+    expect(input.props('fixedOnly')).toBe(true)
+    expect(input.props('amounts')).toEqual([20])
+    const order = wrapper.get('[data-testid="ld-order"]')
+    expect(order.attributes('disabled')).toBeDefined()
+    expect(liandongOrder).not.toHaveBeenCalled()
+    input.vm.$emit('update:modelValue', 20)
+    await flushPromises()
+    expect(order.attributes('disabled')).toBeUndefined()
+    expect(order.text()).toContain('¥18.50')
+    const picker = wrapper.getComponent(RechargeCouponPicker)
+    expect(picker.props('amount')).toBe(10)
+    expect(picker.props('method')).toBe('liandong')
+    picker.vm.$emit('change', 7, null, true)
+    await flushPromises()
+    expect(order.attributes('disabled')).toBeDefined()
+    picker.vm.$emit('change', 7, { pay_amount: 9 }, false)
+    await flushPromises()
+    expect(order.text()).toContain('¥9.00')
+    wrapper.unmount()
+  })
+})
+
 describe('PaymentView provider and method fees', () => {
   const baseMethod = checkoutInfoFixture().data.methods.wxpay
 
-  async function mountRecharge(methods: CheckoutInfoResponse['methods']) {
+  async function mountRecharge(methods: CheckoutInfoResponse['methods'], extra: Partial<CheckoutInfoResponse> = {}) {
     vi.useRealTimers()
     routeState.path = '/purchase'
     routeState.query = {}
     appStoreState.setPublicSettings(undefined)
     window.localStorage.clear()
-    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ methods, recharge_fee_rate: 2 }))
+    getCheckoutInfo.mockResolvedValue(checkoutInfoFixture({ methods, recharge_fee_rate: 2, ...extra }))
     createOrder.mockReset().mockResolvedValue({})
     const wrapper = shallowMount(PaymentView, { global: { stubs: {
       AppLayout: { template: '<div><slot /></div>' }, Teleport: true, Transition: false,
@@ -1025,6 +1101,29 @@ describe('PaymentView provider and method fees', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('waives the full method fee at the threshold, and restores it below or on another network', async () => {
+    const rates = { ...baseMethod, fee_rate: 3, fee_rate_min: 3, fee_rate_max: 4 }
+    const wrapper = await mountRecharge({ alipay: rates, 'usdt.trc20': rates }, {
+      recharge_fee_waiver_min: 100, usdt_recharge_fee_waiver_min: 200,
+    })
+    const banner = () => wrapper.get('[data-testid="waiver-threshold"]').text()
+    expect(banner()).toContain('payment.waiverApplied')
+    expect(wrapper.find('[data-testid="fee-range-hint"]').exists()).toBe(false)
+    const options = () => wrapper.findComponent(PaymentMethodSelector).props('methods')
+    expect(options().find(m => m.type === 'alipay')?.fee_rate_max).toBe(0)
+    expect(options().find(m => m.type === 'usdt.trc20')?.fee_rate_max).toBe(4)
+    wrapper.findComponent(AmountInput).vm.$emit('update:modelValue', 99.99)
+    await flushPromises()
+    expect(banner()).toContain('payment.waiverFrom')
+    expect(wrapper.find('[data-testid="fee-range-hint"]').exists()).toBe(true)
+    wrapper.findComponent(PaymentMethodSelector).vm.$emit('select', 'usdt.trc20')
+    wrapper.findComponent(AmountInput).vm.$emit('update:modelValue', 200)
+    await flushPromises()
+    expect(banner()).toContain('payment.waiverApplied')
+    expect(options().find(m => m.type === 'usdt.trc20')?.fee_rate_max).toBe(0)
+    wrapper.unmount()
+  })
 
   it('changes the fee with the selected method and keeps explicit zero free', async () => {
     const wrapper = await mountRecharge({
@@ -1065,7 +1164,7 @@ describe('PaymentView provider and method fees', () => {
 
   it('uses each subscription method fee when checking its payable limit', async () => {
     const wrapper = await mountSubscriptionConfirm({
-      checkout: { recharge_fee_rate: 2, methods: {
+      checkout: { recharge_fee_rate: 2, recharge_fee_waiver_min: 1, methods: {
         alipay: { ...baseMethod, single_max: 101, fee_rate: 3, fee_rate_min: 3, fee_rate_max: 3 },
         wxpay: { ...baseMethod, single_max: 101, fee_rate: 0, fee_rate_min: 0, fee_rate_max: 0 },
       } },

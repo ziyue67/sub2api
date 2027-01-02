@@ -88,6 +88,7 @@
       <p v-else class="px-5 py-4 text-center text-sm text-gray-400 dark:text-dark-500">
         {{ t('modelPlaza.detail.noModels') }}
       </p>
+      <PlazaGroupTariffs :group="group" :price-display="priceDisplay" :token-unit="tokenUnit" />
     </div>
   </section>
 </template>
@@ -106,6 +107,7 @@ import Icon from '@/components/icons/Icon.vue'
 import PlazaKeyLink from './PlazaKeyLink.vue'
 import GroupBadge from '@/components/common/GroupBadge.vue'
 import PlazaModelPricingTable from './PlazaModelPricingTable.vue'
+import PlazaGroupTariffs from './PlazaGroupTariffs.vue'
 import type { ModelPlazaGroup } from '@/api/modelPlaza'
 import type { PlazaPriceDisplay } from '@/utils/plazaCurrency'
 import type { GroupPlatform, SubscriptionType } from '@/types'

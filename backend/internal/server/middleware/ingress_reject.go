@@ -10,6 +10,7 @@ import (
 
 	"github.com/Wei-Shaw/sub2api/internal/iprisk"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
 
@@ -32,6 +33,7 @@ const (
 	IngressRejectAPIKeyAuthOverloaded   IngressRejectReason = "api_key_auth_overloaded"
 	IngressRejectModelNotAllowed        IngressRejectReason = "model_not_allowed"
 	IngressRejectStreamRequired         IngressRejectReason = "stream_required"
+	IngressRejectAPIFormatNotOffered    IngressRejectReason = "api_format_not_offered"
 	IngressRejectLongContextDisabled    IngressRejectReason = "long_context_disabled"
 	IngressRejectSubagentsBlocked       IngressRejectReason = "subagents_blocked"
 	IngressRejectCodexClientRequired    IngressRejectReason = "codex_client_required"
@@ -151,6 +153,8 @@ func normalizeIngressRejectIP(raw string) string {
 func ingressRejectRoute(path string) (string, string) {
 	path = strings.ToLower(strings.TrimSpace(path))
 	switch {
+	case service.IsCustomAPIPath(path):
+		return "custom", "openai"
 	case strings.HasPrefix(path, "/antigravity/v1beta"):
 		return "antigravity", "google"
 	case strings.HasPrefix(path, "/v1beta"):

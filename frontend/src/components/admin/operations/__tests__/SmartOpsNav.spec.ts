@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, reactive } from 'vue'
 import { createI18n } from 'vue-i18n'
@@ -8,19 +8,22 @@ import SmartOpsNav from '../SmartOpsNav.vue'
 import { useAdminSettingsStore } from '@/stores/adminSettings'
 import { useNewFeatureNoticeStore } from '@/stores/newFeatureNotices'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
+import { PAOFU_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
 import type { User } from '@/types'
 
 const authFixture = vi.hoisted(() => ({ store: null as any }))
 vi.mock('@/stores/auth', () => ({ useAuthStore: () => authFixture.store }))
+const adminSubsiteApi = vi.hoisted(() => ({ get: vi.fn().mockResolvedValue({ data: { count: 0 } }) }))
+vi.mock('@/api/client', () => ({ apiClient: adminSubsiteApi }))
 
 const smartOpsPaths = ['/admin/lottery', '/admin/auto-config', '/admin/priority-scheduling',
-  '/admin/qqbot/overview', '/admin/channel-config', '/admin/account-quality', '/admin/controlled-experiments', '/admin/token-guard-v2', '/admin/pelican-tests', '/admin/group-cache-tests']
+  '/admin/qqbot/overview', '/admin/channel-config', '/admin/profit-operations', '/admin/account-quality', '/admin/controlled-experiments', '/admin/token-guard-v2', '/admin/pelican-tests', '/admin/group-cache-tests']
 const adminTabs = ['/admin/ai-ops', '/admin/usage-discount', '/admin/load-balancer', '/admin/collaboration', '/admin/oauth-apps']
 
 async function mountAt(path: string) {
   const router = createRouter({
     history: createMemoryHistory(),
-    routes: [...smartOpsPaths, '/admin/request-captures', ...adminTabs].map(route => ({ path: route, component: { template: '<div />' } }))
+    routes: [...smartOpsPaths, '/admin/request-captures', ...adminTabs, ...PAOFU_OPS_MENU_ITEMS.map(item => item.path)].map(route => ({ path: route, component: { template: '<div />' } }))
   })
   await router.push(path)
   await router.isReady()
@@ -37,10 +40,38 @@ describe('SmartOpsNav', () => {
     authFixture.store = reactive({ user: { id: 41, role: 'admin' } as User, isAdmin: true, isSimpleMode: false })
   })
 
+  it('shares the supplier notice across all three opt-in tabs', async () => {
+    const wrapper = await mountAt('/admin/account-quality')
+    expect(hrefs(wrapper)).not.toContain('/admin/suppliers')
+    useAdminSettingsStore().paofuOpsEnabled = true
+    await nextTick()
+    const selector = 'a[href^="/admin/supplier"] + [data-testid="new-feature-badge"]'
+    expect(wrapper.findAll(selector)).toHaveLength(3)
+    await wrapper.get(selector).trigger('click')
+    expect(wrapper.findAll(selector)).toHaveLength(0)
+    expect(useNewFeatureNoticeStore().isDismissed(41, NEW_FEATURE_NOTICES.paofuOps)).toBe(true)
+    wrapper.unmount()
+  })
+
   it('keeps lottery administration reachable and marks the selected pool management page', async () => {
     const wrapper = await mountAt('/admin/lottery')
     expect(hrefs(wrapper)).toContain('/admin/lottery')
     expect(wrapper.find('[aria-current="page"]').text()).toBe('lottery.adminTitle')
+  })
+
+  it('shows a pending badge only when the lightweight count is nonzero', async () => {
+    adminSubsiteApi.get.mockResolvedValueOnce({ data: { count: 0 } })
+    const empty = await mountAt('/admin/account-quality')
+    await flushPromises()
+    expect(empty.find('[data-testid="subsite-pending-badge"]').exists()).toBe(false)
+    empty.unmount()
+
+    adminSubsiteApi.get.mockResolvedValueOnce({ data: { count: 4 } })
+    const pending = await mountAt('/admin/account-quality')
+    await flushPromises()
+    expect(pending.get('[data-testid="subsite-pending-badge"]').text()).toBe('4')
+    expect(adminSubsiteApi.get).toHaveBeenLastCalledWith('/admin/collaboration/pending-count')
+    pending.unmount()
   })
 
   it('keeps the current tab visible when the list changes on a narrow screen', async () => {

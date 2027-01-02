@@ -60,6 +60,7 @@ func requireFairnessTotals(t *testing.T, repo *usageBillingRepository, cmd servi
 	t.Helper()
 	var balance, keyQuota, daily, weekly, monthly string
 	var logs, claims, complete int
+	FlushBillingKeyQuota(t, repo.db)
 	require.NoError(t, repo.db.QueryRowContext(context.Background(), `SELECT u.balance::text,k.quota_used::text,
 		q.daily_usage_usd::text,q.weekly_usage_usd::text,q.monthly_usage_usd::text,
 		(SELECT count(*) FROM usage_logs WHERE api_key_id=k.id),
@@ -199,7 +200,6 @@ func TestUsageBillingRecoveryPassesLockedPrefixAndRevisitsReceipts(t *testing.T)
 	selected = waitAdmissionRecoveryValue(t, observer.selected)
 	require.Equal(t, []service.UsageBillingEventKey{b}, selected, "BILLING_RECOVERY_LOCKED_PREFIX: B must be reached in at most two bounded cycles while A stays locked")
 	require.Equal(t, b, waitAdmissionRecoveryValue(t, observer.acked))
-	worker.Stop()
 	require.True(t, blocked(), "B must settle before releasing A's live batch")
 	// With B complete and A still pending at its original position, reaching
 	// the end must wrap to the skipped rows without changing their retry data.
@@ -210,10 +210,12 @@ func TestUsageBillingRecoveryPassesLockedPrefixAndRevisitsReceipts(t *testing.T)
 		cmdA.RequestID = key.RequestID
 		require.Equal(t, snapshot, readAdmissionRecoverySnapshot(t, repo, cmdA), "busy recovery cannot mutate or charge locked A")
 	}
-	requireFairnessTotals(t, repo, cmdB, 1)
 
 	_, err = barrier.ExecContext(ctx, `SELECT pg_advisory_unlock(hashtext($1))`, name)
 	require.NoError(t, err)
+	// Stop drains the quota ledger, which needs A's key lock. Release the
+	// barrier first, after proving that B settled while A was still blocked.
+	worker.Stop()
 	settled := make(map[service.UsageBillingEventKey]*service.UsageBillingRecovery)
 	for range keysA[1:] {
 		out := waitAdmissionRecoveryValue(t, results)
@@ -232,6 +234,7 @@ func TestUsageBillingRecoveryPassesLockedPrefixAndRevisitsReceipts(t *testing.T)
 		require.Contains(t, before, key)
 	}
 	worker.Stop()
+	requireFairnessTotals(t, repo, cmdB, 1)
 	requireFairnessTotals(t, repo, cmdA, 65)
 	for _, key := range append(keysA, b) {
 		replayed, err := repo.ApplyStagedUsageBilling(ctx, key)
@@ -314,6 +317,7 @@ func TestUsageBillingRecoveryRetainsCanceledAndOverflowedEvents(t *testing.T) {
 			require.Len(t, seen, len(keys))
 			for _, key := range keys {
 				cmd.RequestID = key.RequestID
+				FlushBillingKeyQuota(t, repo.db)
 				settled := readAdmissionRecoverySnapshot(t, repo, cmd)
 				require.Equal(t, "complete", settled.State)
 				require.Equal(t, "99.80000000", settled.Balance)

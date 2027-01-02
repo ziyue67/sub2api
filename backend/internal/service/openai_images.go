@@ -225,7 +225,8 @@ func (r *OpenAIImagesRequest) StickySessionSeed() string {
 	return seed
 }
 
-func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
+// parseOpenAIImagesBody reads an Images API body without checking the model.
+func parseOpenAIImagesBody(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
 	if c == nil || c.Request == nil {
 		return nil, fmt.Errorf("missing request context")
 	}
@@ -264,6 +265,14 @@ func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []b
 		}
 	}
 
+	return req, nil
+}
+
+func (s *OpenAIGatewayService) ParseOpenAIImagesRequest(c *gin.Context, body []byte) (*OpenAIImagesRequest, error) {
+	req, err := parseOpenAIImagesBody(c, body)
+	if err != nil {
+		return nil, err
+	}
 	applyOpenAIImagesDefaults(req)
 	req.clientModel = req.Model
 	if publicModel, ok := RequestedPublicModelFromContext(c.Request.Context()); ok {
@@ -853,6 +862,8 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 		return nil, err
 	}
 	upstreamModel := account.GetMappedModel(requestModel)
+	account = account.withUpstreamRoute(ctx, APIFormatOpenAIImages, requestModel, true)
+	viaGemini := account.upstreamRoute != nil && account.upstreamRoute.To == APIProtocolGemini
 	SetOpsUpstreamModel(c, upstreamModel)
 	logger.LegacyPrintf(
 		"service.openai_gateway",
@@ -882,7 +893,7 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx, s.openAIImageDrainTimeout())
 	defer releaseUpstreamCtx()
 
-	if imageeditcompat.Enabled(account.GetOpenAIBaseURL(), parsed.Endpoint, account.ID, os.Getenv("SUB2API_IMAGE_EDIT_FORM_ACCOUNT_IDS")) {
+	if !viaGemini && imageeditcompat.Enabled(parsed.Endpoint, account.ID, os.Getenv("SUB2API_IMAGE_EDIT_FORM_ACCOUNT_IDS")) {
 		forwardBody, forwardContentType, err = imageeditcompat.Convert(forwardBody, forwardContentType, func(ref string) ([]byte, error) {
 			encoded, fetchErr := s.fetchOpenAIImageURLBase64(ctx, account, ref)
 			if fetchErr != nil {
@@ -901,17 +912,22 @@ func (s *OpenAIGatewayService) forwardOpenAIImagesAPIKey(
 	if err != nil {
 		return nil, err
 	}
-	upstreamReq, err := s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
-	if err != nil {
-		return nil, err
-	}
-
 	proxyURL := ""
 	if account.ProxyID != nil && account.Proxy != nil {
 		proxyURL = AccountProxyURL(account)
 	}
+	var upstreamReq *http.Request
+	send := func() (*http.Response, error) { return s.doOpenAIUpstream(upstreamReq, proxyURL, account) }
+	if viaGemini {
+		upstreamReq, send, err = s.openAIImagesViaGemini(upstreamCtx, account, parsed, upstreamModel, token, proxyURL)
+	} else {
+		upstreamReq, err = s.buildOpenAIImagesRequest(upstreamCtx, c, account, forwardBody, forwardContentType, token, parsed.Endpoint)
+	}
+	if err != nil {
+		return nil, err
+	}
 	upstreamStart := time.Now()
-	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
+	resp, err := send()
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 	if err != nil {
 		if resetErr, handled := handleOpenAIHTTP2PeerReset(c, account, "", err); handled {
@@ -1228,35 +1244,6 @@ func cloneMultipartHeader(src textproto.MIMEHeader) textproto.MIMEHeader {
 		dst[key] = copied
 	}
 	return dst
-}
-
-func (s *OpenAIGatewayService) handleOpenAIImagesNonStreamingResponse(
-	ctx context.Context,
-	resp *http.Response,
-	c *gin.Context,
-	account *Account,
-	parsed *OpenAIImagesRequest,
-) (OpenAIUsage, int, []string, error) {
-	body, err := ReadUpstreamResponseBody(resp.Body, s.cfg, c, openAITooLargeError)
-	if err != nil {
-		return OpenAIUsage{}, 0, nil, err
-	}
-	body = s.backfillOpenAIImagesB64JSON(ctx, account, parsed, body)
-	ObserveImageArchiveJSON(c, body)
-	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
-	contentType := "application/json"
-	if s.cfg != nil && !s.cfg.Security.ResponseHeaders.Enabled {
-		if upstreamType := resp.Header.Get("Content-Type"); upstreamType != "" {
-			contentType = upstreamType
-		}
-	}
-	// Gin's Data renderer only fills an absent Content-Type. Override the
-	// copied upstream value so the response-header policy above takes effect.
-	c.Header("Content-Type", contentType)
-	c.Data(resp.StatusCode, contentType, body)
-
-	usage, _ := extractOpenAIUsageFromJSONBytes(body)
-	return usage, extractOpenAIImageCountFromJSONBytes(body), collectOpenAIResponseImageOutputSizesFromJSONBytes(body), nil
 }
 
 func (s *OpenAIGatewayService) handleOpenAIImagesStreamingResponse(

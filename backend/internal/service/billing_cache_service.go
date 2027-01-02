@@ -606,6 +606,10 @@ func (s *BillingCacheService) InvalidateAPIKeyRateLimit(ctx context.Context, key
 // resets expired windows in-memory and triggers async DB reset,
 // and returns an error if any window limit is exceeded.
 func (s *BillingCacheService) checkAPIKeyRateLimits(ctx context.Context, apiKey *APIKey) error {
+	// Daily budgets must see committed debits even when Redis is stale.
+	if apiKey.RateLimit1d > 0 {
+		return s.checkStoredAPIKeyRateLimits(ctx, apiKey)
+	}
 	return s.checkAPIKeyRateLimitsWithPending(ctx, apiKey, 0)
 }
 
@@ -780,7 +784,7 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 	// API-key monetary windows from the database source of truth.
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
 		if s.cfg.SimpleModeKeyRateLimitEnabled {
-			return s.checkSimpleModeAPIKeyRateLimits(ctx, apiKey)
+			return s.checkStoredAPIKeyRateLimits(ctx, apiKey)
 		}
 		return nil
 	}
@@ -842,7 +846,12 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		if err := TeamRequestFromContext(ctx).Reserve(ctx, amount); err != nil {
 			return nil, err
 		}
-		return nil, s.checkFixedChargeAPIKey(ctx, apiKey, amount)
+		// The committed team lease already occupies quota, but not rate windows.
+		windows := *apiKey
+		if apiKey.QuotaEpoch != nil {
+			windows.Quota = 0
+		}
+		return nil, s.checkFixedChargeAPIKey(ctx, &windows, amount)
 	}
 	if !subscriptionBill {
 		balance, err := s.GetUserBalance(ctx, user.ID)
@@ -862,7 +871,7 @@ func (s *BillingCacheService) ReserveFixedCharge(ctx context.Context, user *User
 		res, subscriptionPending = s.reserveInflightScope(ctx, res, user.ID, inflightSubscriptionScope(subscription.ID), amount)
 	}
 	if apiKey != nil && (apiKey.Quota > 0 || apiKey.HasRateLimits()) {
-		res, apiKeyPending = s.reserveInflightScope(ctx, res, user.ID, inflightAPIKeyScope(apiKey.ID), amount)
+		res, apiKeyPending = s.reserveInflightScope(ctx, res, user.ID, quotaEpochScope(apiKey), amount)
 	}
 	if subscriptionBill {
 		err = s.checkFixedChargeSubscription(ctx, user.ID, group, amount+subscriptionPending)
@@ -933,12 +942,12 @@ func (s *BillingCacheService) checkFixedChargeAPIKey(ctx context.Context, apiKey
 	return nil
 }
 
-// checkSimpleModeAPIKeyRateLimits is deliberately DB-authoritative. Redis
+// checkStoredAPIKeyRateLimits is deliberately DB-authoritative. Redis
 // updates are asynchronous and can be dropped or missed after a committed
-// transaction, so using the cache here could let a limited simple-mode key
+// transaction, so using the cache here could let a limited key
 // continue past its configured window. A read failure fails closed because
 // the operator explicitly opted into enforcement.
-func (s *BillingCacheService) checkSimpleModeAPIKeyRateLimits(ctx context.Context, apiKey *APIKey) error {
+func (s *BillingCacheService) checkStoredAPIKeyRateLimits(ctx context.Context, apiKey *APIKey) error {
 	if apiKey == nil || !apiKey.HasRateLimits() {
 		return nil
 	}
@@ -1028,7 +1037,17 @@ func (s *BillingCacheService) checkRPM(ctx context.Context, user *User, group *G
 
 	// Count every request reaching the user-level check, including unlimited
 	// users. Only a positive limit participates in admission.
-	count, err := s.userRPMCache.IncrementUserRPM(ctx, user.ID)
+	state := APIKeyGroupFailoverFromContext(ctx)
+	var count int
+	var err error
+	if state.UserRPMCounted(user.ID) {
+		// Reauth can lower the cap. Recheck it without charging a second
+		// global RPM unit for the same logical cross-group request.
+		count, err = s.userRPMCache.GetUserRPM(ctx, user.ID)
+	} else {
+		count, err = s.userRPMCache.IncrementUserRPM(ctx, user.ID)
+		state.MarkUserRPMCounted(user.ID)
+	}
 	if err != nil {
 		logger.LegacyPrintf("service.billing_cache", "Warning: rpm increment (user) failed for user=%d: %v", user.ID, err)
 		return nil // fail-open
@@ -1075,6 +1094,7 @@ func (s *BillingCacheService) checkBalanceEligibility(ctx context.Context, user 
 
 	if s.balanceBelowEligibilityThreshold(balance) {
 		if user.Team == nil && s.autoCredit != nil && user.IsActive() {
+			APIKeyGroupFailoverFromContext(ctx).Close() // auto-credit is not replayable
 			if s.settlements.tracks(userID) {
 				s.settleBeforeCredit(ctx, userID)
 			}

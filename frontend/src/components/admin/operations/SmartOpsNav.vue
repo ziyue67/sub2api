@@ -15,13 +15,14 @@
       >
         {{ t(item.label) }}
       </RouterLink>
+      <span v-if="item.path === '/admin/collaboration' && pendingCount > 0" class="rounded-full bg-red-600 px-2 py-0.5 text-xs font-semibold text-white" data-testid="subsite-pending-badge">{{ pendingCount > 99 ? '99+' : pendingCount }}</span>
       <NewFeatureBadge v-if="item.noticeId" :notice-id="item.noticeId" :user-id="authStore.user?.id" class="mx-1" />
     </div>
   </nav>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useResizeObserver } from '@vueuse/core'
 import { RouterLink, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
@@ -30,6 +31,8 @@ import { useAuthStore } from '@/stores/auth'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 import { smartOpsMenuPath } from '@/utils/smartOpsSidebar'
+import { PAOFU_OPS_MENU_ITEMS } from '@/constants/smartOpsMenu'
+import { apiClient } from '@/api/client'
 
 const { t, locale } = useI18n()
 const route = useRoute()
@@ -37,15 +40,21 @@ const adminSettingsStore = useAdminSettingsStore()
 const authStore = useAuthStore()
 const activePath = computed(() => smartOpsMenuPath(route.path))
 const nav = ref<HTMLElement>()
+const pendingCount = ref(0)
+onMounted(async () => {
+  if (!authStore.isAdmin) return
+  try { pendingCount.value = (await apiClient.get<{ count: number }>('/admin/collaboration/pending-count')).data.count } catch { pendingCount.value = 0 }
+})
 
 interface SmartOpsNavItem { path: string; label: string; noticeId?: string }
 // Keep the order in sync with the 智能运维 group in AppSidebar.vue.
 const items = computed((): SmartOpsNavItem[] => [
   { path: '/admin/lottery', label: 'lottery.adminTitle' },
   { path: '/admin/auto-config', label: 'autoConfig.title', noticeId: NEW_FEATURE_NOTICES.oauthInitialModelSelection },
-  { path: '/admin/priority-scheduling', label: 'priorityScheduling.title' },
+  { path: '/admin/priority-scheduling', label: 'priorityScheduling.title', noticeId: NEW_FEATURE_NOTICES.prioritySchedulingDashboard },
   ...(authStore.isAdmin ? [{ path: '/admin/qqbot/overview', label: 'qqbot.title', noticeId: NEW_FEATURE_NOTICES.qqCommunity }] : []),
   { path: '/admin/channel-config', label: 'channelConfig.title', noticeId: NEW_FEATURE_NOTICES.channelConfig },
+  { path: '/admin/profit-operations', label: 'profitOps.title' },
   { path: '/admin/account-quality', label: 'qualityOps.title', noticeId: NEW_FEATURE_NOTICES.qualityRetestRest },
   { path: '/admin/controlled-experiments', label: 'controlledExperiments.title' },
   { path: '/admin/token-guard-v2', label: 'tokenGuardV2.title' },
@@ -61,6 +70,8 @@ const items = computed((): SmartOpsNavItem[] => [
     { path: '/admin/collaboration', label: 'companySites.adminTitle', noticeId: NEW_FEATURE_NOTICES.companyCollaboration },
   ] : []),
   ...(authStore.isAdmin ? [{ path: '/admin/oauth-apps', label: 'apps.title' }] : []),
+  ...(authStore.isAdmin && adminSettingsStore.paofuOpsEnabled
+    ? PAOFU_OPS_MENU_ITEMS.map(item => ({ ...item, noticeId: NEW_FEATURE_NOTICES.paofuOps })) : []),
 ])
 
 // On narrow screens scroll only the tab strip, leaving the page scroll position alone.

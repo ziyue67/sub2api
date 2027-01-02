@@ -132,6 +132,7 @@ func provideAppLifecycle(
 	codexVersionSync *service.OpenAICodexVersionSyncService,
 	claudeCodeVersionSync *service.ClaudeCodeVersionSyncService,
 	proxyExpiry *service.ProxyExpiryService,
+	nativeIPv6 *service.NativeIPv6Service,
 	subscriptionExpiry *service.SubscriptionExpiryService,
 	usageCleanup *service.UsageCleanupService,
 	idempotencyCleanup *service.IdempotencyCleanupService,
@@ -298,6 +299,10 @@ func provideAppLifecycle(
 				}},
 				{"ProxyExpiryService", func() error {
 					proxyExpiry.Stop()
+					return nil
+				}},
+				{"NativeIPv6Service", func() error {
+					nativeIPv6.Stop()
 					return nil
 				}},
 				{"SubscriptionExpiryService", func() error {

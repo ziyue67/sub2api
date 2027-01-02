@@ -26,6 +26,7 @@ type catalogCard struct {
 	Tariff  *CatalogTariff  `json:"tariff,omitempty"`
 	LiteLLMModelPricing
 	Source         string `json:"source"`
+	Currency       string `json:"currency,omitempty"`
 	ImageOnly      bool   `json:"image_only,omitempty"`
 	ExplicitWrite  bool   `json:"explicit_write,omitempty"`
 	Domestic       string `json:"domestic,omitempty"`
@@ -33,6 +34,7 @@ type catalogCard struct {
 	OverrideOutput bool   `json:"override_output,omitempty"`
 	OverrideRead   bool   `json:"override_read,omitempty"`
 	Managed        bool   `json:"managed,omitempty"`
+	ExactModel     bool   `json:"exact_model,omitempty"`
 }
 
 func snapshotCard(p *LiteLLMModelPricing) catalogCard {
@@ -40,7 +42,7 @@ func snapshotCard(p *LiteLLMModelPricing) catalogCard {
 	if source == "" {
 		source = "builtin"
 	}
-	c := catalogCard{LiteLLMModelPricing: *p, Source: source, ImageOnly: p.TokenPricingAbsent, ExplicitWrite: p.CacheCreationInputTokenCostExplicit, Domestic: p.domesticLedgerModel, OverrideInput: p.priceOverrides.input, OverrideOutput: p.priceOverrides.output, OverrideRead: p.priceOverrides.cacheRead, Managed: p.managedTokenRates}
+	c := catalogCard{LiteLLMModelPricing: *p, Source: source, Currency: p.sourceCurrency, ImageOnly: p.TokenPricingAbsent, ExplicitWrite: p.CacheCreationInputTokenCostExplicit, Domestic: p.domesticLedgerModel, OverrideInput: p.priceOverrides.input, OverrideOutput: p.priceOverrides.output, OverrideRead: p.priceOverrides.cacheRead, Managed: p.managedTokenRates}
 	// Only the exported representation participates in comparisons and persistence.
 	c.Profile = p.operatorProfile
 	if p.operatorRule != nil {
@@ -48,6 +50,8 @@ func snapshotCard(p *LiteLLMModelPricing) catalogCard {
 	}
 	c.operatorRule, c.operatorProfile = nil, nil
 	c.catalogSource = ""
+	c.sourceCurrency = ""
+	c.ExactModel, c.exactModelPrice = p.exactModelPrice, false
 	c.managedTokenRates = false
 	c.domesticLedgerModel = ""
 	c.priceOverrides = tokenPriceOverrides{}
@@ -58,6 +62,8 @@ func snapshotCard(p *LiteLLMModelPricing) catalogCard {
 func (c catalogCard) price() *LiteLLMModelPricing {
 	p := c.LiteLLMModelPricing
 	p.catalogSource = c.Source
+	p.sourceCurrency = c.Currency
+	p.exactModelPrice = c.ExactModel
 	// A remote catalog can supply prices, never executable rules or presentation metadata.
 	if c.Source == "manual" {
 		p.operatorProfile = c.Profile
@@ -81,10 +87,11 @@ type catalogLayers struct {
 	Synced   catalogCards               `json:"synced"`
 }
 type priceCatalogRuntime struct {
-	profiles map[string]*CatalogProfile
-	db       *sql.DB
-	revision int64
-	managed  bool
+	requestFields pricingRequestFields
+	profiles      map[string]*CatalogProfile
+	db            *sql.DB
+	revision      int64
+	managed       bool
 }
 
 func (s *PricingService) catalogManaged() bool {
@@ -147,12 +154,17 @@ func (s *PricingService) installPriceCatalog(st *catalogState) {
 			p.operatorProfile = profile
 		}
 	}
+	var fields pricingRequestFields
+	for _, p := range prices {
+		fields.add(p.operatorRule)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if st.Revision <= s.catalog.revision {
 		return
 	}
 	s.pricingData = prices
+	s.catalog.requestFields = fields
 	s.catalog.profiles = st.Active.Profiles
 	s.catalog.managed = true
 	s.catalog.revision = st.Revision
@@ -192,6 +204,7 @@ func (s *PricingService) startPriceCatalogWorker() {
 					nextCheck = now.Add(time.Minute)
 					err = s.checkCatalogIfDue(ctx)
 				}
+				s.tickBenchmarks(ctx, now)
 				cancel()
 				if err != nil {
 					logger.LegacyPrintf("service.pricing", "[Pricing] Catalog refresh: %v", err)
@@ -298,7 +311,7 @@ func (s *PricingService) catalogURL(raw string) (string, error) {
 		return "", invalidCatalog("Use a public HTTPS price file without credentials or query parameters.")
 	}
 	hosts := slices.Clone(s.cfg.Security.URLAllowlist.PricingHosts)
-	if raw == modelsDevURL || raw == baseLLMURL {
+	if raw == modelsDevURL || raw == baseLLMURL || raw == openRouterCatalogURL {
 		hosts = append(hosts, u.Hostname())
 	}
 	if configured, err := url.Parse(s.cfg.Pricing.RemoteURL); err == nil && raw == s.cfg.Pricing.RemoteURL {
@@ -368,7 +381,7 @@ func (s *PricingService) CheckPriceCatalog(ctx context.Context, revision, actor 
 				}
 			}
 			for name := range ignored {
-				if old, ok := st.Active.Synced[name]; ok {
+				if old, ok := st.Active.Synced[name]; ok && u != openRouterCatalogURL {
 					cards[name] = old
 				}
 			}
@@ -416,6 +429,7 @@ type CatalogEdit struct {
 	Revision     int64           `json:"revision"`
 	Model        string          `json:"model"`
 	Provider     string          `json:"provider"`
+	Currency     string          `json:"currency"`
 	Input        *float64        `json:"input"`
 	Output       *float64        `json:"output"`
 	Read         *float64        `json:"read"`
@@ -441,7 +455,7 @@ func (s *PricingService) EditPriceCatalog(ctx context.Context, actor int64, edit
 		before.Profile = profile
 	}
 	if edit.ProfileOnly {
-		if !found || edit.Reset || edit.Tariff != nil || edit.ClearTariff || edit.Input != nil || edit.Output != nil || edit.Read != nil || edit.Write != nil || edit.Provider != "" || (edit.Profile != nil) == edit.ClearProfile {
+		if !found || edit.Reset || edit.Tariff != nil || edit.ClearTariff || edit.Input != nil || edit.Output != nil || edit.Read != nil || edit.Write != nil || edit.Provider != "" || edit.Currency != "" || (edit.Profile != nil) == edit.ClearProfile {
 			return invalidCatalog("A display-only edit needs an existing model and either profile or clear_profile, without pricing fields.")
 		}
 		if edit.Profile != nil {
@@ -540,6 +554,9 @@ func (st *catalogState) effectiveCards() catalogCards {
 	return c
 }
 func (b *BillingService) catalogFallback(name string) (catalogCard, bool) {
+	if p := domesticDefaultPricing(name); p != nil {
+		return snapshotCard(p), true
+	}
 	p := b.fallbackPrices[name]
 	if p == nil {
 		return catalogCard{}, false
@@ -566,6 +583,9 @@ func (st *catalogState) changes() []catalogChange {
 	for n, next := range st.Pending {
 		before, ok := current[n]
 		_, manual := st.Manual[n]
+		if st.URL == openRouterCatalogURL && manual {
+			continue
+		}
 		kind := "changed"
 		if !ok {
 			kind = "added"
@@ -576,7 +596,8 @@ func (st *catalogState) changes() []catalogChange {
 		out = append(out, catalogChange{Model: n, Kind: kind, Conflict: manual, Before: optionalCard(before, ok), After: &next})
 	}
 	for n := range st.Active.Synced {
-		if _, ok := st.Pending[n]; ok {
+		// OpenRouter is a supplemental feed and has no authority to withdraw prices.
+		if _, ok := st.Pending[n]; ok || st.URL == openRouterCatalogURL {
 			continue
 		}
 		_, manual := st.Manual[n]
@@ -649,6 +670,8 @@ func (st *catalogState) referenceStatus() []catalogReference {
 
 type catalogRow struct {
 	Model string `json:"model"`
+	// Facts are the automatic specifications, before the profile's own values.
+	Facts ModelFacts `json:"facts"`
 	catalogCard
 }
 
@@ -675,12 +698,20 @@ func (s *PricingService) PriceCatalog(ctx context.Context, billing *BillingServi
 			cards[n], _ = billing.catalogFallback(n)
 		}
 	}
+	for n := range billing.domesticFallbackPrices {
+		if _, ok := cards[n]; !ok {
+			cards[n], _ = billing.catalogFallback(n)
+		}
+	}
 	rows := make([]catalogRow, 0, len(cards))
 	for n, c := range cards {
+		c.Currency = catalogOriginalCurrency(c.Currency, c.Domestic)
 		if profile := st.Active.Profiles[n]; profile != nil {
 			c.Profile = profile
 		}
-		rows = append(rows, catalogRow{n, c})
+		facts := s.automaticModelFacts(n)
+		facts.Scores = nil
+		rows = append(rows, catalogRow{Model: n, Facts: facts, catalogCard: c})
 	}
 	sort.Slice(rows, func(i, j int) bool { return rows[i].Model < rows[j].Model })
 	return map[string]any{"status": st, "reference_sources": st.referenceStatus(), "reference_urls": defaultCatalogReferences(st.URL), "managed": managed, "rows": rows, "changes": st.changes()}, nil

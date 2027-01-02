@@ -39,7 +39,7 @@ func (r *teamRepository) recordPersonalTransferAmount(ctx context.Context, userI
 	}
 	defer func() { _ = tx.Rollback() }()
 	var balance decimal.Decimal
-	if err = tx.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR UPDATE`, userID).Scan(&balance); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT balance FROM users WHERE id=$1 AND deleted_at IS NULL AND status='active' FOR NO KEY UPDATE`, userID).Scan(&balance); err != nil {
 		return err
 	}
 	if amount.IsPositive() {
@@ -73,6 +73,9 @@ func (r *teamRepository) recordPersonalTransferAmount(ctx context.Context, userI
 		return err
 	} else if n != 1 {
 		return service.ErrBillingServiceUnavailable
+	}
+	if err = checkLeaseQuota(ctx, tx, id, false); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -143,8 +146,10 @@ func readPersonalDepositFunds(ctx context.Context, tx *sql.Tx, userID int64) (pe
             + coalesce((SELECT sum(amount_usd) FROM billing_balance_pending WHERE user_id=u.id),0),
             x.reserved, x.estimated, x.active, x.waiting, x.review, x.legacy, x.legacy_events,
             x.blocked_bill OR EXISTS (SELECT 1 FROM staged WHERE NOT valid),
-            u.frozen_balance <> coalesce((SELECT sum(hold_amount) FROM batch_image_money_holds
-               WHERE user_id=u.id AND team_id IS NULL AND state='held'),0)
+			u.frozen_balance <> coalesce((SELECT sum(hold_amount) FROM batch_image_money_holds
+				WHERE user_id=u.id AND team_id IS NULL AND state='held'),0)
+			+ coalesce((SELECT sum(amount) FROM custom_api_task_holds
+				WHERE user_id=u.id AND team_id IS NULL AND subscription_id IS NULL AND state='held'),0)
           FROM users u CROSS JOIN exposure x
          WHERE u.id=$1 AND u.deleted_at IS NULL AND u.status='active'`, userID, unpricedPersonalRequestUSD).
 		Scan(&f.balance, &f.frozen, &f.pending, &f.reserved, &f.estimated, &f.active, &f.waiting, &f.review, &f.legacy, pq.Array(&legacyEvents), &f.billingMismatch, &f.frozenMismatch)

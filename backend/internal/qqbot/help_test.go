@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
 
@@ -40,7 +41,7 @@ func TestHelpListsAllCommandsInOneMessage(t *testing.T) {
 		t.Run(fmt.Sprint(count), func(t *testing.T) {
 			s, replies := helpTestSender(t)
 			c := DefaultConfig()
-			want := []string{"签到", "我的余额", "今日用量", "我的奖励", "抽奖", "抽奖次数", "抽奖活动", "成长任务", "我的优惠券", "邀请奖励", "我的邀请", "今日排行榜", "渠道状态", "生图 图片描述", "价格 模型名", "绑定 邮箱或绑定码", "转账 金额 邮箱"}
+			want := []string{"签到", "我的余额", "今日用量", "我的奖励", "抽奖", "抽奖次数", "抽奖活动", "成长任务", "我的优惠券", "邀请奖励", "我的邀请", "今日排行榜", "渠道状态", "生图 描述", "价格 模型名", "绑定", "转账"}
 			for i := 0; i < count; i++ {
 				name := "/" + strings.Repeat("长", 30) + fmt.Sprintf("%02d", i)
 				c.CustomCommands = append(c.CustomCommands, CustomCommand{Command: name, Reply: "reply", Enabled: true})
@@ -56,53 +57,32 @@ func TestHelpListsAllCommandsInOneMessage(t *testing.T) {
 			require.Equal(t, j.MessageID, reply.MsgID)
 			require.Empty(t, reply.EventID)
 			require.Contains(t, reply.text(), j.MemberID)
-			displayed := map[string]int{}
-			for _, line := range strings.Split(reply.text(), "\n") {
-				line = strings.TrimSpace(line)
-				if !strings.Contains(line, "：") {
-					continue
-				}
-				command, _, ok := strings.Cut(line, "：")
-				require.True(t, ok, "help entries must include a description: %q", line)
-				require.True(t, strings.HasPrefix(command, "- **") && strings.HasSuffix(command, "**"), "help commands must be bold list items: %q", line)
-				command = strings.TrimSuffix(strings.TrimPrefix(command, "- **"), "**")
-				displayed[command]++
-				require.NotContains(t, line, " · ", "help entries must use one command per line")
-				require.False(t, strings.HasPrefix(command, "/"), "help displays commands directly")
+			lines := strings.Split(helpText(c), "\n")
+			require.LessOrEqual(t, len(lines), 14)
+			require.Equal(t, "聊天请 @机器人 + 问题", lines[len(lines)-1])
+			var displayed []string
+			for _, line := range lines[1 : len(lines)-1] {
+				_, commands, ok := strings.Cut(line, "：")
+				require.True(t, ok, line)
+				displayed = append(displayed, strings.Split(commands, " / ")...)
 			}
-			for _, cmd := range want {
-				usage := cmd
-				for _, item := range helpSystemItems() {
-					if item.command == cmd && item.usage != "" {
-						usage = item.usage
-						break
-					}
-				}
-				require.Equal(t, 1, displayed[usage], cmd)
-			}
-			for _, item := range helpSystemItems() {
-				description := item.description
-				usage := item.command
-				if item.usage != "" {
-					usage = item.usage
-				}
-				require.Contains(t, reply.text(), "- **"+usage+"**："+description)
-			}
-			for i := 0; i < count; i++ {
-				name := "/" + strings.Repeat("长", 30) + fmt.Sprintf("%02d", i)
-				require.Contains(t, reply.text(), "- **"+replyPlainLabel(strings.TrimPrefix(name, "/"))+"**：自定义回复")
+			expected := append([]string(nil), want...)
+			expected[4] = "抽奖 [次数]"
+			require.Equal(t, expected, displayed)
+			if count == 0 {
+				require.LessOrEqual(t, utf8.RuneCountInString(helpText(c)), 237)
 			}
 			for _, absent := range []string{"disabled", "福利", "兑换", "翻页", "下一页", "上一页", "更多服务", "第 1/", "举报垃圾信息"} {
 				require.NotContains(t, reply.text(), absent)
 			}
 			for _, section := range []string{"账户与签到", "活动与奖励", "查询与工具", "账号与转账"} {
-				require.Contains(t, reply.text(), "\n\n**"+section+"**\n\n- **")
+				require.Contains(t, reply.text(), "\n**"+section+"**：")
 			}
 			require.Equal(t, count > 0, strings.Contains(reply.text(), "**自定义指令**"))
-			require.Contains(t, reply.text(), "**抽奖 [次数]**：")
+			require.Contains(t, reply.text(), "抽奖 [次数] / ")
 			require.NotContains(t, reply.text(), `\[次数\]`)
 			require.Contains(t, reply.text(), helpText(c), "QQ and the admin preview must use the same complete help text")
-			require.Contains(t, reply.text(), "聊天请 @机器人 + 问题。", "the final line must not be truncated")
+			require.Contains(t, reply.text(), "聊天请 @机器人 + 问题", "the final line must not be truncated")
 			require.LessOrEqual(t, utf8.RuneCountInString(reply.text()), 1800)
 			require.NotNil(t, reply.Keyboard)
 			require.Len(t, reply.Keyboard.Content.Rows, 4)
@@ -122,6 +102,34 @@ func TestHelpListsAllCommandsInOneMessage(t *testing.T) {
 			require.Equal(t, want[:8], buttons)
 		})
 	}
+}
+
+func TestDisableHelpSkipsExplicitAndBareMentionRequests(t *testing.T) {
+	s, replies := helpTestSender(t)
+	c := DefaultConfig()
+	c.GroupPolicies = []GroupPolicy{{GroupID: "group", DisableHelp: true}}
+	for _, content := range []string{"/帮助", ""} {
+		j := Job{TransientReply: true, EventType: groupAtMessageCreate, GroupID: "group", MessageID: "incoming", CreatedAt: time.Now()}
+		require.NoError(t, s.message(context.Background(), c, &j, Event{Content: content}))
+		require.Equal(t, "skipped", j.Status)
+	}
+	require.Empty(t, *replies)
+}
+
+func TestHelpPayloadContainsCommandInventoryOnce(t *testing.T) {
+	s, replies := helpTestSender(t)
+	c := expectRepairDelivery(t, s, DefaultConfig(), 1)
+	j := Job{TransientReply: true, EventType: groupAtMessageCreate, GroupID: "group", MessageID: "incoming", CreatedAt: time.Now()}
+	require.NoError(t, s.message(context.Background(), c, &j, Event{Content: "/帮助"}))
+	require.Len(t, *replies, 1)
+	payload := (*replies)[0].text()
+	require.Equal(t, 1, strings.Count(payload, "指令帮助"))
+	require.Equal(t, 1, strings.Count(payload, "生图 描述"))
+	require.NotNil(t, (*replies)[0].Keyboard)
+	rawKeyboard, err := json.Marshal((*replies)[0].Keyboard)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawKeyboard), "指令帮助")
+	require.NotContains(t, string(rawKeyboard), "生图 描述")
 }
 
 func TestHelpRejectsArgumentsAndPageCallbacks(t *testing.T) {
@@ -165,7 +173,7 @@ func TestInteractionReplyUsesEventIDAndClickingMember(t *testing.T) {
 		raw, err := json.Marshal(reply.Keyboard)
 		require.NoError(t, err)
 		require.NotContains(t, string(raw), `"enter":true`)
-		require.NotContains(t, string(raw), "邮箱或绑定码")
+		require.NotContains(t, string(raw), "绑定码")
 	}
 }
 
@@ -199,4 +207,53 @@ func TestHelpStopsAfterSendFailure(t *testing.T) {
 	c = expectRepairDelivery(t, s, c, 1)
 	require.Error(t, s.sendHelp(context.Background(), c, j, ""))
 	require.Equal(t, []int{1}, sequences, "a failed menu send must be returned to the caller")
+}
+
+const defaultBindingGuidance = "请先绑定网站账号：打开本站网页端「个人资料」页，在「QQ 群账号绑定」处完成绑定。\n\n绑定后可在群里签到领取网站额度；群内 AI 由站长免费提供，不扣你的账户余额。"
+
+func TestBindingWithoutArgumentShowsProfileGuidance(t *testing.T) {
+	for _, tc := range []struct{ site, want string }{
+		{"", defaultBindingGuidance},
+		{"https://example.com/app", "请先绑定网站账号：打开 https://example.com/app/profile ，在「QQ 群账号绑定」处完成绑定。\n\n绑定后可在群里签到领取网站额度；群内 AI 由站长免费提供，不扣你的账户余额。"},
+	} {
+		t.Run(tc.site, func(t *testing.T) {
+			s, replies := helpTestSender(t)
+			j := Job{TransientReply: true, EventType: groupMessageCreate, GroupID: "group", MemberID: "member", MessageID: "incoming", CreatedAt: time.Now()}
+			c := DefaultConfig()
+			c.SitePublicURL = tc.site
+			c = expectRepairDelivery(t, s, c, 1)
+			require.NoError(t, s.message(context.Background(), c, &j, Event{Content: "/绑定"}))
+			require.Len(t, *replies, 1)
+			require.Equal(t, tc.want, strings.TrimPrefix((*replies)[0].text(), "<qqbot-at-user id=\"member\" />\n"))
+		})
+	}
+}
+
+type bindingWithoutFrontend struct{ BindingEmailDelivery }
+
+func (bindingWithoutFrontend) FrontendURL(context.Context) string { return "" }
+
+func TestBindingFailurePayloadContainsMessageOnce(t *testing.T) {
+	const want = "邮箱绑定暂不可用，请使用网站绑定码。"
+	s, replies := helpTestSender(t)
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	s.db, s.encryptor, s.bindingEmail = db, repairDeliveryFixtureEncryptor{}, bindingWithoutFrontend{}
+	c := DefaultConfig()
+	c.Enabled, c.AppID, c.AllowedGroups = true, "app", []string{"group"}
+	mock.ExpectQuery(`SELECT EXISTS\(SELECT 1 FROM qq_bot_bindings`).WithArgs("app", "member").WillReturnRows(sqlmock.NewRows([]string{"exists"}).AddRow(false))
+	expectRepairDeliverySnapshot(t, mock, c, 1)
+	j := Job{TransientReply: true, EventType: groupMessageCreate, GroupID: "group", MemberID: "member", MessageID: "incoming", CreatedAt: time.Now()}
+	e := Event{GroupID: j.GroupID, Content: "/绑定 member@example.com"}
+	e.Author.MemberID = j.MemberID
+	require.NoError(t, s.message(context.Background(), c, &j, e))
+	require.NoError(t, mock.ExpectationsWereMet())
+	require.Len(t, *replies, 1)
+	reply := (*replies)[0]
+	require.NotNil(t, reply.Markdown)
+	require.Equal(t, 1, strings.Count(reply.Markdown.Content, want), reply.Markdown.Content)
+	require.Contains(t, reply.Markdown.Content, `<qqbot-at-user id="member" />`)
+	require.Empty(t, reply.Content)
+	require.Nil(t, reply.Keyboard)
 }

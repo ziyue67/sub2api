@@ -85,11 +85,12 @@ func noRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLa
 // Preserve retry evidence without exposing upstream bodies, URLs or credentials.
 // Callers decide whether their operation is safe to retry.
 type requestFailure struct {
-	NotSubmitted bool
-	StatusCode   int
-	RetryAfter   string
-	cause        error
-	message      string
+	NotSubmitted  bool
+	beforeHeaders bool
+	StatusCode    int
+	RetryAfter    string
+	cause         error
+	message       string
 }
 
 func (e *requestFailure) Error() string { return e.message }
@@ -124,7 +125,7 @@ func (s *Service) requestBody(ctx context.Context, method, endpoint, key string,
 		// Only a failed dial before any connection was obtained is safe to replay.
 		var op *net.OpError
 		unsubmitted := !connected.Load() && errors.As(err, &op) && op.Op == "dial"
-		return nil, "", &requestFailure{NotSubmitted: unsubmitted, cause: err, message: "服务连接失败或超时，请查看调用记录"}
+		return nil, "", &requestFailure{NotSubmitted: unsubmitted, beforeHeaders: resp == nil, cause: err, message: "服务连接失败或超时，请查看调用记录"}
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -601,7 +602,7 @@ func (s *Service) qqRequestMethodWithToken(ctx context.Context, c Config, token,
 }
 func (s *Service) send(ctx context.Context, c Config, j Job, text string, img []byte, seq int) error {
 	if len(img) == 0 {
-		text = normalizeReplyLineBreaks(text)
+		text = formatReplyText(j.Kind, text)
 	}
 	return s.sendFormatted(ctx, c, j, text, img, seq)
 }
@@ -614,10 +615,14 @@ func (s *Service) sendFormatted(ctx context.Context, c Config, j Job, text strin
 }
 
 func (s *Service) sendFormattedWithKeyboard(ctx context.Context, c Config, j Job, text string, img []byte, seq int, keyboard *messageKeyboard) error {
-	if blocked, err := s.moderationBlocked(ctx, c, j.GroupID, j.MessageID); err != nil {
-		return err
-	} else if blocked {
-		return errors.New("防刷屏已拦截原消息，取消机器人回复")
+	if !j.ModerationNotice {
+		blocked, err := s.moderationBlocked(ctx, c, j.GroupID, j.MessageID)
+		if err != nil {
+			return err
+		}
+		if blocked {
+			return errors.New("防刷屏已拦截原消息，取消机器人回复")
+		}
 	}
 	// Only passive replies: no accidental proactive notification or expired retry.
 	if j.MessageID == "" || time.Since(j.CreatedAt) >= passiveReplyWindow {
@@ -626,6 +631,9 @@ func (s *Service) sendFormattedWithKeyboard(ctx context.Context, c Config, j Job
 	ctx, cancel := context.WithDeadline(ctx, j.CreatedAt.Add(passiveReplyWindow))
 	defer cancel()
 	base := "/v2/groups/" + url.PathEscape(j.GroupID)
+	if j.EventType == directMessageCreate {
+		base = "/v2/users/" + url.PathEscape(strings.TrimPrefix(j.GroupID, "c2c:"))
+	}
 	body := map[string]any{"msg_id": j.MessageID, "msg_seq": seq}
 	if j.EventType == interactionCreate {
 		delete(body, "msg_id")
@@ -649,8 +657,9 @@ func (s *Service) sendFormattedWithKeyboard(ctx context.Context, c Config, j Job
 		body["msg_type"] = 7
 		body["media"] = map[string]string{"file_info": v.FileInfo}
 	} else {
-		// All text replies use QQ's custom Markdown. A mention tag in plain
-		// content is displayed literally; content/ark must be absent with markdown.
+		if j.EventType != directMessageCreate {
+			text = cleanGroupReplyBody(text)
+		}
 		prefix := ""
 		if (j.EventType == groupMessageCreate || j.EventType == interactionCreate) && j.MemberID != "" && !j.SuppressMention {
 			prefix = `<qqbot-at-user id="` + html.EscapeString(j.MemberID) + `" />` + "\n"
@@ -659,18 +668,30 @@ func (s *Service) sendFormattedWithKeyboard(ctx context.Context, c Config, j Job
 		// GROUP_AT_MESSAGE_CREATE already has QQ's automatic mention.
 		// Store exactly the delivered body, without our mention prefix.
 		budget := 1800 - len([]rune(prefix))
+		if keyboard == nil && (j.Kind == "chat" || j.Kind == "ambient_chat") {
+			budget = 1800
+		}
 		deliveredText = text
 		if len([]rune(text)) > budget {
 			// limitText appends an ellipsis, which also counts toward QQ's limit.
 			deliveredText = limitText(text, budget-1)
 		}
-		body["msg_type"] = 2
-		body["markdown"] = map[string]string{"content": prefix + deliveredText}
-		if keyboard != nil {
-			body["keyboard"] = keyboard
+		// Some PC QQ clients concatenate Markdown and its plain-text fallback.
+		if keyboard == nil && (j.Kind == "chat" || j.Kind == "ambient_chat") {
+			body["msg_type"] = 0
+			body["content"] = deliveredText
+		} else {
+			body["msg_type"] = 2
+			body["markdown"] = map[string]string{"content": prefix + deliveredText}
+			if keyboard != nil {
+				body["keyboard"] = keyboard
+			}
 		}
 	}
 	raw, err := s.authorizedQQDelivery(ctx, c, j, base+"/messages", body)
+	if errors.Is(err, errQQReplyDeliveryClaimed) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -700,6 +721,8 @@ func (s *Service) authorizedQQDelivery(parent context.Context, previous Config, 
 	if err != nil {
 		return nil, err
 	}
+	isMessage := strings.HasSuffix(path, "/messages") && j.ID != ""
+	seq := qqDeliverySequence(body)
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -709,7 +732,7 @@ func (s *Service) authorizedQQDelivery(parent context.Context, previous Config, 
 	if err != nil {
 		return nil, err
 	}
-	if !current.Enabled || !current.allows(j.GroupID) || (j.AppID != "" && current.AppID != j.AppID) || deliveryAuthorization(current) != deliveryAuthorization(previous) {
+	if !current.Enabled || !current.allows(j.GroupID) || (j.AppID != "" && current.AppID != j.AppID) || deliveryAuthorization(current) != deliveryAuthorization(previous) || (j.ModerationNotice && (!current.moderates(j.GroupID) || current.moderationExempt(j.GroupID, j.MemberID) || !current.Moderation.Ad.Enabled || moderationPolicy(current) != moderationPolicy(previous))) {
 		return nil, ErrDisabled
 	}
 	if j.EventType == priceNotificationEvent || j.EventType == healthNotificationEvent || j.EventType == rankingNotificationEvent {
@@ -717,7 +740,34 @@ func (s *Service) authorizedQQDelivery(parent context.Context, previous Config, 
 			return nil, ErrDisabled
 		}
 	}
-	return s.qqRequestMethodWithToken(ctx, current, token, http.MethodPost, path, body)
+	if isMessage {
+		claimed, claimErr := s.claimQQReplyDelivery(ctx, j.ID, seq)
+		if claimErr != nil {
+			return nil, claimErr
+		}
+		if !claimed {
+			return nil, errQQReplyDeliveryClaimed
+		}
+	}
+	data, err := s.qqRequestMethodWithToken(ctx, current, token, http.MethodPost, path, body)
+	duplicate := err != nil && isMessage && isQQDuplicateDelivery(err)
+	if duplicate {
+		data, err = nil, nil
+	}
+	if err == nil && isMessage {
+		if _, err = tx.ExecContext(ctx, `WITH sent AS (
+ UPDATE qq_bot_job_deliveries SET sent_at=clock_timestamp() WHERE job_id=$1 AND msg_seq=$2 RETURNING job_id
+) UPDATE qq_bot_jobs SET reply_sent_at=CASE WHEN $3 THEN reply_sent_at ELSE COALESCE(reply_sent_at,clock_timestamp()) END WHERE id IN (SELECT job_id FROM sent)`, j.ID, seq, j.TransientReply); err != nil {
+			return nil, errors.New("消息已发送，但投递状态保存失败")
+		}
+		if err = tx.Commit(); err != nil {
+			return nil, errors.New("消息已发送，但投递状态保存失败")
+		}
+		if duplicate {
+			return nil, errQQReplyDeliveryClaimed
+		}
+	}
+	return data, err
 }
 
 // Bind the generation/delivery to the credential and policy snapshot that

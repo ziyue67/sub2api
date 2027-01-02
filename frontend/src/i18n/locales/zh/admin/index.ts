@@ -12,6 +12,7 @@ import promptAudit from './promptAudit'
 import emailBroadcast from './emailBroadcast'
 import safetyPromptAudit from './safetyPromptAudit'
 import plugins from './plugins'
+import groupPricing from './groupPricing'
 
 const messages = {
   ...moderationUsers,
@@ -28,6 +29,7 @@ const messages = {
   ...emailBroadcast,
   ...safetyPromptAudit,
   ...plugins,
+  groupPricing,
 }
 
 import siteTheme from '@/components/admin/theme/siteTheme.zh'

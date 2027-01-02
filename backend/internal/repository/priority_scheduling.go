@@ -8,8 +8,8 @@ import (
 	"github.com/lib/pq"
 )
 
-// Performance has one account-wide source, shared with account management and
-// the performance monitor. Only financial history retains model/group scope.
+// Performance covers either the requested model or, with the account scope, the
+// numbers account management shows. Financial history is per model and group.
 func (r *usageLogRepository) ReadPrioritySchedulingSignals(ctx context.Context, query service.PrioritySchedulingQuery) (map[int64]service.PrioritySchedulingSignal, error) {
 	out := make(map[int64]service.PrioritySchedulingSignal, len(query.AccountIDs))
 	if len(query.AccountIDs) == 0 {
@@ -18,7 +18,21 @@ func (r *usageLogRepository) ReadPrioritySchedulingSignals(ctx context.Context, 
 	if query.UsageUntil.IsZero() {
 		query.UsageUntil = time.Now()
 	}
-	performance, err := readAccountPerformance(ctx, r.sql, query.AccountIDs, query.UsageUntil)
+	var performance map[int64]service.AccountPerformance
+	var err error
+	accountSQL, modelSQL := performanceMetricsSQL, modelPerformanceMetricsSQL
+	if query.AnalysisOnly {
+		accountSQL, modelSQL = accountDecisionSQL, modelDecisionSQL
+	}
+	if query.PerModel {
+		if query.AnalysisOnly {
+			performance, err = readModelPerformanceWithSQL(ctx, r.sql, query.AccountIDs, query.Model, query.ErrorWindowMinutes, query.UsageUntil, modelSQL)
+		} else {
+			performance, err = readModelPerformance(ctx, r.sql, query.AccountIDs, query.Model, query.ErrorWindowMinutes, query.UsageUntil)
+		}
+	} else {
+		performance, err = readAccountPerformanceWithSQL(ctx, r.sql, query.AccountIDs, query.UsageUntil, accountSQL)
+	}
 	if err != nil {
 		return nil, err
 	}

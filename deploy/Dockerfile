@@ -39,6 +39,12 @@ COPY frontend/ ./
 COPY docs/legal/ /app/docs/legal/
 RUN pnpm run build
 
+# Build the isolated chat assets after the main UI to bound peak memory on CI.
+FROM frontend-builder AS chat-builder
+RUN apk add --no-cache git bash python3 make g++
+COPY deploy/web-chat/ /app/deploy/web-chat/
+RUN bash /app/deploy/web-chat/build.sh /output/chat
+
 # -----------------------------------------------------------------------------
 # Stage 2: Backend Builder
 # -----------------------------------------------------------------------------
@@ -82,6 +88,7 @@ COPY backend/ ./
 
 # Copy frontend dist from previous stage (must be after backend copy to avoid being overwritten)
 COPY --from=frontend-builder /app/backend/internal/web/dist ./internal/web/dist
+COPY --from=chat-builder /output/chat ./internal/web/dist/chat
 
 # Build the binary (BuildType=release for CI builds, embed frontend)
 # Version precedence: build arg VERSION > exact git tag > cmd/server/VERSION
@@ -110,6 +117,12 @@ RUN apk add --no-cache \
     tzdata \
     curl \
     su-exec \
+    iproute2 \
+    libcap \
+    setpriv \
+    && ip_bin="$(readlink -f "$(command -v ip)")" \
+    && test "$(basename "$ip_bin")" = ip \
+    && setcap cap_net_admin=ep "$ip_bin" \
     && rm -rf /var/cache/apk/*
 
 # Create non-root user
@@ -130,8 +143,7 @@ COPY LICENSES/BEpusdt-GPL-3.0.txt /app/LICENSES/BEpusdt-GPL-3.0.txt
 RUN mkdir -p /app/data && chown -R sub2api:sub2api /app
 
 # Copy entrypoint script (fixes volume permissions then drops to sub2api)
-COPY deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
-RUN chmod +x /app/docker-entrypoint.sh
+COPY --chmod=0755 deploy/docker-entrypoint.sh /app/docker-entrypoint.sh
 
 # Expose port (can be overridden by SERVER_PORT env var)
 EXPOSE 8080

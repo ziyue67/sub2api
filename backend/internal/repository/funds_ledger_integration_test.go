@@ -47,17 +47,28 @@ func TestFundsLedgerCNYWholeWindowTotalsAndIndependentPages(t *testing.T) {
 	require.EqualValues(t, 2, out.Income.Total)
 	require.EqualValues(t, 2, out.Costs.Total)
 	require.Len(t, out.Income.Items, 1)
+	drill := filter
+	drill.Breakdown, drill.CostChannelID = true, "manual-missing1"
+	report, err := repo.ReadFundsLedger(ctx, drill)
+	require.NoError(t, err)
+	require.Equal(t, out.Summary, report.Summary)
+	require.Empty(t, report.Costs.Items)
+	require.NotNil(t, report.Rows)
+	require.Len(t, *report.Rows, 2)
+	require.Nil(t, (*report.Rows)[0].Income)
+	require.Equal(t, "-70.00000000", (*report.Rows)[0].Profit)
+	require.Equal(t, "100.00000000", *(*report.Rows)[1].Income)
 	filter.IncomePage, filter.CostPage = 2, 2
 	next, err := repo.ReadFundsLedger(ctx, filter)
 	require.NoError(t, err)
 	require.Equal(t, out.Summary, next.Summary)
 	require.NotEqual(t, out.Income.Items[0].ID, next.Income.Items[0].ID)
 	require.Equal(t, "CNY", next.Costs.Items[0].Currency)
-	// The original recharge view continues to expose payment-source quantities.
+	// The recharge and funds views share the CNY book value, not crypto quantities.
 	receipts, err := repo.ListUserRecharges(ctx, service.UserRechargeFilter{From: at, Until: until, Page: 1, PageSize: 20, Source: "payment"})
 	require.NoError(t, err)
-	require.Equal(t, "10.00", *receipts.Items[0].Amount)
-	require.Equal(t, "USDT", *receipts.Items[0].Currency)
+	require.Equal(t, "66.00", *receipts.Items[0].Amount)
+	require.Equal(t, "CNY", *receipts.Items[0].Currency)
 	_, err = db.Exec("INSERT INTO redeem_codes(code,type,value,status,used_by,used_at) VALUES('funds-unpriced','subscription',0,'used',$1,$2)", user, at)
 	require.NoError(t, err)
 	partial, err := repo.ReadFundsLedger(ctx, filter)

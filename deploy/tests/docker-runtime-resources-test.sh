@@ -35,6 +35,12 @@ test -s backend/resources/model-pricing/model_prices_and_context_window.json || 
 # 发布用的镜像由 GitHub Actions 工作流（dockerhub.yml）用 deploy/Dockerfile 构建，
 # 所以这里校验这条真实路径必须带上运行时回退资源（backend/resources -> /app/resources）。
 assert_grep .github/workflows/dockerhub.yml '^[[:space:]]+file: deploy/Dockerfile$'
+
+# After su-exec drops privileges, the shell must still read scripts copied from mode 0600.
+for dockerfile in Dockerfile Dockerfile.goreleaser deploy/Dockerfile; do
+  assert_line "$dockerfile" 'COPY --chmod=0755 deploy/docker-entrypoint.sh /app/docker-entrypoint.sh'
+done
+
 assert_line deploy/Dockerfile 'COPY --from=backend-builder --chown=sub2api:sub2api /app/backend/resources /app/resources'
 
 # 主 GoReleaser 配置不得再声明 dockers/docker_manifests：

@@ -248,7 +248,7 @@ func (s *PaymentService) PrepareRefund(ctx context.Context, oid int64, amt float
 		amt = o.Amount
 	}
 	orderCurrency := PaymentOrderCurrency(o)
-	if amt-o.Amount > paymentAmountToleranceForCurrency(orderCurrency) {
+	if paymentAmountExceedsByMoreThanTolerance(amt, o.Amount, orderCurrency) {
 		return nil, nil, infraerrors.BadRequest("REFUND_AMOUNT_EXCEEDED", "refund amount exceeds recharge")
 	}
 	ga := calculateGatewayRefundAmount(o.Amount, o.PayAmount, amt, orderCurrency)
@@ -852,15 +852,25 @@ func (s *PaymentService) markRefundOk(ctx context.Context, p *RefundPlan) (*Refu
 }
 
 func (s *PaymentService) markRefundOkTx(ctx context.Context, client *dbent.Client, p *RefundPlan) (*RefundResult, error) {
-	if err := s.reverseRefundAffiliateTx(ctx, client, p); err != nil {
+	// Both immediate and pending refunds hold the order lock. Reverse the
+	// ledger once, in the same transaction as the terminal status and audit.
+	reversed, err := s.reverseRefundAffiliateTx(ctx, client, p)
+	if err != nil {
 		return nil, err
+	}
+	if reversed > 0 {
+		if err := createPaymentAuditLogTx(ctx, client, p.OrderID, "AFFILIATE_REBATE_REVERSED", map[string]any{
+			"refundAmount": p.RefundAmount, "reversedRebate": reversed,
+		}); err != nil {
+			return nil, err
+		}
 	}
 	fs := OrderStatusRefunded
 	if p.RefundAmount < p.Order.Amount {
 		fs = OrderStatusPartiallyRefunded
 	}
 	now := time.Now()
-	_, err := client.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).ClearFailedAt().ClearFailedReason().Save(ctx)
+	_, err = client.PaymentOrder.UpdateOneID(p.OrderID).SetStatus(fs).SetRefundAmount(p.RefundAmount).SetRefundReason(p.Reason).SetRefundAt(now).SetForceRefund(p.Force).ClearFailedAt().ClearFailedReason().Save(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("mark refund: %w", err)
 	}

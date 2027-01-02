@@ -2,20 +2,27 @@ package admin
 
 import (
 	"context"
+	"strconv"
+
 	"github.com/Wei-Shaw/sub2api/internal/pkg/response"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
-	"strconv"
 )
 
 type claudeResetReader interface {
 	Query(context.Context, int64) (*service.ClaudeResetCredits, error)
-	Redeem(context.Context, int64, string) (*service.ClaudeResetOutcome, error)
 }
 
-func (h *AccountHandler) SetClaudeResetCreditService(s *service.ClaudeResetCreditService) {
+type ClaudeResetOutcome = service.ClaudeResetOutcome
+
+type claudeResetRedeemer interface {
+	Redeem(context.Context, int64, string) (*ClaudeResetOutcome, error)
+}
+
+func (h *AccountHandler) SetClaudeResetCreditService(s claudeResetReader) {
 	h.claudeResetCredits = s
 }
+
 func (h *AccountHandler) ClaudeResetCredits(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
@@ -43,11 +50,12 @@ func (h *AccountHandler) RedeemClaudeResetCredit(c *gin.Context) {
 		response.BadRequest(c, "Invalid account ID")
 		return
 	}
-	if h.claudeResetCredits == nil {
+	redeemer, ok := h.claudeResetCredits.(claudeResetRedeemer)
+	if !ok {
 		response.Error(c, 503, "Claude reset service unavailable")
 		return
 	}
-	result, err := h.claudeResetCredits.Redeem(c.Request.Context(), id, c.GetHeader("Idempotency-Key"))
+	result, err := redeemer.Redeem(c.Request.Context(), id, c.GetHeader("Idempotency-Key"))
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return

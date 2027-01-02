@@ -94,16 +94,29 @@ type APIKeyUpdateFields struct {
 	ContextTokenLimit bool
 	// QuotaUsed 仅供"重置配额用量"路径声明；常规计费走 IncrementQuotaUsed。
 	QuotaUsed bool
-	// RateLimits 覆盖 rate_limit_5h / _1d / _7d 三个阈值。
-	RateLimits bool
-	// RateLimitUsage 覆盖 usage_5h/_1d/_7d 与三个窗口起点，
-	// 仅供"重置限流用量"路径声明；常规计费走 IncrementRateLimitUsage。
-	RateLimitUsage bool
+	// 每个阈值独立更新，避免旧快照覆盖并发修改。
+	RateLimits  bool // 兼容显式更新全部阈值的调用方
+	RateLimit5h bool
+	RateLimit1d bool
+	RateLimit7d bool
+	// 手动重置只写对应的用量和窗口起点。
+	RateLimitUsage  bool // 5h 和 7d
+	DailyQuotaUsage bool // 1d
 	// IPWhitelist / IPBlacklist only write the explicitly requested ACL column.
 	IPWhitelist bool
 	IPBlacklist bool
 	// IPRules retains the legacy opt-in to write both ACL columns.
 	IPRules bool
+}
+
+func (f APIKeyUpdateFields) applyUsageResets(key *APIKey) {
+	if f.RateLimitUsage {
+		key.Usage5h, key.Usage7d = 0, 0
+		key.Window5hStart, key.Window7dStart = nil, nil
+	}
+	if f.DailyQuotaUsage {
+		key.Usage1d, key.Window1dStart = 0, nil
+	}
 }
 
 // IsEmpty 报告该次 Update 是否不写任何列。
@@ -282,7 +295,8 @@ type UpdateAPIKeyRequest struct {
 	RateLimit5h         *float64 `json:"rate_limit_5h"`
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
-	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // 仅重置 5h 和 7d
+	ResetDailyQuota     *bool    `json:"reset_daily_quota"`
 }
 
 func validateAPIKeyLimit(v float64) error {
@@ -543,12 +557,12 @@ func (s *APIKeyService) incrementAPIKeyErrorCount(ctx context.Context, userID in
 // 对于标准类型分组：使用原有的 AllowedGroups 和 IsExclusive 逻辑
 func (s *APIKeyService) canUserBindGroup(ctx context.Context, user *User, group *Group) bool {
 	if user.SubsiteID != nil {
-		groups, err := s.subsiteGroupsForUser(ctx, user)
+		_, groups, err := s.subsiteGroupsForUser(ctx, user)
 		if err != nil {
 			return false
 		}
-		_, ok := groups[group.ID]
-		return ok && !group.IsSubscriptionType() && user.CanBindGroup(group.ID, group.IsExclusive)
+		offer, ok := groups[group.ID]
+		return ok && !group.IsSubscriptionType() && user.CanBindGroup(group.ID, group.IsExclusive && !offer.SelfOperated)
 	}
 	// 订阅类型分组：需要有效订阅
 	if group.IsSubscriptionType() {
@@ -1047,6 +1061,7 @@ func (s *APIKeyService) List(ctx context.Context, userID int64, params paginatio
 		return nil, nil, fmt.Errorf("list api keys: %w", err)
 	}
 	s.fillCurrentConcurrency(ctx, keys)
+	s.fillActiveUsageDiscounts(ctx, userID, keys)
 	return keys, pagination, nil
 }
 
@@ -1061,6 +1076,7 @@ func (s *APIKeyService) listByCurrentConcurrency(ctx context.Context, userID int
 		return nil, nil, fmt.Errorf("list api keys: %w", err)
 	}
 	s.fillCurrentConcurrency(ctx, keys)
+	s.fillActiveUsageDiscounts(ctx, userID, keys)
 	sortAPIKeysByCurrentConcurrency(keys, params.NormalizedSortOrder(pagination.SortOrderDesc))
 	return paginateAPIKeys(keys, params), apiKeyPaginationResult(int64(len(keys)), params), nil
 }
@@ -1163,6 +1179,36 @@ func (s *APIKeyService) GetAPIKeyQueueStatsBatch(ctx context.Context, apiKeyIDs 
 	return s.concurrencyService.GetAPIKeyQueueStatsBatch(ctx, apiKeyIDs)
 }
 
+// APIKeyQuotaSnapshot contains only the live fields needed by the key list.
+type APIKeyQuotaSnapshot struct {
+	Quota       float64 `json:"quota"`
+	QuotaUsed   float64 `json:"quota_used"`
+	RateLimit1d float64 `json:"rate_limit_1d"`
+	Usage1d     float64 `json:"usage_1d"`
+	Status      string  `json:"status"`
+}
+
+// OwnedUsageKeys combines the ownership check and counter read in one query.
+// Repositories without snapshots still have to verify ownership.
+func (s *APIKeyService) OwnedUsageKeys(ctx context.Context, userID int64, ids []int64) ([]int64, map[int64]APIKeyQuotaSnapshot, error) {
+	reader, ok := s.apiKeyRepo.(interface {
+		OwnedQuotaSnapshots(context.Context, int64, []int64) (map[int64]APIKeyQuotaSnapshot, error)
+	})
+	if !ok {
+		owned, err := s.VerifyOwnership(ctx, userID, ids)
+		return owned, nil, err
+	}
+	quotas, err := reader.OwnedQuotaSnapshots(ctx, userID, ids)
+	if err != nil {
+		return nil, nil, err
+	}
+	owned := make([]int64, 0, len(quotas))
+	for id := range quotas {
+		owned = append(owned, id)
+	}
+	return owned, quotas, nil
+}
+
 func (s *APIKeyService) VerifyOwnership(ctx context.Context, userID int64, apiKeyIDs []int64) ([]int64, error) {
 	if len(apiKeyIDs) == 0 {
 		return []int64{}, nil
@@ -1189,7 +1235,8 @@ func (s *APIKeyService) GetByID(ctx context.Context, id int64) (*APIKey, error) 
 }
 
 // GetByKey 根据Key字符串获取API Key（用于认证）
-func (s *APIKeyService) GetByKey(ctx context.Context, key string) (*APIKey, error) {
+func (s *APIKeyService) GetByKey(ctx context.Context, key string) (result *APIKey, err error) {
+	defer func() { result, err = s.liveQuota(ctx, result, err) }()
 	// Grant revocation retires the key in PostgreSQL, outside the auth cache.
 	if strings.HasPrefix(key, "sk-app.") {
 		return s.GetByKeyUncached(ctx, key)
@@ -1283,7 +1330,8 @@ func (s *APIKeyService) getByKey(ctx context.Context, key string) (*APIKey, erro
 // Long-lived WS sessions use it at turn boundaries so cache invalidation is
 // not a prerequisite for revocation. The normal auth lookup concurrency bound
 // and the caller's admission timeout still apply.
-func (s *APIKeyService) GetByKeyUncached(ctx context.Context, key string) (*APIKey, error) {
+func (s *APIKeyService) GetByKeyUncached(ctx context.Context, key string) (result *APIKey, err error) {
+	defer func() { result, err = s.liveQuota(ctx, result, err) }()
 	if strings.HasPrefix(key, "app:") {
 		return s.pelicanSelfCredential(ctx, key)
 	}
@@ -1530,26 +1578,19 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	}
 	if req.RateLimit5h != nil {
 		apiKey.RateLimit5h = *req.RateLimit5h
-		fields.RateLimits = true
+		fields.RateLimit5h = true
 	}
 	if req.RateLimit1d != nil {
 		apiKey.RateLimit1d = *req.RateLimit1d
-		fields.RateLimits = true
+		fields.RateLimit1d = true
 	}
 	if req.RateLimit7d != nil {
 		apiKey.RateLimit7d = *req.RateLimit7d
-		fields.RateLimits = true
+		fields.RateLimit7d = true
 	}
-	resetRateLimit := req.ResetRateLimitUsage != nil && *req.ResetRateLimitUsage
-	if resetRateLimit {
-		apiKey.Usage5h = 0
-		apiKey.Usage1d = 0
-		apiKey.Usage7d = 0
-		apiKey.Window5hStart = nil
-		apiKey.Window1dStart = nil
-		apiKey.Window7dStart = nil
-		fields.RateLimitUsage = true
-	}
+	fields.RateLimitUsage = req.ResetRateLimitUsage != nil && *req.ResetRateLimitUsage
+	fields.DailyQuotaUsage = req.ResetDailyQuota != nil && *req.ResetDailyQuota
+	fields.applyUsageResets(apiKey)
 
 	// 上面的自动复活分支可能改了 status，这里统一登记。
 	if apiKey.Status != originalStatus {
@@ -1564,7 +1605,7 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 	s.compileAPIKeyIPRules(apiKey)
 
 	// Invalidate Redis rate limit cache so reset takes effect immediately
-	if resetRateLimit && s.rateLimitCacheInvalid != nil {
+	if (fields.RateLimitUsage || fields.DailyQuotaUsage) && s.rateLimitCacheInvalid != nil {
 		_ = s.rateLimitCacheInvalid.InvalidateAPIKeyRateLimit(ctx, apiKey.ID)
 	}
 
@@ -1702,7 +1743,7 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	if err != nil {
 		return nil, fmt.Errorf("get user: %w", err)
 	}
-	siteGroups, err := s.subsiteGroupsForUser(ctx, user)
+	site, siteGroups, err := s.subsiteGroupsForUser(ctx, user)
 	if err != nil {
 		return nil, err
 	}
@@ -1729,7 +1770,12 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 	availableGroups := make([]Group, 0)
 	for _, group := range allGroups {
 		if siteGroups != nil {
-			if _, ok := siteGroups[group.ID]; !ok || group.IsSubscriptionType() {
+			offer, ok := siteGroups[group.ID]
+			if !ok || group.IsSubscriptionType() {
+				continue
+			}
+			if offer.SelfOperated && user.CanBindGroup(group.ID, false) {
+				availableGroups = append(availableGroups, group)
 				continue
 			}
 		}
@@ -1738,6 +1784,18 @@ func (s *APIKeyService) GetAvailableGroups(ctx context.Context, userID int64) ([
 		}
 	}
 
+	// Apply the subsite's public price and alias only to the groups the user can bind.
+	if site != nil {
+		for i := range availableGroups {
+			group := &availableGroups[i]
+			offer := siteGroups[group.ID]
+			group.Name, group.I18n = offer.displayName(group.Name, group.I18n)
+			_, group.RateMultiplier, _, err = ResolveSubsiteRates(ctx, site, offer, 0, nil)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
 	return availableGroups, nil
 }
 
@@ -1769,7 +1827,7 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 	if err != nil {
 		return nil, false, fmt.Errorf("get user: %w", err)
 	}
-	siteGroups, err := s.subsiteGroupsForUser(ctx, user)
+	_, siteGroups, err := s.subsiteGroupsForUser(ctx, user)
 	if err != nil {
 		return nil, false, err
 	}
@@ -1780,7 +1838,7 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 			if err != nil {
 				return nil, false, err
 			}
-			if !group.IsSubscriptionType() && user.CanBindGroup(id, group.IsExclusive) {
+			if !group.IsSubscriptionType() && user.CanBindGroup(id, group.IsExclusive && !siteGroups[id].SelfOperated) {
 				allowed[id] = struct{}{}
 			}
 		}
@@ -1803,16 +1861,16 @@ func (s *APIKeyService) GetUserGroupVisibility(ctx context.Context, userID int64
 // GetUserGroupRates 获取用户的专属分组倍率配置
 // 返回 map[groupID]rateMultiplier
 func (s *APIKeyService) GetUserGroupRates(ctx context.Context, userID int64) (map[int64]float64, error) {
+	agentRates, absolute, err := s.sellingRates(ctx, userID)
+	if err != nil || absolute {
+		return agentRates, err
+	}
 	if s.userGroupRateRepo == nil {
 		return nil, nil
 	}
 	rates, err := s.userGroupRateRepo.GetByUserID(ctx, userID)
 	if err != nil {
 		return nil, fmt.Errorf("get user group rates: %w", err)
-	}
-	agentRates, err := s.GetAgentSellingMultipliers(ctx, userID)
-	if err != nil {
-		return nil, err
 	}
 	if len(agentRates) > 0 && rates == nil {
 		rates = map[int64]float64{}
@@ -1922,4 +1980,25 @@ func (s *APIKeyService) UpdateRateLimitUsage(ctx context.Context, apiKeyID int64
 		return nil
 	}
 	return s.apiKeyRepo.IncrementRateLimitUsage(ctx, apiKeyID, cost)
+}
+
+type activeUsageDiscountReader interface {
+	ActiveUsageDiscount(context.Context, int64, int64) (*UsageDiscountGrant, error)
+}
+
+func (s *APIKeyService) fillActiveUsageDiscounts(ctx context.Context, userID int64, keys []APIKey) {
+	reader, ok := s.apiKeyRepo.(activeUsageDiscountReader)
+	if !ok {
+		return
+	}
+	for i := range keys {
+		groupID := keys[i].GroupID
+		if groupID == nil || *groupID <= 0 {
+			continue
+		}
+		grant, err := reader.ActiveUsageDiscount(ctx, userID, *groupID)
+		if err == nil {
+			keys[i].UsageDiscount = grant
+		}
+	}
 }

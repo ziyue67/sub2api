@@ -64,6 +64,7 @@ export interface UserProfileSourceContext {
 }
 
 export interface User {
+  supplier_id?: number | null
   id: number
   username: string
   email: string
@@ -152,6 +153,7 @@ export interface ActionCaptchaRequestProof extends Partial<TencentCaptchaRequest
 }
 
 export interface RegisterRequest {
+  supplier_invite_token?: string
   email: string
   password: string
   verify_code?: string
@@ -213,6 +215,7 @@ export interface CustomMenuItem {
   url: string
   page_slug?: string
   hide_open_button?: boolean
+  hide_in_sidebar?: boolean
   visibility: 'user' | 'admin'
   sort_order: number
 }
@@ -235,6 +238,7 @@ export interface LoginAgreementDocument {
 export type ModelPlazaMode = 'v1' | 'v2'
 
 export interface PublicSettings {
+  billing_settlement_currency?: 'USD' | 'CNY'
  teams_enabled?:boolean
  subsites_enabled?:boolean
  subsite_id?:number|null
@@ -318,6 +322,7 @@ export interface PublicSettings {
   channel_monitor_hide_user_ranking?: boolean
   /** When false, ordinary users do not receive actual deducted cost on the leaderboard. */
   leaderboard_show_actual_cost?: boolean
+  sidebar_hidden_menu_items?: string[]
   available_channels_enabled: boolean
   /** Opt-in user gallery of scheduled Pelican HTML results (sidebar「鹈鹕测智」). */
   pelican_showcase_enabled?: boolean
@@ -426,6 +431,7 @@ export interface PublicDisplay {
 
 export interface AnnouncementTargeting {
   public?: PublicDisplay
+  include_subsites?: boolean
   any_of?: AnnouncementConditionGroup[]
 }
 
@@ -735,6 +741,8 @@ export interface AdminGroup extends Group {
   free_openai_ultrafast: boolean
   // 仅允许流式请求（管理端请求策略，用户侧分组不返回）
   stream_only: boolean
+  // 对客户开放的接口；空 = 全部
+  api_formats?: string[]
   codex_cli_only?: boolean
   block_subagents?: boolean
   model_pricing: import('@/api/admin/channels').ChannelModelPricing[]
@@ -873,6 +881,7 @@ export interface ApiKey {
   current_concurrency: number
   concurrency_limit: number // 0 = no additional key limit
   group?: Group
+  usage_discount?: { rate: number; ends_at: string } | null
   rate_limit_5h: number
   rate_limit_1d: number
   rate_limit_7d: number
@@ -945,7 +954,8 @@ export interface UpdateApiKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
-  reset_rate_limit_usage?: boolean
+  reset_daily_quota?: boolean // Beijing calendar day only
+  reset_rate_limit_usage?: boolean // 5h and 7d only
   group_ids?: number[]
 }
 
@@ -970,6 +980,7 @@ export interface CreateGroupRequest {
   free_openai_fast?: boolean
   free_openai_ultrafast?: boolean
   stream_only?: boolean
+  api_formats?: string[]
   codex_cli_only?: boolean
   block_subagents?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
@@ -1048,6 +1059,7 @@ export interface UpdateGroupRequest {
   free_openai_fast?: boolean
   free_openai_ultrafast?: boolean
   stream_only?: boolean
+  api_formats?: string[]
   codex_cli_only?: boolean
   block_subagents?: boolean
   model_pricing?: import('@/api/admin/channels').ChannelModelPricing[]
@@ -1114,7 +1126,19 @@ export type KnownAccountPlatform = 'anthropic' | 'openai' | 'gemini' | 'antigrav
 export type AccountPlatform = KnownAccountPlatform | (string & {})
 export type AccountType = 'gateway' | 'oauth' | 'setup-token' | 'apikey' | 'upstream' | 'bedrock' | 'service_account'
 export type OAuthAddMethod = 'oauth' | 'setup-token'
-export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h'
+export type ProxyProtocol = 'http' | 'https' | 'socks5' | 'socks5h' | 'ipv6'
+
+export interface NativeIpv6Status {
+  configured: boolean
+  available: boolean
+  prefix: string
+  interface: string
+  ready: number
+  pending: number
+  error?: string
+  auto_assign: boolean
+  static_pool_platform?: string
+}
 
 // Claude Model type (returned by /v1/models and account models API)
 export interface ClaudeModel {
@@ -1597,6 +1621,18 @@ export interface GrokModelDiagnostics {
 }
 
 export interface Account {
+  declared_rate?: number
+  rate_version?: number
+  supply_allow_distillation_group?: boolean
+  supply_forbid_distillation?: boolean
+  supply_forbid_coding_annotation?: boolean
+  review_status?: string
+  supplier_rate_accepted?: boolean
+  applicable_rate?: number | null
+  pricing_status?: string
+  rate_source?: string
+  product_name?: string | null
+  supplier_rate_previous?: number | null
   stream_only: boolean
   moderation_scope_eligible?: boolean
   upstream_channel_binding?: import('@/api/admin/upstreamChannels').ChannelBinding
@@ -1636,6 +1672,7 @@ export interface Account {
     upstream_billing_rate_sync_enabled?: boolean
     upstream_billing_probe?: UpstreamBillingProbeSnapshot
     upstream_usage_probe?: UpstreamUsageProbeSnapshot
+    provider_hold?: { provider_id: number; reason: string; held_at: string }
     codex_reset_credit_snapshot?: {
       available_count?: number
       credits?: { expires_at?: string }[]
@@ -1951,7 +1988,7 @@ export interface CodexUsageSnapshot {
 
 export type OpenAICompactMode = 'auto' | 'force_on' | 'force_off'
 export type OpenAIResponsesMode = 'auto' | 'force_responses' | 'force_chat_completions' | 'follow_inbound'
-export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'videos'
+export type OpenAIEndpointCapability = 'chat_completions' | 'embeddings' | 'seedance' | 'videos' | `custom:${string}`
 
 export interface OpenAICompactState {
   openai_compact_mode?: OpenAICompactMode
@@ -2254,6 +2291,28 @@ export interface CustomerCostDetails {
   multiplier: number
 }
 
+export interface UsageTransportTiming {
+  version: number
+  edge_to_origin_ms?: number | null
+  client_rtt_ms?: number | null
+  client_body_read_ms?: number | null
+  site_dispatch_ms?: number | null
+  site_to_client_ms?: number | null
+  request_bytes?: number | null
+  response_bytes?: number | null
+  upstream_host?: string | null
+  upstream_transport?: 'http' | 'websocket' | string | null
+  upstream_attempts?: number | null
+  upstream_reused?: boolean | null
+  upstream_connect_ms?: number | null
+  upstream_dns_ms?: number | null
+  upstream_tcp_ms?: number | null
+  upstream_tls_ms?: number | null
+  upstream_write_ms?: number | null
+  upstream_ttfb_ms?: number | null
+  upstream_duration_ms?: number | null
+}
+
 export interface UsageLog {
   /** Verified matching terminal error; absent means unknown, not success. */
   image_failure_reason?: 'safety_rejected' | 'request_failed'
@@ -2267,8 +2326,11 @@ export interface UsageLog {
   /** Final response model; only present for user rows when the channel enables expose_response_model. */
   response_model?: string | null
   service_tier?: string | null
+  /** Names of the price rules that set this charge. */
+  price_rules?: string
   reasoning_effort?: string | null
   inbound_endpoint?: string | null
+  inbound_host?: string | null
   upstream_endpoint?: string | null
 
   group_id: number | null
@@ -2290,6 +2352,7 @@ export interface UsageLog {
   total_cost: number
   actual_cost: number
   rate_multiplier: number
+  discount_original_rate?: number | null
   long_context_billing_applied: boolean
   billing_type: number
 
@@ -2382,6 +2445,8 @@ export interface AdminUsageLog extends UsageLog {
   account_rate_multiplier?: number | null
   // 自定义定价规则计算的账号统计费用（nil 时使用 total_cost * multiplier）
   account_stats_cost?: number | null
+  // 客户端↔站点↔上游分段传输耗时与上游主机（仅管理员可见）
+  transport_timing?: UsageTransportTiming | null
 
   // 渠道 ID 和计费等级（仅管理员可见）
   channel_id?: number | null
@@ -2641,6 +2706,7 @@ export interface ObserverSetupOptions {
 }
 
 export interface UpdateUserRequest {
+  supplier?: boolean
   /** Optional operation reason recorded by the admin audit middleware, not user notes. */
   reason?: string
   email?: string
@@ -3065,6 +3131,11 @@ export interface QualityPolicy {
   retest_rest_minutes?: number
   auto_restore: boolean
   bps?: QualityBPSPolicy
+  // Strict dual standard (strict quality patrol): correct-answer floor and
+  // reasoning-token floor, plus consecutive failed rounds before acting.
+  min_correct?: number
+  min_reasoning_tokens?: number
+  confirm_rounds?: number
 }
 
 export interface QualityRestoreDiagnostic {
@@ -3105,6 +3176,10 @@ export interface PelicanPersonalQuestion {
 
 export interface PelicanTestConfig {
   quality_http_status?: number
+  // Set on plans owned by the strict quality patrol for this group.
+  strict_patrol_group_id?: number
+  // Result-only: reasoning tokens the tested account reported for a sample.
+  reasoning_tokens?: number
   quality_429_streak?: number
   prompt_mode?: 'custom' | 'random'
   pelican_question?: PelicanQuestion

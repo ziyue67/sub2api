@@ -113,6 +113,7 @@ var ProviderSet = wire.NewSet(
 	NewEmailBroadcastRepository,
 	NewUsageLogRepository,
 	NewVideoTaskRepository,
+	NewCustomAPITaskRepository,
 	NewUsageBillingRepository,
 	NewBatchImageRepository,
 	NewImageCreatorRepository,

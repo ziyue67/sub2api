@@ -18,6 +18,8 @@ import (
 )
 
 type Service struct {
+	tickets               TicketProvider
+	archive               chan archiveTask
 	managedSiteBase       string
 	siteAI                SiteAIProvider
 	db                    *sql.DB
@@ -54,6 +56,7 @@ func New(db *sql.DB, encryptor Encryptor, ready bool, invalidate func(context.Co
 	}
 	s := &Service{
 		db:               db,
+		archive:          make(chan archiveTask, 256),
 		encryptor:        encryptor,
 		encryptionReady:  ready,
 		invalidate:       invalidate,
@@ -70,6 +73,8 @@ func New(db *sql.DB, encryptor Encryptor, ready bool, invalidate func(context.Co
 func (s *Service) Start() {
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
+	s.wg.Go(func() { s.runArchive(ctx) })
+	s.wg.Go(func() { s.runArchiveCleanup(ctx) })
 	s.workersEnabled.Store(false)
 	s.wg.Go(func() { s.watchWorkerConfig(ctx) })
 	s.startQueueWorker(ctx, 200*time.Millisecond, s.runModeration)
@@ -140,13 +145,14 @@ func (s *Service) Stop() {
 	s.http.CloseIdleConnections()
 }
 func (s *Service) maintenance(ctx context.Context) {
+	_, _ = s.db.ExecContext(ctx, `DELETE FROM qq_bot_pending_tickets WHERE expires_at<=NOW()`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM qq_bot_pending_image_plans WHERE expires_at<NOW() OR EXISTS(SELECT 1 FROM qq_bot_jobs j WHERE j.id=job_id AND j.status NOT IN ('running','completed'))`)
 	s.maintainModeration(ctx)
 	s.maintainSpamReports(ctx)
 	// An interrupted model request may already have cost money. Preserve its
 	// status for inspection and never replay it after a process crash.
-	_, _ = s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='interrupted',error='处理进程中断，未自动重试；请检查调用用量',finished_at=NOW(),payload='{}' WHERE status='running' AND started_at<NOW()-INTERVAL '10 minutes'`)
-	_, _ = s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='expired',error='排队超过回复时限，请重新发送',finished_at=NOW(),payload='{}' WHERE status='queued' AND created_at<NOW()-INTERVAL '5 minutes' AND event_type IN ('GROUP_AT_MESSAGE_CREATE','GROUP_MESSAGE_CREATE','INTERACTION_CREATE')`)
+	_, _ = s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='interrupted',error='处理进程中断，未自动重试；请检查调用用量',finished_at=NOW(),payload=`+finishedJobPayload+` WHERE status='running' AND started_at<NOW()-INTERVAL '10 minutes'`)
+	_, _ = s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET status='expired',error='排队超过回复时限，请重新发送',finished_at=NOW(),payload='{}' WHERE status='queued' AND created_at<NOW()-INTERVAL '5 minutes' AND event_type IN ('GROUP_AT_MESSAGE_CREATE','GROUP_MESSAGE_CREATE','C2C_MESSAGE_CREATE','INTERACTION_CREATE')`)
 	_, _ = s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET result_image=NULL,result_text='',payload='{}',member_nickname='',message_preview='' WHERE created_at<NOW()-INTERVAL '24 hours' AND (result_image IS NOT NULL OR result_text<>'' OR payload<>'{}'::jsonb OR member_nickname<>'' OR message_preview<>'')`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM qq_bot_bind_requests WHERE expires_at<NOW()`)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM qq_bot_email_bind_requests WHERE expires_at<NOW()`)
@@ -171,7 +177,7 @@ func (s *Service) runOne(parent context.Context) {
 	}
 	ctx, cancel := jobContext(parent, j)
 	defer cancel()
-	if (isGroupMessageEvent(j.EventType) || j.EventType == interactionCreate) && checkModelBudget(ctx, minimumModelBudget) != nil {
+	if (isChatMessageEvent(j.EventType) || j.EventType == interactionCreate) && checkModelBudget(ctx, minimumModelBudget) != nil {
 		s.finish(j, "expired", "排队超过回复时限，请重新发送")
 		return
 	}
@@ -210,7 +216,7 @@ func (s *Service) runOne(parent context.Context) {
 		s.finish(j, "failed", "事件格式不正确")
 		return
 	}
-	if !isGroupMessageEvent(j.EventType) && j.EventType != interactionCreate {
+	if !isChatMessageEvent(j.EventType) && j.EventType != interactionCreate {
 		err = s.memberEvent(ctx, c, j, e)
 		if err != nil {
 			s.finish(j, "failed", "群成员事件处理失败")
@@ -243,7 +249,9 @@ func (s *Service) runOne(parent context.Context) {
 		e.Content = cmd
 		e.Author.MemberID = j.MemberID
 	}
-	if j.Kind == "ambient_chat" {
+	if j.EventType == directMessageCreate {
+		err = s.directMessage(ctx, c, &j, e)
+	} else if j.Kind == "ambient_chat" {
 		err = s.autonomousMessage(ctx, c, &j, e)
 	} else {
 		err = s.message(ctx, c, &j, e)
@@ -256,7 +264,10 @@ func (s *Service) runOne(parent context.Context) {
 		if j.Error != "" {
 			status = "failed"
 		}
-		if errors.Is(err, errReplyWindow) || errors.Is(err, context.DeadlineExceeded) {
+		// A chat HTTP deadline can expire while the QQ reply window is still open.
+		var failure *requestFailure
+		attemptTimeout := j.Kind == "chat" && j.Error != "" && ctx.Err() == nil && errors.As(err, &failure)
+		if errors.Is(err, errReplyWindow) || (errors.Is(err, context.DeadlineExceeded) && !attemptTimeout) {
 			status = "expired"
 		}
 		s.finish(j, status, err.Error())
@@ -271,7 +282,7 @@ func (s *Service) runOne(parent context.Context) {
 func (s *Service) finish(j Job, status, detail string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	if _, err := s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET status=$2,error=$3,finished_at=NOW(),payload='{}' WHERE id=$1`, j.ID, status, limitText(detail, 250)); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE qq_bot_jobs SET status=$2,error=$3,finished_at=NOW(),payload=`+finishedJobPayload+` WHERE id=$1`, j.ID, status, limitText(detail, 250)); err != nil {
 		logMembershipEvent(ctx, j, nil, "finish", "failed", "job_status_write_failed")
 	}
 }
@@ -479,6 +490,9 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 	if err != nil {
 		return err
 	}
+	if handled, err := s.handleTicket(ctx, c, j, e, ref); handled || err != nil {
+		return err
+	}
 	named := j.TriggerReason == "name" && c.autonomousGroup(j.GroupID) && botNameCall(c.Autonomous, e)
 	addressed := j.EventType == groupAtMessageCreate
 	if j.EventType == groupMessageCreate && !named && !unmentionedGroupCommand(e, c.CustomCommands...) {
@@ -515,7 +529,15 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 		cmd = naturalAccountCommand(e.Content)
 	}
 	if strings.TrimSpace(mentionPrefix.ReplaceAllString(strings.TrimSpace(e.Content), "")) == "" && !hasImages && parts == "" && e.referenceID() == "" {
+		if c.groupPolicy(j.GroupID).DisableHelp {
+			j.Status = "skipped"
+			return nil
+		}
 		cmd = "帮助"
+	}
+	if cmd == "帮助" && c.groupPolicy(j.GroupID).DisableHelp {
+		j.Status = "skipped"
+		return nil
 	}
 	if arg != "" {
 		switch cmd {
@@ -565,7 +587,7 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 		var balance float64
 		err := s.db.QueryRowContext(ctx, `SELECT u.balance FROM qq_bot_bindings b JOIN users u ON u.id=b.user_id WHERE b.app_id=$1 AND b.member_id=$2 AND u.deleted_at IS NULL AND u.status='active'`, c.AppID, j.MemberID).Scan(&balance)
 		if errors.Is(err, sql.ErrNoRows) {
-			text = bindFirst
+			text = bindFirst(c)
 		} else if err != nil {
 			text = "账户信息查询失败，请稍后重试。"
 		} else {
@@ -591,16 +613,8 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 		}
 		return s.sendCommandPage(ctx, c, *j, cmd, text, arg)
 	case "抽奖":
-		count, ok := lotteryDrawCount(arg)
-		if !ok {
-			return s.send(ctx, c, *j, lotteryDrawUsage, nil, 1)
-		}
 		var err error
-		if count == 1 {
-			text, err = s.drawLottery(ctx, c, *j)
-		} else {
-			text, err = s.drawLotteryCount(ctx, c, *j, count)
-		}
+		text, err = s.drawLotteryCommand(ctx, c, *j, arg)
 		if err != nil {
 			text = "抽奖处理异常，请发送 抽奖次数 查询剩余次数。"
 		}
@@ -630,16 +644,17 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 			text = "用法：今日排行榜"
 			break
 		}
-		var err error
-		text, err = s.todayRankings(ctx, c, time.Now())
+		board, err := s.todayRankings(ctx, c, time.Now())
 		if err != nil {
 			text = "排行榜查询失败，请稍后重试。"
+		} else {
+			return s.sendRanking(ctx, c, *j, seq, board)
 		}
 	case "渠道状态":
 		return s.sendChannelStatus(ctx, c, *j, arg)
 	case "绑定":
 		if arg == "" {
-			text = "用法：绑定 邮箱或绑定码"
+			text = bindFirst(c)
 			break
 		}
 		var bound bool
@@ -759,7 +774,7 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 					pending, err = s.pendingImagePlan(ctx, c, *j)
 				}
 				messages = withPendingImagePlan(messages, pending)
-				messages = append(messages, groupUserMessage(c, e, input))
+				messages = appendCurrentMessage(messages, groupUserMessage(c, e, input))
 				j.ShareHistory = shareableGroupEvent(e, ref, c.CustomCommands...)
 				var turn chatTurnResult
 				turnConfig := c
@@ -772,7 +787,7 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 					if err == nil && followup != nil {
 						turn.SiteQuery = followup
 					} else if err == nil {
-						turn, err = s.siteChatTurn(ctx, turnConfig, messages)
+						turn, err = s.siteChatQuestion(ctx, turnConfig, messages, prompt)
 					}
 				}
 				if err == nil && turn.SiteQuery != nil {
@@ -875,7 +890,7 @@ func (s *Service) message(ctx context.Context, c Config, j *Job, e Event) error 
 		}
 		return s.send(ctx, c, *j, text, img, seq+1)
 	}
-	chunks := splitReply(normalizeReplyLineBreaks(text), 5-seq+1)
+	chunks := splitReply(formatReplyText(j.Kind, text), 5-seq+1)
 	for _, chunk := range chunks {
 		if err := s.sendFormatted(ctx, c, *j, chunk, nil, seq); err != nil {
 			return err

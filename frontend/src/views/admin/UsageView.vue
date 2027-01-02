@@ -147,6 +147,7 @@
           <UsageTable
             :notice-user-id="props.observerMode ? undefined : authStore.user?.id"
             flat
+            :clickable-rows="!props.observerMode"
             :data="usageLogs"
             :loading="loading"
             :columns="visibleColumns"
@@ -157,6 +158,7 @@
             :cache-rate-audience="props.observerMode ? 'user' : 'admin'"
             @sort="handleSort"
             @userClick="handleUserClick"
+            @rowClick="openUsageDetail"
             @ipGeoBatchFailed="handleIpGeoBatchFailed"
           />
           <Pagination
@@ -220,6 +222,14 @@
     :hide-actions="true"
     @close="showBalanceHistoryModal = false; balanceHistoryUser = null"
   />
+  <!-- Usage detail modal triggered by clicking a usage log row -->
+  <UsageDetailModal
+    v-if="!props.observerMode"
+    :show="usageDetailVisible"
+    :record="selectedUsageLog"
+    :show-account-billing="true"
+    @close="closeUsageDetail"
+  />
 </template>
 
 <script setup lang="ts">
@@ -243,6 +253,7 @@ import { resolveUsageStatsWindow, type UsageRateWindow, type UsageTrendRateConte
 import AppLayout from '@/components/layout/AppLayout.vue'; import Pagination from '@/components/common/Pagination.vue'; import Select from '@/components/common/Select.vue'; import DateRangePicker from '@/components/common/DateRangePicker.vue'
 import UsageStatsCards from '@/components/admin/usage/UsageStatsCards.vue'; import UsageFilters from '@/components/admin/usage/UsageFilters.vue'
 import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageExportProgress from '@/components/admin/usage/UsageExportProgress.vue'
+import UsageDetailModal from '@/components/admin/usage/UsageDetailModal.vue'
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
@@ -626,18 +637,22 @@ const applyFilters = () => {
   reportLinkFilters.value = {}
   refreshRollingRange()
   pagination.page = 1
-  if (activeTab.value === 'errors') { errPage.value = 1; void loadAdminErrors(); return }
   invalidateModelStatsCache()
   loadLogs()
   loadStats()
   loadModelStats(modelDistributionSource.value, true)
   loadChartData()
   errPage.value = 1
-  errRequestSeq++
-  errLoading.value = false
-  errRows.value = []
-  errInsights.value = null
-  errTotal.value = 0
+  if (activeTab.value === 'errors') {
+    loadAdminErrors()
+  } else {
+    // A pending response must not repopulate the hidden tab under new filters.
+    errReqSeq++
+    errLoading.value = false
+    errRows.value = []
+    errInsights.value = null
+    errTotal.value = 0
+  }
 }
 // Drill down from the per-user token ranking: scope the whole usage view to
 // that user and jump to the usage-detail tab so the drill-down is visible.
@@ -728,7 +743,8 @@ const exportToExcel = async () => {
       'Cache Write 5m Tokens', 'Cache Write 1h Tokens',
       ...(!props.observerMode ? [t('usage.cacheBillingStatus'), 'Upstream 5m Tokens', 'Upstream 1h Tokens', t('usage.cacheBillingOriginalCost'), t('usage.cacheBillingBilledCost'), t('usage.cacheBillingDelta')] : []),
       t('admin.usage.requestId'), t('admin.usage.upstreamRequestId'), t('usage.userAgent'), t('admin.usage.ipAddress'),
-      'Gateway First Flush (ms)', 'Stream Prewarmed'
+      'Gateway First Flush (ms)', 'Stream Prewarmed',
+      t('usage.inboundHost'), t('usage.detail.clientToSiteExport'), t('usage.detail.siteToUpstreamExport')
     ]
     const ws = XLSX.utils.aoa_to_sheet([headers])
     while (true) {
@@ -753,7 +769,12 @@ const exportToExcel = async () => {
         ...(!props.observerMode ? [log.cache_creation_billing?.status ?? '', log.cache_creation_billing?.original_5m_tokens ?? '', log.cache_creation_billing?.original_1h_tokens ?? '', log.cache_creation_billing?.original_creation_cost ?? '', log.cache_creation_billing?.billed_creation_cost ?? '', log.cache_creation_billing?.actual_cost_delta ?? ''] : []),
         log.request_id || '', log.upstream_request_id || '', log.user_agent || '', log.ip_address || '',
         log.queue_timing?.gateway_first_flush_ms ?? '',
-        log.queue_timing?.gateway_first_flush_ms == null ? '' : String(!!log.queue_timing.stream_prewarmed)
+        log.queue_timing?.gateway_first_flush_ms == null ? '' : String(!!log.queue_timing.stream_prewarmed),
+        log.inbound_host || '',
+        log.transport_timing && (log.transport_timing.edge_to_origin_ms != null || log.transport_timing.client_body_read_ms != null)
+          ? (log.transport_timing.edge_to_origin_ms ?? 0) + (log.transport_timing.client_body_read_ms ?? 0)
+          : '',
+        log.transport_timing?.upstream_duration_ms ?? ''
       ])
       if (rows.length) {
         XLSX.utils.sheet_add_aoa(ws, rows, { origin: -1 })
@@ -766,7 +787,19 @@ const exportToExcel = async () => {
     if(!c.signal.aborted) {
       const wb = XLSX.utils.book_new()
       XLSX.utils.book_append_sheet(wb, ws, 'Usage')
-      saveAs(new Blob([XLSX.write(wb, { bookType: 'xlsx', type: 'array' })], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), `usage_${exportParams.start_date}_to_${exportParams.end_date}.xlsx`)
+      // Use `type: 'buffer'` with ZIP compression so SheetJS returns a Uint8Array
+      // directly in browsers without routing through an intermediate binary string array.
+      const workbookBytes = XLSX.write(wb, {
+        bookType: 'xlsx',
+        type: 'buffer',
+        compression: true
+      })
+      saveAs(
+        new Blob([workbookBytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        }),
+        `usage_${exportParams.start_date}_to_${exportParams.end_date}.xlsx`
+      )
       appStore.showSuccess(t('usage.exportSuccess'))
     }
   } catch (error) { console.error('Failed to export:', error); appStore.showError('Export Failed') }
@@ -789,6 +822,7 @@ const allColumns = computed(() => [
   { key: 'account', label: t('admin.usage.account'), sortable: false },
   { key: 'model', label: t('usage.model'), sortable: true },
   { key: 'reasoning_effort', label: t('usage.reasoningEffort'), sortable: false },
+  { key: 'inbound_host', label: t('usage.inboundHost'), sortable: false },
   { key: 'endpoint', label: t('usage.endpoint'), sortable: false },
   { key: 'group', label: t('admin.usage.group'), sortable: false },
   { key: 'stream', label: t('usage.type'), sortable: false },
@@ -960,6 +994,7 @@ const switchTab = (tab: DetailTab) => {
 }
 
 // Error tab state
+let errReqSeq = 0
 const errRows = ref<OpsErrorLog[]>([])
 const errInsights = ref<OpsErrorInsights | null>(null)
 const errFailed = ref(false)
@@ -981,10 +1016,9 @@ const toRFC3339 = (value: string | undefined, endExclusive = false): string | un
   return date.toISOString()
 }
 
-let errRequestSeq = 0
 const loadAdminErrors = async () => {
   if (!canViewErrors.value) return
-  const seq = ++errRequestSeq
+  const seq = ++errReqSeq
   errLoading.value = true
   errFailed.value = false
   errInsights.value = null
@@ -1010,19 +1044,19 @@ const loadAdminErrors = async () => {
       sort_by: errSortBy.value,
       sort_order: errSortOrder.value,
     })
-    if (seq !== errRequestSeq) return
+    if (seq !== errReqSeq) return
     errInsights.value = 'insights' in resp ? (resp.insights as OpsErrorInsights | undefined) ?? null : null
     errRows.value = resp.items
     errTotal.value = resp.total
   } catch (error) {
-    if (seq !== errRequestSeq) return
+    if (seq !== errReqSeq) return
     errRows.value = []
     errTotal.value = 0
     errFailed.value = true
     console.error('Failed to load admin errors:', error)
     appStore.showError(t('usage.errors.failedToLoad'))
   } finally {
-    if (seq === errRequestSeq) errLoading.value = false
+    if (seq === errReqSeq) errLoading.value = false
   }
 }
 
@@ -1035,6 +1069,17 @@ const onErrSort = (sortBy: string, sortOrder: 'asc' | 'desc') => {
 const onErrPage = (p: number) => { errPage.value = p; loadAdminErrors() }
 const onErrPageSize = (s: number) => { errPageSize.value = s; errPage.value = 1; loadAdminErrors() }
 const openError = (id: number) => { selectedErrorId.value = id; showErrorModal.value = true }
+const usageDetailVisible = ref(false)
+const selectedUsageLog = ref<AdminUsageLog | null>(null)
+const openUsageDetail = (row: AdminUsageLog) => {
+  if (props.observerMode) return
+  selectedUsageLog.value = row
+  usageDetailVisible.value = true
+}
+const closeUsageDetail = () => {
+  usageDetailVisible.value = false
+  selectedUsageLog.value = null
+}
 
 const showColumnDropdown = ref(false)
 const columnDropdownRef = ref<HTMLElement | null>(null)
@@ -1060,6 +1105,7 @@ onMounted(() => {
   document.addEventListener('click', handleColumnClickOutside)
 })
 onUnmounted(() => {
+  errReqSeq++
   abortController?.abort()
   exportAbortController?.abort()
   if (chartLoadTimer !== undefined) window.clearTimeout(chartLoadTimer)

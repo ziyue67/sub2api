@@ -54,6 +54,7 @@ func TestPriorityHistoryRefreshFailureRetainsRecentEvidence(t *testing.T) {
 
 func TestPrioritySnapshotUsesSharedPerformanceWithoutMovingSelectionTime(t *testing.T) {
 	c := DefaultPrioritySchedulingConfig()
+	c.PerformanceScope = PriorityPerformanceAccount
 	c.Enabled = true
 	signal := withAccountPerformanceFixture(PrioritySchedulingSignal{Samples: 9, P90TTFTMs: 100, QualitySamples: 9, QualityPassed: 9})
 	percent := 25.0
@@ -96,7 +97,7 @@ func TestPrioritySnapshotRefreshesWithoutAnotherSelection(t *testing.T) {
 func TestPriorityExplorationCanFinishPartialEvidence(t *testing.T) {
 	c := DefaultPrioritySchedulingConfig()
 	c.Enabled = true
-	r := &priorityReaderStub{signal: map[int64]PrioritySchedulingSignal{1: withAccountPerformanceFixture(PrioritySchedulingSignal{Samples: 6, P90TTFTMs: 100, ProfitSamples: 2, QualitySamples: 6, QualityPassed: 6})}}
+	r := &priorityReaderStub{signal: map[int64]PrioritySchedulingSignal{1: withAccountPerformanceFixture(PrioritySchedulingSignal{Samples: 2, P90TTFTMs: 100, ProfitSamples: 6, Revenue: 10, BaseCost: 1, QualitySamples: 6, QualityPassed: 6})}}
 	g := priorityGateway(c, r)
 	scheduler := &defaultOpenAIAccountScheduler{service: g}
 	req := OpenAIAccountScheduleRequest{Platform: PlatformOpenAI, RequestedModel: "test", UseUpstreamTokenCost: true}
@@ -105,7 +106,7 @@ func TestPriorityExplorationCanFinishPartialEvidence(t *testing.T) {
 	require.Eventually(t, func() bool { _, ready := g.prioritySignals(req, c, pool); return ready }, time.Second, time.Millisecond)
 	plan := openAIAccountLoadPlan{candidates: pool, topK: 1}
 	scheduler.applyPriorityScheduling(req, &plan)
-	require.True(t, plan.candidates[0].priorityExploration, "one sufficient metric cannot strand the remaining metric")
+	require.True(t, plan.candidates[0].priorityExploration, "sufficient profit evidence must not strand missing performance samples")
 }
 
 func TestPriorityUnknownLoadDoesNotPanic(t *testing.T) {

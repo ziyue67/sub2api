@@ -133,7 +133,7 @@ func ProvideRouter(
 	})
 	lifecycle.onDrain = append(lifecycle.onDrain, manager.Stop)
 	if cfg.RunsBackgroundJobs() && handlers.OpenAIGateway != nil {
-		lifecycle.onDrain = append(lifecycle.onDrain, handlers.OpenAIGateway.StartVideoReconciliation())
+		lifecycle.onDrain = append(lifecycle.onDrain, handlers.OpenAIGateway.StartVideoReconciliation(), handlers.OpenAIGateway.StartCustomTaskChecks())
 	}
 	r.Use(manager.Ingress())
 	// Each node owns its local spool from the retired user traffic recorder.
@@ -180,7 +180,7 @@ func warnAuthProxyMisconfiguration(r *gin.Engine) {
 // ProvideHTTPServer 提供 HTTP 服务器
 func ProvideHTTPServer(cfg *config.Config, router *gin.Engine, lifecycle *Lifecycle) *http.Server {
 	// Normalize gateway paths before Gin routing while preserving the registered middleware chain.
-	httpHandler := middleware2.GatewayPathAliasWithHandler(router, lifecycle.Wrap(router))
+	httpHandler := middleware2.GatewayPathAliasWithHandler(router, lifecycle.Wrap(groupFailoverHandler(router, cfg)))
 	server := &http.Server{
 		Addr:           cfg.Server.Address(),
 		Handler:        httpHandler,

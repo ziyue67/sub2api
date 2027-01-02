@@ -562,6 +562,7 @@ func (s *OpenAIGatewayService) forwardOpenAIWSV2(
 		return nil, err
 	}
 	sendRequest := func(value any) error {
+		value = rewriteUpstreamValue(ctx, account, wsURL, value)
 		if err := validateOpenAIWSRegionalPayload(ctx, value); err != nil {
 			return err
 		}
@@ -1026,6 +1027,10 @@ readLoop:
 			}
 		case "response.incomplete":
 			MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+		default:
+			if IsOpenAIRefusalStreamEvent(eventType, message) {
+				MarkOpenAIUpstreamSafetyEvent(c, http.StatusOK, message, "")
+			}
 		}
 
 		// Missing output alone never permits replay. Only an explicit quota
