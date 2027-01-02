@@ -49,12 +49,7 @@ func TestOpenAIPlaceholderTools(t *testing.T) {
  {"type":"None"},{"type":"function","name":"valid","parameters":{"type":"object","properties":{"type":{"type":"string","default":"None"}}}},
  {"type":null},{"type":"  "},{"type":" NULL "},{"type":"web_search"},{"type":"nOnE"}
  ]}`
-	oauth := &Account{
-		ID: 6101, Platform: PlatformOpenAI, Type: AccountTypeOAuth, Status: StatusActive,
-		Schedulable: true, Concurrency: 1,
-		Credentials: map[string]any{"access_token": "oauth-token", "chatgpt_account_id": "chatgpt-acc"},
-	}
-	for _, account := range []*Account{structuredInputRetryTestAccount(), oauth} {
+	for _, account := range []*Account{structuredInputRetryTestAccount(), newCodexMaxOutputTokensTestOAuthAccount()} {
 		check := func(t *testing.T, body []byte) {
 			t.Helper()
 			require.Equal(t, `["function","web_search"]`, gjson.GetBytes(body, "tools.#.type").Raw)

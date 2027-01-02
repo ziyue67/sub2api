@@ -20,12 +20,13 @@ import (
 
 // Cancel rate limit configuration constants.
 const (
-	rateLimitUnitDay           = "day"
-	rateLimitUnitMinute        = "minute"
-	rateLimitUnitHour          = "hour"
-	rateLimitModeFixed         = "fixed"
-	checkPaidResultAlreadyPaid = "already_paid"
-	checkPaidResultCancelled   = "cancelled"
+	rateLimitUnitDay               = "day"
+	rateLimitUnitMinute            = "minute"
+	rateLimitUnitHour              = "hour"
+	rateLimitModeFixed             = "fixed"
+	checkPaidResultAlreadyPaid     = "already_paid"
+	checkPaidResultPaidUnfulfilled = "paid_unfulfilled"
+	checkPaidResultCancelled       = "cancelled"
 	// checkPaidResultQueryFailed means the upstream status is unknown: the
 	// order may already be paid, so expiry must not close it yet.
 	checkPaidResultQueryFailed = "query_failed"
@@ -131,6 +132,23 @@ func (s *PaymentService) AdminCancelOrder(ctx context.Context, orderID int64) (s
 }
 
 func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, fs, op, ad string) (string, error) {
+	if psStringValue(o.ProviderKey) == "liandong" {
+		now := time.Now().Unix()
+		_, _ = s.entClient.ExecContext(ctx, `UPDATE liandong_tasks SET cancel_req=TRUE,due_sec=$1 WHERE payment_order_id=$2 AND phase IN ('creating','pending')`, now, o.ID)
+		rows, err := s.entClient.QueryContext(ctx, `SELECT phase FROM liandong_tasks WHERE payment_order_id=$1`, o.ID)
+		if err != nil {
+			return "", err
+		}
+		var phase string
+		found := rows.Next() && rows.Scan(&phase) == nil
+		_ = rows.Close()
+		if found && (phase == "paid" || phase == "redeemed") {
+			return checkPaidResultAlreadyPaid, nil
+		}
+		if found && phase != "closed" {
+			return "", infraerrors.Conflict("PAYMENT_NOT_CANCELLABLE", "正在向微信收银台核对支付结果，请稍后刷新")
+		}
+	}
 	if o.PaymentTradeNo != "" || o.PaymentType != "" {
 		embedded := psStringValue(o.ProviderKey) == payment.TypeBEpusdt &&
 			psSnapshotStringValue(o.ProviderSnapshot["collection_mode"]) == "embedded"
@@ -157,7 +175,7 @@ func (s *PaymentService) cancelCore(ctx context.Context, o *dbent.PaymentOrder, 
 			}
 		} else {
 			switch s.checkPaid(ctx, o) {
-			case checkPaidResultAlreadyPaid:
+			case checkPaidResultAlreadyPaid, checkPaidResultPaidUnfulfilled:
 				return checkPaidResultAlreadyPaid, nil
 			case checkPaidResultQueryFailed:
 				if fs == OrderStatusExpired && time.Since(o.ExpiresAt) < paymentExpiryQueryRetryWindow {
@@ -274,7 +292,7 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 			resp = retriedResp
 		}
 		notificationTradeNo := o.PaymentTradeNo
-		isEasyPay := payment.GetBasePaymentType(prov.ProviderKey()) == payment.TypeEasyPay
+		requiresVerifiedFulfillment := payment.GetBasePaymentType(prov.ProviderKey()) == payment.TypeEasyPay || prov.ProviderKey() == payment.TypeQufu
 		if upstreamTradeNo := strings.TrimSpace(resp.TradeNo); paymentOrderShouldPersistUpstreamTradeNo(queryRef, upstreamTradeNo, notificationTradeNo) {
 			// Persist upstream tradeNo atomically inside toPaid/confirmCouponOrder only
 			// after amount, metadata, and recovery-window checks pass. Updating the row
@@ -283,14 +301,14 @@ func (s *PaymentService) checkPaidWithOptions(ctx context.Context, o *dbent.Paym
 		}
 		if err := s.processVerifiedPaymentNotification(ctx, &payment.PaymentNotification{TradeNo: notificationTradeNo, OrderID: o.OutTradeNo, Amount: resp.Amount, Status: payment.ProviderStatusSuccess, Metadata: resp.Metadata}, prov.ProviderKey()); err != nil {
 			slog.Error("fulfillment failed during checkPaid", "orderID", o.ID, "error", err)
-			if isEasyPay || prov.ProviderKey() == payment.TypeBinancePay || prov.ProviderKey() == payment.TypeOKXPay {
-				// Invalid identity/amount and failed local persistence must remain
-				// eligible for reconciliation, never count as a recovered payment.
+			if requiresVerifiedFulfillment || prov.ProviderKey() == payment.TypeBinancePay || prov.ProviderKey() == payment.TypeOKXPay {
 				return ""
 			}
-			// Still return already_paid — order was paid, fulfillment can be retried
+			// Upstream confirmed payment so callers must not cancel or expire the order,
+			// while reconciliation must not count an unfulfilled order as recovered.
+			return checkPaidResultPaidUnfulfilled
 		}
-		if isEasyPay {
+		if requiresVerifiedFulfillment {
 			current, loadErr := s.entClient.PaymentOrder.Get(ctx, o.ID)
 			if loadErr != nil || current.PaidAt == nil || (current.Status != OrderStatusPaid && current.Status != OrderStatusRecharging && current.Status != OrderStatusCompleted) {
 				return ""
@@ -348,7 +366,7 @@ func paymentOrderQueryReference(order *dbent.PaymentOrder, prov payment.Provider
 	}
 
 	switch payment.GetBasePaymentType(providerKey) {
-	case payment.TypeAlipay, payment.TypeEasyPay, payment.TypeWxpay:
+	case payment.TypeAlipay, payment.TypeEasyPay, payment.TypeWxpay, payment.TypeQufu:
 		return strings.TrimSpace(order.OutTradeNo)
 	default:
 		if tradeNo := strings.TrimSpace(order.PaymentTradeNo); tradeNo != "" {
@@ -392,7 +410,7 @@ func (s *PaymentService) VerifyOrderByOutTradeNo(ctx context.Context, outTradeNo
 	// Only verify orders that are still pending or recently expired
 	if o.Status == OrderStatusPending || o.Status == OrderStatusExpired || ((psStringValue(o.ProviderKey) == payment.TypeBinancePay || psStringValue(o.ProviderKey) == payment.TypeOKXPay) && o.Status == OrderStatusCancelled) {
 		result := s.reconcilePaid(ctx, o)
-		if result == checkPaidResultAlreadyPaid {
+		if result == checkPaidResultAlreadyPaid || result == checkPaidResultPaidUnfulfilled {
 			// Reload order to get updated status
 			o, err = s.entClient.PaymentOrder.Get(ctx, o.ID)
 			if err != nil {

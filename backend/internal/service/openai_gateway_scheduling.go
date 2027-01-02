@@ -172,6 +172,12 @@ func (s *OpenAIGatewayService) GenerateSessionHash(c *gin.Context, body []byte) 
 	if c == nil {
 		return ""
 	}
+	if c.Request != nil {
+		if scoped := groupFailoverAffinitySessionHash(c.Request.Context()); scoped != "" {
+			c.Set("openai_auth_connection_session_hash", scoped)
+			return scoped
+		}
+	}
 
 	isGrok := isGrokRequestContext(c)
 	sessionID := explicitOpenAIHeaderSessionID(c)
@@ -1904,9 +1910,11 @@ func (s *OpenAIGatewayService) listSchedulableAccounts(ctx context.Context, grou
 		groupID = &primary
 	}
 	if openAICompositePoolActive(ctx) {
-		return s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+		accounts, err := s.listSchedulableAccountsForCompositePool(ctx, groupID, CompositeCandidatePlatformsFromContext(ctx))
+		return withoutAvoidedSites(ctx, accounts), err
 	}
-	return s.listSchedulableAccountsSinglePlatform(ctx, groupID, platform)
+	accounts, err := s.listSchedulableAccountsSinglePlatform(ctx, groupID, platform)
+	return withoutAvoidedSites(ctx, accounts), err
 }
 
 // listSchedulableAccountsForCompositePool 逐候选 platform 读取既有单平台桶并把

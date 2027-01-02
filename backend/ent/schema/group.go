@@ -62,6 +62,10 @@ func (Group) Fields() []ent.Field {
 		field.Float("dynamic_rate_source_multiplier").
 			SchemaType(map[string]string{dialect.Postgres: "decimal(10,4)"}).
 			Default(0),
+		field.Bool("subsite_distributable").Default(false),
+		field.Float("subsite_min_rate_multiplier").
+			Optional().Nillable().
+			SchemaType(map[string]string{dialect.Postgres: "numeric(12,6)"}),
 		// 高峰时段倍率（added by migration 158）
 		field.Bool("peak_rate_enabled").
 			Default(false).
@@ -122,6 +126,10 @@ func (Group) Fields() []ent.Field {
 		field.Bool("image_count_billing").
 			Default(false).
 			Comment("图片生成是否按实际出图张数计费"),
+		field.JSON("api_formats", []string{}).
+			Default([]string{}).
+			SchemaType(map[string]string{dialect.Postgres: "jsonb"}).
+			Comment("对客户开放的接口格式；空数组表示不限制"),
 		field.Bool("image_rate_independent").
 			Default(false).
 			Comment("图片生成是否使用独立倍率；false 表示共享分组有效倍率"),

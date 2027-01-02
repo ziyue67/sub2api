@@ -20,6 +20,7 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/payment"
 	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/servertiming"
+	"github.com/shopspring/decimal"
 )
 
 // ErrOrderNotFound is returned by HandlePaymentNotification when the webhook
@@ -162,14 +163,14 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 		})
 		return fmt.Errorf("invalid paid amount from provider: %v", paid)
 	}
-	amountMatches := math.Abs(paid-o.PayAmount) <= paymentAmountToleranceForCurrency(PaymentOrderCurrency(o))
-	if pk == payment.TypeBEpusdt || pk == payment.TypeBinancePay || pk == payment.TypeOKXPay {
+	amountMatches := !paymentAmountDiffExceedsTolerance(paid, o.PayAmount, PaymentOrderCurrency(o))
+	if pk == payment.TypeBEpusdt || pk == payment.TypeQufu || pk == payment.TypeBinancePay || pk == payment.TypeOKXPay {
 		currency := PaymentOrderCurrency(o)
 		paidMinor, paidErr := payment.AmountToMinorUnit(strconv.FormatFloat(paid, 'f', -1, 64), currency)
 		expectedMinor, expectedErr := payment.AmountToMinorUnit(strconv.FormatFloat(o.PayAmount, 'f', -1, 64), currency)
 		amountMatches = paidErr == nil && expectedErr == nil && paidMinor == expectedMinor
 		if o.PaymentTradeNo != "" && o.PaymentTradeNo != tradeNo {
-			return fmt.Errorf("bepusdt transaction ID mismatch")
+			return fmt.Errorf("%s transaction ID mismatch", pk)
 		}
 	}
 	if !amountMatches {
@@ -195,12 +196,31 @@ func (s *PaymentService) confirmPayment(ctx context.Context, oid int64, tradeNo 
 	return s.toPaid(ctx, o, tradeNo, paid, pk)
 }
 
-func paymentAmountToleranceForCurrency(currency string) float64 {
+func paymentAmountToleranceDecimalForCurrency(currency string) decimal.Decimal {
 	minorUnit := payment.CurrencyMinorUnit(currency)
 	if minorUnit <= 2 {
-		return amountToleranceCNY
+		return decimal.NewFromFloat(amountToleranceCNY)
 	}
-	return math.Pow10(-minorUnit) / 2
+	return decimal.New(5, -int32(minorUnit+1))
+}
+
+func paymentAmountDiffExceedsTolerance(actual, expected float64, currency string) bool {
+	if math.IsNaN(actual) || math.IsInf(actual, 0) || math.IsNaN(expected) || math.IsInf(expected, 0) {
+		return true
+	}
+	return decimal.NewFromFloat(actual).
+		Sub(decimal.NewFromFloat(expected)).
+		Abs().
+		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
+}
+
+func paymentAmountExceedsByMoreThanTolerance(amount, limit float64, currency string) bool {
+	if math.IsNaN(amount) || math.IsInf(amount, 0) || math.IsNaN(limit) || math.IsInf(limit, 0) {
+		return true
+	}
+	return decimal.NewFromFloat(amount).
+		Sub(decimal.NewFromFloat(limit)).
+		GreaterThan(paymentAmountToleranceDecimalForCurrency(currency))
 }
 
 func isValidProviderAmount(amount float64) bool {
@@ -342,6 +362,12 @@ func paymentRecoveryEligibility(ctx context.Context, o *dbent.PaymentOrder, pk s
 		expired = paymentorder.And(paymentorder.StatusEQ(OrderStatusExpired), paymentorder.ExpiresAtGTE(now.Add(-easyPayOrderRecoveryWindow)))
 	}
 	eligible := paymentorder.Or(paymentorder.StatusEQ(OrderStatusPending), paymentorder.StatusEQ(OrderStatusCancelled), expired)
+	if pk == payment.TypeQufu {
+		// The gateway cannot close an unpaid order. Match the original-instance
+		// protection window without letting unrelated updates extend recovery.
+		expired = paymentorder.And(paymentorder.StatusEQ(OrderStatusExpired), paymentorder.ExpiresAtGTE(now.Add(-qufuOrderRecoveryWindow)))
+		eligible = paymentorder.Or(paymentorder.StatusEQ(OrderStatusPending), expired)
+	}
 	if payment.GetBasePaymentType(pk) == payment.TypeEasyPay {
 		eligible = paymentorder.And(eligible, paymentorder.ExpiresAtGTE(now.Add(-easyPayOrderRecoveryWindow)))
 		if background, _ := ctx.Value(easyPayBackgroundRecoveryKey{}).(bool); background {
@@ -360,6 +386,23 @@ func (s *PaymentService) alreadyProcessed(ctx context.Context, o *dbent.PaymentO
 			return nil
 		}
 		return fmt.Errorf("reload payment order %d: %w", o.ID, err)
+	}
+	// Inspect the reloaded state: cancellation can race a verified callback.
+	if (cur.Status == OrderStatusCancelled || cur.Status == OrderStatusExpired) &&
+		expectedNotificationProviderKeyForOrder(s.registry, cur, "") == payment.TypeQufu {
+		action := "PAYMENT_STATE_REJECTED"
+		reason := "Wanfubao payment requires manual reconciliation for the current order status"
+		if cur.Status == OrderStatusExpired {
+			action = "PAYMENT_AFTER_EXPIRY"
+			reason = "Wanfubao recovery deadline elapsed; manual reconciliation required"
+		}
+		s.writeAuditLog(ctx, cur.ID, action, payment.TypeQufu, map[string]any{
+			"status":         cur.Status,
+			"expiresAt":      cur.ExpiresAt,
+			"recovery_until": cur.ExpiresAt.Add(qufuOrderRecoveryWindow),
+			"reason":         reason,
+		})
+		return errors.New(reason)
 	}
 	switch cur.Status {
 	case OrderStatusCompleted, OrderStatusRefunded:

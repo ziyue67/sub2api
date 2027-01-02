@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -264,6 +265,15 @@ func (s *PaymentService) QuoteCoupon(ctx context.Context, uid, id int64, amount 
 	if !cfg.Enabled {
 		return nil, infraerrors.Forbidden("PAYMENT_DISABLED", "payment system is disabled")
 	}
+	if strings.EqualFold(strings.TrimSpace(method), "liandong") {
+		c, err := coupon.ReadOwned(ctx, s.entClient, id, uid, false)
+		if err != nil {
+			return nil, err
+		}
+		feeConfig := *cfg
+		feeConfig.RechargeFeeRate = 0
+		return couponRechargeQuote(c, &feeConfig, amount, "CNY")
+	}
 	req := CreateOrderRequest{UserID: uid, Amount: amount, PaymentType: NormalizeVisibleMethod(method), OrderType: payment.OrderTypeBalance}
 	if _, err = s.validateOrderInput(ctx, req, cfg); err != nil {
 		return nil, err
@@ -276,7 +286,11 @@ func (s *PaymentService) QuoteCoupon(ctx context.Context, uid, id int64, amount 
 	if err != nil {
 		return nil, err
 	}
-	return couponRechargeQuote(c, cfg, amount, currency)
+	feeConfig := *cfg
+	if cfg.waivesRechargeFee(req) {
+		feeConfig.RechargeFeeRate = 0
+	}
+	return couponRechargeQuote(c, &feeConfig, amount, currency)
 }
 func (s *PaymentService) reserveOrderCoupon(ctx context.Context, tx *dbent.Tx, req CreateOrderRequest, o *dbent.PaymentOrder, cfg *PaymentConfig) error {
 	if req.CouponID == 0 {

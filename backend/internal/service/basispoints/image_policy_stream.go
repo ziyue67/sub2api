@@ -14,7 +14,7 @@ func WithCompactedWindow(ctx context.Context, upstream io.ReadCloser, window []a
 	go func() {
 		defer func() { _ = upstream.Close() }()
 		stop := context.AfterFunc(ctx, func() {
-			// Report cancellation before closing upstream can wake the reader with io.ErrClosedPipe.
+			// Publish cancellation before closing upstream can unblock readEvents with a pipe error.
 			_ = writer.CloseWithError(ctx.Err())
 			_ = upstream.Close()
 		})

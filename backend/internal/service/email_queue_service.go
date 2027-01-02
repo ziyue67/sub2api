@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/emailguard"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 )
 
@@ -19,18 +20,23 @@ const (
 
 // EmailTask 邮件发送任务
 type EmailTask struct {
-	invitation   *teamInviteJob
-	Email        string
-	SiteName     string
-	TaskType     string
-	registration func(context.Context) error
-	ResetURL     string // Only used for password_reset task type
-	Locale       string // Optional Accept-Language locale hint
+	registration    func(context.Context) error
+	verificationKey string
+	pending         *emailguard.Reservation
+	prepareReset    func(context.Context) (passwordResetDelivery, bool)
+	invitation      *teamInviteJob
+	Email           string
+	SiteName        string
+	TaskType        string
+	site            *Subsite
+	Locale          string // Optional Accept-Language locale hint
 }
 
 // EmailQueueService 异步邮件队列服务
 type EmailQueueService struct {
 	emailService *EmailService
+	slotMu       sync.Mutex
+	preparing    int
 	taskChan     chan EmailTask
 	wg           sync.WaitGroup
 	stopChan     chan struct{}
@@ -85,6 +91,15 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
+	if task.pending != nil {
+		if err := task.pending.Claim(ctx); err != nil {
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d skipped unconfirmed or expired task", workerID)
+			return
+		}
+	}
+	if task.site != nil {
+		ctx = WithSubsiteTenant(ctx, task.site)
+	}
 	switch task.TaskType {
 	case TaskTypeRegistration:
 		if err := task.registration(ctx); err != nil {
@@ -95,66 +110,92 @@ func (s *EmailQueueService) processTask(workerID int, task EmailTask) {
 			job.run(ctx, s.emailService)
 		}
 	case TaskTypeVerifyCode:
-		if err := s.emailService.SendVerifyCode(ctx, task.Email, task.SiteName, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code to %s: %v", workerID, task.Email, err)
-		} else {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent verify code to %s", workerID, task.Email)
+		if err := s.emailService.sendReservedVerifyCode(ctx, task.Email, task.verificationKey, task.SiteName, task.Locale); err != nil {
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send verify code", workerID)
 		}
 	case TaskTypePasswordReset:
-		if err := s.emailService.SendPasswordResetEmailWithCooldown(ctx, task.Email, task.SiteName, task.ResetURL, task.Locale); err != nil {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset to %s: %v", workerID, task.Email, err)
-		} else {
-			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d sent password reset to %s", workerID, task.Email)
+		delivery, ok := task.prepareReset(ctx)
+		if !ok {
+			return
+		}
+		if err := s.emailService.sendQueuedPasswordReset(ctx, task.Email, delivery, task.Locale); err != nil {
+			logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d failed to send password reset", workerID)
 		}
 	default:
 		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Worker %d unknown task type: %s", workerID, task.TaskType)
 	}
 }
 
-func (s *EmailQueueService) enqueueRegistration(send func(context.Context) error) error {
-	select {
-	case s.taskChan <- EmailTask{TaskType: TaskTypeRegistration, registration: send}:
-		return nil
-	default:
+// Reserve channel space before charging Redis. All producers, including
+// invitations, use this path. No mutex is held during database or Redis I/O.
+func (s *EmailQueueService) enqueue(task EmailTask, prepare func(*EmailTask) error) error {
+	s.slotMu.Lock()
+	if len(s.taskChan)+s.preparing >= cap(s.taskChan) {
+		s.slotMu.Unlock()
 		return fmt.Errorf("email queue is full")
 	}
+	s.preparing++
+	s.slotMu.Unlock()
+
+	defer func() { s.slotMu.Lock(); s.preparing--; s.slotMu.Unlock() }()
+	if prepare != nil {
+		if err := prepare(&task); err != nil {
+			return err
+		}
+	}
+	s.taskChan <- task
+	return nil
 }
 
-// EnqueueVerifyCode 将验证码发送任务加入队列
-func (s *EmailQueueService) EnqueueVerifyCode(email, siteName string, locale ...string) error {
-	task := EmailTask{
-		Email:    email,
-		SiteName: siteName,
-		TaskType: TaskTypeVerifyCode,
-		Locale:   firstEmailLocale(locale),
-	}
-
-	select {
-	case s.taskChan <- task:
-		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued verify code task for %s", email)
+// Apply the shared signup budget before enqueueing either a code or an
+// existing-account reminder. The worker claims the reservation exactly once.
+func (s *EmailQueueService) enqueueRegistration(ctx context.Context, mail *EmailService, email string, send func(context.Context) error) (int, error) {
+	site, _ := SubsiteTenantFromContext(ctx)
+	task := EmailTask{site: site, TaskType: TaskTypeRegistration, registration: send}
+	var countdown int
+	err := s.enqueue(task, func(t *EmailTask) error {
+		d, err := mail.reserveEmailCode(ctx, emailRegistration, 0, email, true)
+		if err != nil {
+			return err
+		}
+		countdown, t.pending = d.Countdown, d.Pending
 		return nil
-	default:
-		return fmt.Errorf("email queue is full")
-	}
+	})
+	return countdown, err
 }
 
-// EnqueuePasswordReset 将密码重置邮件任务加入队列
-func (s *EmailQueueService) EnqueuePasswordReset(email, siteName, resetURL string, locale ...string) error {
-	task := EmailTask{
-		Email:    email,
-		SiteName: siteName,
-		TaskType: TaskTypePasswordReset,
-		ResetURL: resetURL,
-		Locale:   firstEmailLocale(locale),
-	}
-
-	select {
-	case s.taskChan <- task:
-		logger.LegacyPrintf("service.email_queue", "[EmailQueue] Enqueued password reset task for %s", email)
+func (s *EmailQueueService) enqueueVerifyCode(ctx context.Context, purpose string, userID int64, email, siteName, locale string) (int, error) {
+	var countdown int
+	site, _ := SubsiteTenantFromContext(ctx)
+	task := EmailTask{site: site, TaskType: TaskTypeVerifyCode, Email: email, SiteName: siteName, Locale: locale}
+	err := s.enqueue(task, func(t *EmailTask) error {
+		d, err := s.emailService.reserveEmailCode(ctx, purpose, userID, email, true)
+		if err != nil {
+			return err
+		}
+		countdown, t.pending = d.Countdown, d.Pending
+		t.verificationKey = email
+		if t.pending != nil && purpose == emailTOTP {
+			t.verificationKey = totpVerificationKey(userID, email)
+		}
 		return nil
-	default:
-		return fmt.Errorf("email queue is full")
-	}
+	})
+	return countdown, err
+}
+
+// When protected, decide eligibility in the worker. A syntactically valid
+// request has the same visible budget and queue effects for any account state.
+func (s *EmailQueueService) enqueuePasswordReset(ctx context.Context, email, locale string, prepare func(context.Context) (passwordResetDelivery, bool)) error {
+	site, _ := SubsiteTenantFromContext(ctx)
+	task := EmailTask{site: site, prepareReset: prepare, TaskType: TaskTypePasswordReset, Email: email, Locale: locale}
+	return s.enqueue(task, func(t *EmailTask) error {
+		d, err := s.emailService.reserveEmailCode(ctx, emailRecovery, 0, email, true)
+		if err != nil {
+			return err
+		}
+		t.pending = d.Pending
+		return nil
+	})
 }
 
 // Stop 停止队列服务

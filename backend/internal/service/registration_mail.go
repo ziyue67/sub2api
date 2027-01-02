@@ -22,7 +22,7 @@ func (s *AuthService) sendRegistrationMail(ctx context.Context, email, site, loc
 	existing := err == nil
 	switch {
 	case existing:
-		if user == nil || !strings.EqualFold(user.Email, email) || !s.IsEmailVerifyEnabled(ctx) {
+		if user == nil || !strings.EqualFold(user.Email, email) || !s.IsEmailVerifyEnabled(ctx) || CheckSubsiteUser(ctx, user) != nil {
 			return nil
 		}
 		email = user.Email
@@ -44,9 +44,18 @@ func (s *AuthService) sendRegistrationMail(ctx context.Context, email, site, loc
 		return err
 	}
 	if !existing {
-		return s.emailService.SendVerifyCode(ctx, email, site, locale)
+		// The queue has already reserved and claimed this code's shared budget.
+		return s.emailService.sendReservedVerifyCode(ctx, email, email, site, locale)
 	}
-	subject, body, plain := registrationReminder(site, locale, s.settingService.GetFrontendURL(ctx), s.IsPasswordResetEnabled(ctx))
+	ctx, err = s.emailService.emailContext(ctx, user.ID)
+	if err != nil {
+		return err
+	}
+	base := s.settingService.GetFrontendURL(ctx)
+	if tenant, ok := SubsiteTenantFromContext(ctx); ok {
+		site, base = tenant.SiteName, "https://"+tenant.MatchedDomain
+	}
+	subject, body, plain := registrationReminder(site, locale, base, s.IsPasswordResetEnabled(ctx))
 	return s.emailService.SendEmailAlternative(ctx, email, subject, body, plain)
 }
 

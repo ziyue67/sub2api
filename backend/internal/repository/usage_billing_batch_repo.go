@@ -38,7 +38,7 @@ type usageBillingRequestKey struct {
 //   - 逐条命令的扣费后余额、是否透支、Key 额度是否在该条耗尽、账号额度状态，
 //     由合并语句返回的累加后值按命令顺序推算。
 //
-// 行锁按 user_subscriptions → users → api_keys → accounts 的顺序获取，表内按主键升序，
+// 行锁按 teams → users → user_subscriptions → api_keys → accounts 的顺序获取，表内按主键升序，
 // 与 Apply 的加锁顺序一致。
 //
 // 命令校验失败（混合用户、重复请求键、缺 request_id、非有限金额）时直接返回 error。
@@ -73,10 +73,16 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 	}
 	for i := range cmds {
 		if applied[i] {
+			if err := rejectBoundCustomTaskWithoutHold(ctx, tx, cmds[i]); err != nil {
+				return nil, err
+			}
 			outcomes[i].Result = &service.UsageBillingApplyResult{Applied: true}
 		}
 	}
 
+	if err := lockBatchFunding(ctx, tx, userID, cmds, applied); err != nil {
+		return nil, err
+	}
 	if hasTeamBilling(cmds) {
 		for i, cmd := range cmds {
 			if applied[i] {
@@ -102,9 +108,10 @@ func (r *usageBillingRepository) ApplyBatch(ctx context.Context, cmds []*service
 			return nil, err
 		}
 	}
+	offsets := laterPersonalDebits(cmds, applied)
 	for i, cmd := range cmds {
 		if applied[i] && (cmd.AgentPricing != nil || cmd.TeamID != nil) {
-			if err := insertUsageBillingQuote(ctx, tx, cmd); err != nil {
+			if err := writeUsageBillingQuote(ctx, tx, cmd, false, offsets[i]); err != nil {
 				return nil, err
 			}
 		}
@@ -140,6 +147,9 @@ func validateUsageBillingBatch(cmds []*service.UsageBillingCommand) (int64, erro
 	for i, cmd := range cmds {
 		if cmd == nil {
 			return 0, errUsageBillingBatchNilCommand
+		}
+		if cmd.CustomTaskHoldID != "" {
+			return 0, service.ErrUsageBillingRequestConflict
 		}
 		cmd.Normalize()
 		if cmd.RequestID == "" {
@@ -368,7 +378,7 @@ func applyUsageBillingBatchSubscriptions(ctx context.Context, tx *sql.Tx, cmds [
 		return *cmd.SubscriptionID, cmd.SubscriptionCost, true
 	})
 	for _, id := range ids {
-		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64()); err != nil {
+		if err := incrementUsageBillingSubscription(ctx, tx, id, groups[id].sum.InexactFloat64(), false); err != nil {
 			return err
 		}
 	}
@@ -437,25 +447,10 @@ func applyUsageBillingBatchAPIKeys(ctx context.Context, tx *sql.Tx, cmds []*serv
 }
 
 func applyUsageBillingBatchAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, group *usageBillingAmountGroup, cmds []*service.UsageBillingCommand, outcomes []service.UsageBillingBatchOutcome) error {
-	var quota, used decimal.Decimal
-	err := tx.QueryRowContext(ctx, usageBillingAPIKeyQuotaUpdate+`
-		RETURNING quota, quota_used
-	`, group.sum, apiKeyID, service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted).Scan(&quota, &used)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if !quota.IsPositive() {
-		return nil
-	}
-	running := used.Sub(group.sum)
 	for _, i := range group.indexes {
-		before := running
-		running = running.Add(usageBillingAmount(cmds[i].APIKeyQuotaCost))
-		if running.GreaterThanOrEqual(quota) && before.LessThan(quota) {
-			outcomes[i].Result.APIKeyQuotaExhausted = true
+		cmd := cmds[i]
+		if err := settleCommandQuota(ctx, tx, cmd, outcomes[i].Result); err != nil {
+			return err
 		}
 	}
 	return nil

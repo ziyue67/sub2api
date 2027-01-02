@@ -14,9 +14,10 @@ var ErrConfigConflict = errors.New("此模块已被其他页面更新，请重�
 
 // A module owns exactly these keys. Never merge arbitrary client-supplied fields.
 var configSections = map[string][]string{
-	"connection":   {"enabled", "app_id", "app_secret", "sandbox", "clear_app_secret"},
-	"groups":       {"allowed_groups", "group_policies"},
-	"chat":         {"ai_connection", "site_api_key_id", "site_group_id", "site_owner_id", "chat_disabled", "base_url", "api_key", "chat_model", "chat_protocol", "system_prompt", "max_output_tokens", "history_messages", "clear_api_key"},
+	"tickets":      {"tickets"},
+	"connection":   {"enabled", "app_id", "app_secret", "sandbox", "site_public_url", "clear_app_secret"},
+	"groups":       {"allowed_groups", "group_policies", "archive_enabled", "archive_retention_days"},
+	"chat":         {"ai_connection", "site_api_key_id", "site_group_id", "site_owner_id", "chat_disabled", "base_url", "api_key", "chat_model", "web_search_enabled", "web_search_model", "web_search_daily_limit", "chat_protocol", "system_prompt", "max_output_tokens", "history_messages", "clear_api_key"},
 	"knowledge":    {"site_knowledge"},
 	"images":       {"image_ai_connection", "image_site_api_key_id", "image_site_group_id", "image_site_owner_id", "image_enabled", "image_base_url", "image_api_key", "image_model", "image_size", "image_output_format", "clear_image_api_key"},
 	"group-admins": {"group_admins"}, "moderation": {"moderation"}, "autonomous": {"autonomous"},
@@ -131,6 +132,7 @@ type GroupPolicy struct {
 	DisableImages        bool   `json:"disable_images"`
 	DisableActivities    bool   `json:"disable_activities"`
 	DisableNotifications bool   `json:"disable_notifications"`
+	DisableHelp          bool   `json:"disable_help"`
 	ChatDailyLimit       *int   `json:"chat_daily_limit"`
 	ImageDailyLimit      *int   `json:"image_daily_limit"`
 }

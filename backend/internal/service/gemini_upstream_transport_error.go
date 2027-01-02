@@ -28,6 +28,9 @@ func (s *GeminiMessagesCompatService) handleUpstreamTransportError(ctx context.C
 	if isClientCanceledTransportError(ctx, err) {
 		return err
 	}
+	if failover := firstOutputTimeoutFailover(ctx, c, account, s.rateLimitService, err); failover != nil {
+		return failover
+	}
 	safeErr := sanitizeUpstreamErrorMessage(err.Error())
 	setOpsUpstreamError(c, 0, safeErr, "")
 	event := OpsUpstreamErrorEvent{
@@ -45,11 +48,12 @@ func (s *GeminiMessagesCompatService) handleUpstreamTransportError(ctx context.C
 		return err
 	}
 
-	if classifyUpstreamTransportError(err) != upstreamTransportTransient {
-		tempUnscheduleAccountForTransportError(ctx, s.accountRepo, account, safeErr)
+	if cooldown := classifyUpstreamTransportError(err).cooldown(); cooldown > 0 {
+		tempUnscheduleAccountForTransportError(ctx, s.accountRepo, account, safeErr, cooldown)
 	}
 
 	return &UpstreamFailoverError{
+		Reason:       transportExecutionReason(err),
 		StatusCode:   http.StatusBadGateway,
 		ResponseBody: geminiTransportFailoverBody,
 	}

@@ -3,8 +3,11 @@ package service
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -16,15 +19,28 @@ import (
 )
 
 type CatfkService struct {
-	settings *SettingService
-	redeem   *RedeemService
-	client   *http.Client
-	catalog  atomic.Pointer[catfkCatalog]
-	refresh  singleflight.Group
+	settings          *SettingService
+	redeem            *RedeemService
+	proxyRepo         ProxyRepository
+	client            *http.Client
+	catalog           atomic.Pointer[catfkCatalog]
+	refresh           singleflight.Group
+	ldCatalog         atomic.Pointer[liandongCachedCatalog]
+	ldRefresh         singleflight.Group
+	ldClientFactory   liandongHTTPClientFactory
+	ldPricingMu       sync.Mutex
+	ldLastPricingSync time.Time
+	ldLastPricingSig  string
 }
 
 func NewCatfkService(settings *SettingService, redeem *RedeemService) *CatfkService {
 	return &CatfkService{settings: settings, redeem: redeem, client: newCatfkClient()}
+}
+
+func ProvideCatfkService(settings *SettingService, redeem *RedeemService, proxyRepo ProxyRepository) *CatfkService {
+	svc := NewCatfkService(settings, redeem)
+	svc.SetProxyRepository(proxyRepo)
+	return svc
 }
 
 type catfkCatalog struct {
@@ -42,6 +58,7 @@ func (s *CatfkService) cachedProducts(shopURL string) ([]CatfkProduct, bool) {
 }
 
 type CatfkOrder struct {
+	NativeQR string  `json:"native_qr,omitempty"`
 	Status   string  `json:"status"`
 	Amount   float64 `json:"amount"`
 	quantity int
@@ -204,6 +221,9 @@ func (service *CatfkService) Checkout(ctx context.Context, userID int64, trade s
 		return nil, err
 	}
 	order, err := service.load(ctx, userID, shop.url, trade)
+	if order != nil && strings.HasPrefix(order.visitor, "ld:") {
+		return nil, infraerrors.NotFound("CATFK_ORDER_NOT_FOUND", "Order not found")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -246,6 +266,9 @@ func (service *CatfkService) Check(ctx context.Context, userID int64, trade stri
 		return nil, err
 	}
 	order, err := service.load(ctx, userID, shop.url, trade)
+	if order != nil && strings.HasPrefix(order.visitor, "ld:") {
+		return nil, infraerrors.NotFound("CATFK_ORDER_NOT_FOUND", "Order not found")
+	}
 	if err != nil || order.Status == "redeemed" {
 		return order, err
 	}
@@ -297,7 +320,7 @@ func (service *CatfkService) reconcile(ctx context.Context) error {
 	client := service.redeem.entClient
 	now := time.Now().UTC()
 	rows, err := client.QueryContext(ctx, `SELECT trade_no, user_id FROM catfk_orders
-		WHERE shop_url=$1 AND status IN ('pending', 'paid')
+		WHERE shop_url=$1 AND visitor_id NOT LIKE 'ld:%' AND status IN ('pending', 'paid')
 		AND (created_at >= $2 OR (status='paid' AND created_at >= $3))
 		ORDER BY last_checked_at ASC NULLS FIRST, created_at ASC LIMIT 20`, shopURL, now.Add(-time.Hour), now.Add(-24*time.Hour))
 	if err != nil {
@@ -357,14 +380,18 @@ func (service *CatfkService) credit(ctx context.Context, userID int64, shopURL, 
 	var amount float64
 	for _, card := range cards {
 		code, err := service.redeem.redeemRepo.GetByCode(txCtx, strings.TrimSpace(card))
-		if err != nil || code == nil || !code.CanUse() || code.Type != RedeemTypeBalance || code.Value <= 0 {
+		if err != nil || code == nil || code.Type != RedeemTypeBalance || code.Value <= 0 || slices.Contains(codeIDs, code.ID) {
 			return errCatfkUpstream
 		}
-		if err := service.redeem.applyRedeemTx(txCtx, userID, code); err != nil {
+		if code.CanUse() {
+			if err := service.redeem.applyRedeemTx(txCtx, userID, code); err != nil {
+				return errCatfkUpstream
+			}
+			codes = append(codes, code)
+		} else if !catfkRedeemedByBuyer(txCtx, tx.Client(), userID, trade, code) {
 			return errCatfkUpstream
 		}
 		amount += code.Value
-		codes = append(codes, code)
 		codeIDs = append(codeIDs, code.ID)
 	}
 	if _, err := tx.Client().ExecContext(txCtx, `UPDATE catfk_orders SET amount=$1,receipt_redeem_ids=$3 WHERE trade_no=$2`, amount, trade, pq.Array(codeIDs)); err != nil {
@@ -377,6 +404,25 @@ func (service *CatfkService) credit(ctx context.Context, userID int64, shopURL, 
 		service.redeem.afterRedeem(ctx, userID, code)
 	}
 	return nil
+}
+
+// catfkRedeemedByBuyer reports whether the buyer already redeemed this delivered
+// card by hand, so the order can be closed without crediting it again. A card
+// used before the order existed, or already linked to another order, was never
+// delivered for this payment and must stay open for review.
+func catfkRedeemedByBuyer(ctx context.Context, client *dbent.Client, userID int64, trade string, code *RedeemCode) bool {
+	if !code.IsUsed() || code.UsedBy == nil || *code.UsedBy != userID || code.UsedAt == nil {
+		return false
+	}
+	rows, err := client.QueryContext(ctx, `SELECT 1 FROM catfk_orders WHERE trade_no=$1 AND created_at <= $2
+		AND NOT EXISTS (SELECT 1 FROM catfk_orders other WHERE other.trade_no <> $1
+			AND REPLACE(REPLACE(CAST(other.receipt_redeem_ids AS TEXT), '{', ','), '}', ',') LIKE $3)`,
+		trade, code.UsedAt.UTC(), fmt.Sprintf("%%,%d,%%", code.ID))
+	if err != nil {
+		return false
+	}
+	defer func() { _ = rows.Close() }()
+	return rows.Next()
 }
 
 // A missing or malformed quote is unknown, never a fabricated zero payment.

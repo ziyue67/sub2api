@@ -50,7 +50,7 @@ func (r *videoTaskRepository) ReserveVideo(ctx context.Context, v *service.Video
 	// its FK key-share lock, rather than upgrading it against another POST.
 	if v.Event.Command.SubscriptionID == nil && v.Event.Command.TeamID == nil {
 		var owner int64
-		if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, t.UserID).Scan(&owner); err != nil {
+		if err = tx.QueryRowContext(ctx, `SELECT id FROM users WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE`, t.UserID).Scan(&owner); err != nil {
 			return err
 		}
 	}
@@ -121,15 +121,20 @@ func reserveVideoPlatformQuota(ctx context.Context, tx *sql.Tx, v *service.Video
 func checkVideoKey(ctx context.Context, tx *sql.Tx, v *service.VideoPrecharge) error {
 	c := &v.Event.Command
 	var keyID int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE id=$1 AND user_id=$2 AND team_id IS NOT DISTINCT FROM $3::bigint AND deleted_at IS NULL AND status='active' AND (expires_at IS NULL OR expires_at>now()) FOR UPDATE`, c.APIKeyID, c.UserID, c.TeamID).Scan(&keyID)
+	err := tx.QueryRowContext(ctx, `SELECT id FROM api_keys WHERE id=$1 AND user_id=$2 AND team_id IS NOT DISTINCT FROM $3::bigint AND deleted_at IS NULL AND status='active' AND (expires_at IS NULL OR expires_at>now()) FOR NO KEY UPDATE`, c.APIKeyID, c.UserID, c.TeamID).Scan(&keyID)
 	if err != nil {
 		return err
 	}
+	if lease := service.TeamRequestFromContext(ctx); lease.Personal() {
+		if _, err = tx.ExecContext(ctx, "UPDATE personal_transfer_leases SET quota_transferred=true WHERE id=$1 AND origin_api_key_id=$2", lease.LeaseID(), keyID); err != nil {
+			return err
+		}
+	}
 	// Charge key caps at admission so non-video requests also see the hold.
 	var allowed bool
-	err = tx.QueryRowContext(ctx, `SELECT (quota<=0 OR quota_used+$2<=quota)
+	err = tx.QueryRowContext(ctx, `SELECT (quota<=0 OR quota_committed_and_held(id,quota_reset_epoch,quota_used)+$2<=quota)
  AND (rate_limit_5h<=0 OR $2+CASE WHEN window_5h_start+interval '5 hours'<=now() THEN 0 ELSE usage_5h END<=rate_limit_5h)
- AND (rate_limit_1d<=0 OR $2+CASE WHEN window_1d_start+interval '24 hours'<=now() THEN 0 ELSE usage_1d END<=rate_limit_1d)
+ AND (rate_limit_1d<=0 OR $2+CASE WHEN window_1d_start IS NULL OR window_1d_start < `+apiKeyDaySQL+` THEN 0 ELSE usage_1d END<=rate_limit_1d)
  AND (rate_limit_7d<=0 OR $2+CASE WHEN window_7d_start+interval '7 days'<=now() THEN 0 ELSE usage_7d END<=rate_limit_7d)
  FROM api_keys WHERE id=$1`, keyID, v.Amount).Scan(&allowed)
 	if err != nil {
@@ -139,7 +144,7 @@ func checkVideoKey(ctx context.Context, tx *sql.Tx, v *service.VideoPrecharge) e
 		return service.ErrAPIKeyQuotaExhausted
 	}
 	if c.APIKeyQuotaCost > 0 {
-		if _, err = incrementUsageBillingAPIKeyQuota(ctx, tx, keyID, c.APIKeyQuotaCost); err != nil {
+		if err = enqueueAPIKeyQuotaDelta(ctx, tx, keyID, c.APIKeyQuotaCost, "video:hold:"+v.Task.ID, "video_precharge", c.QuotaEpoch); err != nil {
 			return err
 		}
 	}
@@ -343,13 +348,17 @@ func refundVideo(ctx context.Context, tx *sql.Tx, v *service.VideoPrecharge) err
 	if err := releaseVideoFunds(ctx, tx, v); err != nil {
 		return err
 	}
-	if c.APIKeyQuotaCost > 0 || c.APIKeyRateLimitCost > 0 {
-		_, err := tx.ExecContext(ctx, `UPDATE api_keys k SET quota_used=greatest(0,k.quota_used-$2),
- status=CASE WHEN status='quota_exhausted' AND (quota<=0 OR k.quota_used-$2<quota) THEN 'active' ELSE status END,
- usage_5h=CASE WHEN k.window_5h_start=p.key_windows[1] THEN greatest(0,k.usage_5h-$3) ELSE k.usage_5h END,
- usage_1d=CASE WHEN k.window_1d_start=p.key_windows[2] THEN greatest(0,k.usage_1d-$3) ELSE k.usage_1d END,
- usage_7d=CASE WHEN k.window_7d_start=p.key_windows[3] THEN greatest(0,k.usage_7d-$3) ELSE k.usage_7d END,updated_at=now()
- FROM video_precharges p WHERE p.task_uuid=$1 AND k.id=p.api_key_id AND k.user_id=p.user_id`, v.Task.ID, c.APIKeyQuotaCost, c.APIKeyRateLimitCost)
+	if c.APIKeyQuotaCost > 0 {
+		if err := refundQuota(ctx, tx, c.APIKeyID, c.APIKeyQuotaCost, "video:hold:"+v.Task.ID, "video:refund:"+v.Task.ID); err != nil {
+			return err
+		}
+	}
+	if c.APIKeyRateLimitCost > 0 {
+		_, err := tx.ExecContext(ctx, `UPDATE api_keys k SET
+ usage_5h=CASE WHEN k.window_5h_start=p.key_windows[1] THEN greatest(0,k.usage_5h-$2) ELSE k.usage_5h END,
+ usage_1d=CASE WHEN k.window_1d_start=p.key_windows[2] THEN greatest(0,k.usage_1d-$2) ELSE k.usage_1d END,
+ usage_7d=CASE WHEN k.window_7d_start=p.key_windows[3] THEN greatest(0,k.usage_7d-$2) ELSE k.usage_7d END,updated_at=now()
+ FROM video_precharges p WHERE p.task_uuid=$1 AND k.id=p.api_key_id AND k.user_id=p.user_id`, v.Task.ID, c.APIKeyRateLimitCost)
 		if err != nil {
 			return err
 		}

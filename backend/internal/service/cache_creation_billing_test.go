@@ -84,7 +84,8 @@ func TestRecordUsageCacheCreationBilling(t *testing.T) {
 				result := &ForwardResult{RequestID: "cache-billing", Model: "claude-opus-5-5", CacheCreationBilling1h: true, Usage: ClaudeUsage{InputTokens: 4, OutputTokens: 503, CacheCreationInputTokens: 90761, CacheCreation5mTokens: 90761}}
 				original := result.Usage
 				input := &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 1, GroupID: &groupID, Group: group}, User: &User{ID: 2}, Account: account, Subscription: sub, PricingAt: time.Now()}
-				quote := svc.QuoteUsageCost(context.Background(), input)
+				quote, err := svc.QuoteUsageCost(context.Background(), input)
+				require.NoError(t, err)
 				require.NoError(t, svc.RecordUsage(context.Background(), input))
 				require.Equal(t, original, result.Usage, "shared result must stay raw")
 				log := repo.lastLog
@@ -137,7 +138,8 @@ func TestCacheCreationBillingPricingFallbackAndCustomRates(t *testing.T) {
 			raw := ClaudeUsage{CacheCreationInputTokens: 150, CacheCreation5mTokens: 100, CacheCreation1hTokens: 50}
 			result := &ForwardResult{RequestID: "pricing-test", Model: tt.model, CacheCreationBilling1h: true, Usage: raw}
 			input := &RecordUsageInput{Result: result, APIKey: &APIKey{ID: 1, GroupID: &group.ID, Group: group}, User: &User{ID: 2}, Account: &Account{ID: 3, Platform: PlatformAnthropic, Type: AccountTypeAPIKey}}
-			quote := svc.QuoteUsageCost(context.Background(), input)
+			quote, err := svc.QuoteUsageCost(context.Background(), input)
+			require.NoError(t, err)
 			require.NoError(t, svc.RecordUsage(context.Background(), input))
 			log := repo.lastLog
 			require.Equal(t, raw, result.Usage)

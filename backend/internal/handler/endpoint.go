@@ -1,8 +1,13 @@
 package handler
 
 import (
+	"net/http"
 	"strings"
+	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ip"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/transporttrace"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 	"github.com/gin-gonic/gin"
 )
@@ -86,6 +91,10 @@ const (
 func NormalizeInboundEndpoint(path string) string {
 	path = strings.TrimSpace(path)
 	switch {
+	case service.IsCustomAPIPath(path):
+		// Without the rest of the path, which can have task IDs.
+		id, _, _ := strings.Cut(strings.TrimPrefix(path, service.CustomAPIPath), "/")
+		return service.CustomAPIPath + id
 	case strings.Contains(path, "/contents/generations/tasks"):
 		return EndpointSeedanceTasks
 	case strings.Contains(path, EndpointResponsesInputTokens) || isResponsesInputTokensAliasPath(path):
@@ -287,9 +296,39 @@ func responsesSubpathSuffix(rawPath string) string {
 // Middleware
 // ──────────────────────────────────────────────────────────
 
+type transportResponseWriter struct {
+	gin.ResponseWriter
+	tracer *transporttrace.Tracer
+}
+
+func (w *transportResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+func (w *transportResponseWriter) Write(p []byte) (int, error) {
+	start := time.Now()
+	n, err := w.ResponseWriter.Write(p)
+	w.tracer.RecordDownstreamWrite(time.Since(start), int64(n))
+	return n, err
+}
+
+func (w *transportResponseWriter) WriteString(s string) (int, error) {
+	start := time.Now()
+	n, err := w.ResponseWriter.WriteString(s)
+	w.tracer.RecordDownstreamWrite(time.Since(start), int64(n))
+	return n, err
+}
+
+func (w *transportResponseWriter) Flush() {
+	start := time.Now()
+	w.ResponseWriter.Flush()
+	w.tracer.RecordDownstreamWrite(time.Since(start), 0)
+}
+
 // InboundEndpointMiddleware normalizes the request path and stores the
 // canonical inbound endpoint in gin.Context so that every handler in
-// the chain can read it via GetInboundEndpoint.
+// the chain can read it via GetInboundEndpoint. It also attaches the bounded
+// request transport tracer (inbound host + client/upstream phase timings).
 //
 // Apply this middleware to all gateway route groups.
 func InboundEndpointMiddleware() gin.HandlerFunc {
@@ -302,6 +341,27 @@ func InboundEndpointMiddleware() gin.HandlerFunc {
 			path = c.FullPath()
 		}
 		c.Set(ctxKeyInboundEndpoint, NormalizeInboundEndpoint(path))
+		if c.Request != nil && transporttrace.From(c.Request.Context()) == nil {
+			trustForwarded := ip.TrustForwardedHeaders(c)
+			inboundHost := transporttrace.ExtractInboundHost(c.Request, trustForwarded)
+			startedAt, _ := c.Request.Context().Value(ctxkey.RequestStartTime).(time.Time)
+			if startedAt.IsZero() {
+				startedAt = time.Now()
+			}
+			var edgeToOriginMs, clientRTTMs *int
+			if trustForwarded {
+				edgeToOriginMs = transporttrace.ParseRequestStartHeader(c.GetHeader("X-Request-Start"), startedAt)
+				clientRTTMs = transporttrace.ParseClientRTTHeaders(c.GetHeader("X-Client-RTT-Ms"), c.GetHeader("X-Client-RTT-Us"))
+			}
+			tracedCtx, tr := transporttrace.Start(c.Request.Context(), inboundHost, startedAt, edgeToOriginMs, clientRTTMs)
+			if c.Request.Body != nil {
+				c.Request.Body = tr.WrapBody(c.Request.Body)
+			}
+			c.Request = c.Request.WithContext(tracedCtx)
+			if c.Writer != nil {
+				c.Writer = &transportResponseWriter{ResponseWriter: c.Writer, tracer: tr}
+			}
+		}
 		c.Next()
 	}
 }
@@ -347,6 +407,11 @@ func GetInboundEndpoint(c *gin.Context) string {
 // 仅在没有任何实际出站记录时才回退到 DeriveUpstreamEndpoint，且推导值只是
 // 兜底，不代表真实出站。
 func GetUpstreamEndpoint(c *gin.Context, platform string) string {
+	// An account route converts below the forwarders, so it knows the endpoint
+	// that was really called.
+	if endpoint := service.RoutedUpstreamEndpoint(c); endpoint != "" {
+		return endpoint
+	}
 	// 实际 forwarder 在发送前写入的端点拥有最高优先级，对所有平台生效
 	// （含 composite 组与 api_protocol adaptive 的真实 path）。
 	if endpoint := service.GetOpsUpstreamEndpoint(c); endpoint != "" {

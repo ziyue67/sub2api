@@ -135,10 +135,12 @@ type WebSearchManagerBuilder func(cfg *WebSearchEmulationConfig, proxyURLs map[i
 type SettingService struct {
 	streamWarmupGroups                 sync.Map // group ID -> *warmupEntry
 	groupQualityPolicyCache            groupQualityPolicyCache
+	groupFailoverPolicyCache           groupFailoverPolicyCache
 	scopedAdminKeyRepo                 ScopedAdminKeyRepository
 	IPRisk                             *iprisk.Manager     // Initialized before requests start.
 	Serverless                         *serverless.Manager // Initialized before requests start.
 	modelBillingCache                  modelBillingConfigCache
+	billingSettlement                  billingSettlementCache
 	prioritySchedulingConfig           priorityConfigCache
 	requestCapture                     *requestcapture.Manager
 	astraRoutingMu                     sync.Mutex
@@ -158,6 +160,7 @@ type SettingService struct {
 	openAICodexVersionCache            atomic.Value // *cachedOpenAICodexClientVersion
 	openAICodexVersionSF               singleflight.Group
 	openAICodexTicketEnabledCache      atomic.Value // *cachedOpenAICodexTicketEnabled
+	effortFallbackSettings             atomic.Pointer[effortFallbackSettings]
 	openAIRequestTimezoneEnabledCache  atomic.Value // *cachedOpenAIRequestTimezoneEnabled
 	openAIRequestTimezoneAutoCache     atomic.Value // *cachedOpenAIRequestTimezoneAuto
 	openAIRequestTimezoneEnabledSF     singleflight.Group
@@ -213,6 +216,10 @@ type SettingService struct {
 	openAIResponseHeaderTimeoutSF    singleflight.Group
 	openAIResponseHeaderTimeoutMu    sync.Mutex
 	openAIResponseHeaderTimeoutGen   uint64 // guarded by Mu; successful saves supersede in-flight reads
+	requestFailoverCache             requestFailoverSettingsCache
+	openAIWebSocketIngressCache      atomic.Pointer[cachedOpenAIWebSocketIngressMode]
+	openAIWebSocketIngressSF         singleflight.Group
+	openAIWebSocketIngressMu         sync.Mutex
 
 	channelMonitorRuntimeListenersMu sync.Mutex
 	channelMonitorRuntimeListeners   []func()

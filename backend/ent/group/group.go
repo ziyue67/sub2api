@@ -36,6 +36,10 @@ const (
 	FieldDynamicRateMarkup = "dynamic_rate_markup"
 	// FieldDynamicRateSourceMultiplier holds the string denoting the dynamic_rate_source_multiplier field in the database.
 	FieldDynamicRateSourceMultiplier = "dynamic_rate_source_multiplier"
+	// FieldSubsiteDistributable holds the string denoting the subsite_distributable field in the database.
+	FieldSubsiteDistributable = "subsite_distributable"
+	// FieldSubsiteMinRateMultiplier holds the string denoting the subsite_min_rate_multiplier field in the database.
+	FieldSubsiteMinRateMultiplier = "subsite_min_rate_multiplier"
 	// FieldPeakRateEnabled holds the string denoting the peak_rate_enabled field in the database.
 	FieldPeakRateEnabled = "peak_rate_enabled"
 	// FieldPeakStart holds the string denoting the peak_start field in the database.
@@ -68,6 +72,8 @@ const (
 	FieldAllowBatchImageGeneration = "allow_batch_image_generation"
 	// FieldImageCountBilling holds the string denoting the image_count_billing field in the database.
 	FieldImageCountBilling = "image_count_billing"
+	// FieldAPIFormats holds the string denoting the api_formats field in the database.
+	FieldAPIFormats = "api_formats"
 	// FieldImageRateIndependent holds the string denoting the image_rate_independent field in the database.
 	FieldImageRateIndependent = "image_rate_independent"
 	// FieldImageRateMultiplier holds the string denoting the image_rate_multiplier field in the database.
@@ -259,6 +265,8 @@ var Columns = []string{
 	FieldDynamicRateEnabled,
 	FieldDynamicRateMarkup,
 	FieldDynamicRateSourceMultiplier,
+	FieldSubsiteDistributable,
+	FieldSubsiteMinRateMultiplier,
 	FieldPeakRateEnabled,
 	FieldPeakStart,
 	FieldPeakEnd,
@@ -275,6 +283,7 @@ var Columns = []string{
 	FieldAllowImageGeneration,
 	FieldAllowBatchImageGeneration,
 	FieldImageCountBilling,
+	FieldAPIFormats,
 	FieldImageRateIndependent,
 	FieldImageRateMultiplier,
 	FieldImagePrice1k,
@@ -375,6 +384,8 @@ var (
 	DefaultDynamicRateMarkup float64
 	// DefaultDynamicRateSourceMultiplier holds the default value on creation for the "dynamic_rate_source_multiplier" field.
 	DefaultDynamicRateSourceMultiplier float64
+	// DefaultSubsiteDistributable holds the default value on creation for the "subsite_distributable" field.
+	DefaultSubsiteDistributable bool
 	// DefaultPeakRateEnabled holds the default value on creation for the "peak_rate_enabled" field.
 	DefaultPeakRateEnabled bool
 	// DefaultPeakStart holds the default value on creation for the "peak_start" field.
@@ -411,6 +422,8 @@ var (
 	DefaultAllowBatchImageGeneration bool
 	// DefaultImageCountBilling holds the default value on creation for the "image_count_billing" field.
 	DefaultImageCountBilling bool
+	// DefaultAPIFormats holds the default value on creation for the "api_formats" field.
+	DefaultAPIFormats []string
 	// DefaultImageRateIndependent holds the default value on creation for the "image_rate_independent" field.
 	DefaultImageRateIndependent bool
 	// DefaultImageRateMultiplier holds the default value on creation for the "image_rate_multiplier" field.
@@ -550,6 +563,16 @@ func ByDynamicRateMarkup(opts ...sql.OrderTermOption) OrderOption {
 // ByDynamicRateSourceMultiplier orders the results by the dynamic_rate_source_multiplier field.
 func ByDynamicRateSourceMultiplier(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldDynamicRateSourceMultiplier, opts...).ToFunc()
+}
+
+// BySubsiteDistributable orders the results by the subsite_distributable field.
+func BySubsiteDistributable(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteDistributable, opts...).ToFunc()
+}
+
+// BySubsiteMinRateMultiplier orders the results by the subsite_min_rate_multiplier field.
+func BySubsiteMinRateMultiplier(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldSubsiteMinRateMultiplier, opts...).ToFunc()
 }
 
 // ByPeakRateEnabled orders the results by the peak_rate_enabled field.

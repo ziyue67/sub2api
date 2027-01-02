@@ -13,6 +13,7 @@ import (
 	dbent "github.com/Wei-Shaw/sub2api/ent"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/service"
+	"github.com/shopspring/decimal"
 )
 
 type usageBillingRepository struct {
@@ -56,7 +57,7 @@ func (r *usageBillingRepository) ApplyUsage(ctx context.Context, cmd *service.Us
 		cmd.AccountID != usage.AccountID || cmd.UserID != usage.UserID {
 		return nil, service.ErrUsageBillingRequestConflict
 	}
-	if cmd.TeamID == nil && cmd.FundingLeaseID != "" {
+	if cmd.TeamID == nil && cmd.FundingLeaseID != "" && cmd.CustomTaskHoldID == "" {
 		// Run after releasing the SQL permit. Keep the original failure visible,
 		// but give the existing recovery worker the exact command to replay.
 		defer func() {
@@ -107,6 +108,9 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 		}
 		return result, canonical, err
 	}
+	if err := captureCustomTaskHold(ctx, tx, cmd, usage); err != nil {
+		return nil, nil, err
+	}
 	var queuedID int64
 	if r.balanceMergeEnabled(cmd.UserID) && canQueueBalance(cmd, usage) {
 		queuedID, err = enqueueBalanceSettlement(ctx, tx, cmd)
@@ -118,7 +122,7 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 	if err := r.applyUsageBillingEffects(ctx, tx, cmd, result); err != nil {
 		return nil, nil, err
 	}
-	if err := writeUsageBillingQuote(ctx, tx, cmd, result.BalanceQueued); err != nil {
+	if err := writeUsageBillingQuote(ctx, tx, cmd, result.BalanceQueued, decimal.Zero); err != nil {
 		return nil, nil, err
 	}
 	if usage != nil {
@@ -149,11 +153,11 @@ func (r *usageBillingRepository) applyWithUsage(ctx context.Context, cmd *servic
 }
 
 func insertUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand) error {
-	return writeUsageBillingQuote(ctx, tx, cmd, false)
+	return writeUsageBillingQuote(ctx, tx, cmd, false, decimal.Zero)
 }
 
-func writeUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, queued bool) error {
-	if err := insertAgentSettlement(ctx, tx, cmd); err != nil {
+func writeUsageBillingQuote(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, queued bool, laterDebits decimal.Decimal) error {
+	if err := insertAgentSettlement(ctx, tx, cmd, laterDebits); err != nil {
 		return err
 	}
 	if cmd.QuotedActualCost == nil {
@@ -359,7 +363,12 @@ func (r *usageBillingRepository) applyBatchImageBalanceHold(
 
 func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, tx *sql.Tx, cmd *service.UsageBillingCommand, result *service.UsageBillingApplyResult) error {
 	if cmd.SubscriptionCost > 0 && cmd.SubscriptionID != nil {
-		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost); err != nil {
+		if cmd.TeamID == nil && cmd.BalanceCost > 0 && !result.BalanceQueued {
+			if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", cmd.UserID); err != nil {
+				return err
+			}
+		}
+		if err := incrementUsageBillingSubscription(ctx, tx, *cmd.SubscriptionID, cmd.SubscriptionCost, cmd.CustomTaskHoldID != ""); err != nil {
 			return err
 		}
 	}
@@ -369,7 +378,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 			return err
 		}
 	} else if cmd.BalanceCost > 0 && !result.BalanceQueued {
-		newBalance, sufficient, err := deductUsageBillingBalance(ctx, tx, cmd.UserID, cmd.BalanceCost)
+		newBalance, sufficient, err := deductUsageBillingPayableBalance(ctx, tx, cmd)
 		if err != nil {
 			return err
 		}
@@ -379,11 +388,10 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 
 	// Key 已不存在时跳过其自身的额度/限速计数，其余结算项不受影响。
 	if cmd.APIKeyQuotaCost > 0 {
-		exhausted, err := incrementUsageBillingAPIKeyQuota(ctx, tx, cmd.APIKeyID, cmd.APIKeyQuotaCost)
+		err := settleCommandQuota(ctx, tx, cmd, result)
 		if err != nil && !errors.Is(err, service.ErrAPIKeyNotFound) {
 			return err
 		}
-		result.APIKeyQuotaExhausted = exhausted
 	}
 
 	if cmd.APIKeyRateLimitCost > 0 {
@@ -407,7 +415,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 		result.PlatformQuotaApplied = true
 	}
 	if cmd.TeamID == nil && cmd.BalanceCost > 0 && !result.BalanceQueued {
-		if err := advanceAutoCreditAfterDebit(ctx, tx, cmd, result); err != nil {
+		if err := advanceAutoCreditAfterDebit(ctx, tx, cmd, result); err != nil && (cmd.CustomTaskHoldID == "" || !errors.Is(err, service.ErrUserNotFound)) {
 			return err
 		}
 	}
@@ -426,7 +434,7 @@ func (r *usageBillingRepository) applyUsageBillingEffects(ctx context.Context, t
 	return nil
 }
 
-func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64) error {
+func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscriptionID int64, costUSD float64, heldCustomTask bool) error {
 	const updateSQL = `
 		UPDATE user_subscriptions us
 		SET
@@ -436,11 +444,10 @@ func incrementUsageBillingSubscription(ctx context.Context, tx *sql.Tx, subscrip
 			updated_at = NOW()
 		FROM groups g
 		WHERE us.id = $2
-			AND us.deleted_at IS NULL
 			AND us.group_id = g.id
-			AND g.deleted_at IS NULL
+			AND ($3 OR (us.deleted_at IS NULL AND g.deleted_at IS NULL))
 	`
-	res, err := tx.ExecContext(ctx, updateSQL, costUSD, subscriptionID)
+	res, err := tx.ExecContext(ctx, updateSQL, costUSD, subscriptionID, heldCustomTask)
 	if err != nil {
 		return err
 	}
@@ -492,7 +499,7 @@ func reserveUsageBillingBatchImageBalance(ctx context.Context, tx *sql.Tx, cmd *
 	}
 	// Serialize the hold with queued debits and the worker. A fresh statement
 	// snapshot after locking prevents double counting a concurrent settlement.
-	if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id=$1 FOR UPDATE", cmd.UserID); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE", cmd.UserID); err != nil {
 		return nil, err
 	}
 	var balance, frozen float64
@@ -659,44 +666,14 @@ func userExistsForBilling(ctx context.Context, tx *sql.Tx, userID int64) (bool, 
 	return true, nil
 }
 
-// usageBillingAPIKeyQuotaUpdate 累加 Key 已用额度（$1），本次累加从未达额度跨到达到额度时把 active 状态置为额度耗尽。
-// 参数：$1=金额 $2=api_key_id $3=active 状态 $4=额度耗尽状态。
-const usageBillingAPIKeyQuotaUpdate = `
-		UPDATE api_keys
-		SET quota_used = quota_used + $1,
-			status = CASE
-				WHEN quota > 0
-					AND status = $3
-					AND quota_used < quota
-					AND quota_used + $1 >= quota
-				THEN $4
-				ELSE status
-			END,
-			updated_at = NOW()
-		WHERE id = $2 AND (deleted_at IS NULL OR key LIKE 'app:%' OR key LIKE 'sk-app.%')`
-
-func incrementUsageBillingAPIKeyQuota(ctx context.Context, tx *sql.Tx, apiKeyID int64, amount float64) (bool, error) {
-	var exhausted bool
-	err := tx.QueryRowContext(ctx, usageBillingAPIKeyQuotaUpdate+`
-		RETURNING quota > 0 AND quota_used >= quota AND quota_used - $1 < quota
-	`, amount, apiKeyID, service.StatusAPIKeyActive, service.StatusAPIKeyQuotaExhausted).Scan(&exhausted)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, service.ErrAPIKeyNotFound
-	}
-	if err != nil {
-		return false, err
-	}
-	return exhausted, nil
-}
-
 func incrementUsageBillingAPIKeyRateLimit(ctx context.Context, tx *sql.Tx, apiKeyID int64, cost float64) error {
 	res, err := tx.ExecContext(ctx, `
 		UPDATE api_keys SET
 			usage_5h = CASE WHEN window_5h_start IS NOT NULL AND window_5h_start + INTERVAL '5 hours' <= NOW() THEN $1 ELSE usage_5h + $1 END,
-			usage_1d = CASE WHEN window_1d_start IS NOT NULL AND window_1d_start + INTERVAL '24 hours' <= NOW() THEN $1 ELSE usage_1d + $1 END,
+			usage_1d = CASE WHEN window_1d_start IS NULL OR window_1d_start < `+apiKeyDaySQL+` THEN $1 ELSE usage_1d + $1 END,
 			usage_7d = CASE WHEN window_7d_start IS NOT NULL AND window_7d_start + INTERVAL '7 days' <= NOW() THEN $1 ELSE usage_7d + $1 END,
 			window_5h_start = CASE WHEN window_5h_start IS NULL OR window_5h_start + INTERVAL '5 hours' <= NOW() THEN NOW() ELSE window_5h_start END,
-			window_1d_start = CASE WHEN window_1d_start IS NULL OR window_1d_start + INTERVAL '24 hours' <= NOW() THEN date_trunc('day', NOW()) ELSE window_1d_start END,
+			window_1d_start = GREATEST(window_1d_start, `+apiKeyDaySQL+`),
 			window_7d_start = CASE WHEN window_7d_start IS NULL OR window_7d_start + INTERVAL '7 days' <= NOW() THEN date_trunc('day', NOW()) ELSE window_7d_start END,
 			updated_at = NOW()
 		WHERE id = $2 AND deleted_at IS NULL

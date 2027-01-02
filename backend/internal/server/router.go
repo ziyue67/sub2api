@@ -159,6 +159,7 @@ func registerRoutes(
 	panelRateLimiter := middleware2.NewPanelRateLimiter(redisClient, settingService)
 
 	// 注册各模块路由
+	h.Auth.BindWebChatRevocation(routes.RegisterWebChat(v1, r, apiKeyService, jwtAuth, settingService, panelRateLimiter, h.Gateway, routes.ChatStorage{Redis: redisClient, Families: h.Auth.WebChatFamilies()}))
 	routes.RegisterAuthRoutes(v1, h, jwtAuth, auditLog, redisClient, settingService, panelRateLimiter)
 	routes.RegisterTeamRoutes(v1, h, jwtAuth, optionalJWTAuth, auditLog, settingService, panelRateLimiter)
 	if h.PelicanShowcase != nil {
@@ -166,6 +167,28 @@ func registerRoutes(
 	}
 	routes.RegisterUserRoutes(v1, h, jwtAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterUploadProbe(v1, jwtAuth, settingService, panelRateLimiter, redisClient, h)
+	if h.Supplier != nil {
+		supplier := v1.Group("/supplier")
+		supplier.Use(gin.HandlerFunc(jwtAuth), h.Supplier.Scope())
+		supplier.GET("/me", h.Supplier.Me)
+		supplier.GET("/overview", h.Supplier.Overview)
+		supplier.GET("/account-proxies", h.Supplier.ProxyOptions)
+		supplier.POST("/accounts/full", h.Supplier.CreateFull)
+		supplier.GET("/accounts/:id", h.Supplier.Detail)
+		supplier.PATCH("/accounts/:id", h.Supplier.EditFull)
+		supplier.POST("/accounts/:id/test", h.Supplier.TestConnection)
+		supplier.POST("/accounts", h.Supplier.Import)
+		supplier.PUT("/accounts/:id", h.Supplier.Update)
+		supplier.DELETE("/accounts/:id", h.Supplier.Delete)
+		supplier.GET("/billing", h.Supplier.Billing)
+		supplier.GET("/rate-changes", h.Supplier.Rates)
+		supplier.GET("/accounts", h.Supplier.Accounts)
+		supplier.GET("/usage", h.Supplier.Usage)
+		supplier.POST("/accounts/accept-rates", h.Supplier.AcceptAllRates)
+		supplier.POST("/accounts/:id/accept-rate", h.Supplier.AcceptRate)
+		supplier.GET("/prices", h.Supplier.Prices)
+		supplier.GET("/rate-products", h.Supplier.RateProducts)
+	}
 	handler.RegisterSubsiteRoutes(v1, h.Subsite, jwtAuth, auditLog, settingService, panelRateLimiter)
 	routes.RegisterModelPlazaRoutes(v1, h, optionalJWTAuth, settingService, panelRateLimiter)
 	routes.RegisterPublicPelicanShowcaseRoutes(v1, h, apiKeyAuth, panelRateLimiter)

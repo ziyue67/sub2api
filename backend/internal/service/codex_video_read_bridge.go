@@ -456,6 +456,10 @@ func (a *Account) CodexVideoReadBridgeOverride() *bool {
 		return nil
 	}
 	if raw, exists := a.Extra[featureKeyCodexVideoReadBridge]; exists {
+		if a.AutoProbeCodexVideoRead() {
+			probe, _ := a.Extra[CodexVideoReadProbeKey].(map[string]any)
+			return boolOverridePtr(probe["supported"] == true)
+		}
 		if v, ok := raw.(bool); ok {
 			return boolOverridePtr(v)
 		}
@@ -506,7 +510,7 @@ func (s *OpenAIGatewayService) isCodexVideoReadBridgeEnabledForGroupID(ctx conte
 // IsCodexVideoReadBridgeEnabled evaluates account -> channel -> global precedence
 // for OpenAI server-side video_read bridging. Direct OAuth accounts inherit
 // channel/global policy when unset; API key accounts require an explicit
-// per-account opt-in (codex_video_read_bridge=true) and never inherit channel or
+// per-account opt-in (enabled or a positive auto probe) and never inherit channel or
 // global enablement. When account is nil, only channel and global settings are
 // consulted.
 func (s *OpenAIGatewayService) IsCodexVideoReadBridgeEnabled(ctx context.Context, account *Account, apiKey *APIKey) bool {
@@ -1038,8 +1042,13 @@ func (s *OpenAIGatewayService) forwardOpenAICodexVideoRead(
 		turnUsages = append(turnUsages, tu)
 	}
 
-	withAudio, _ := account.Extra[CodexVideoReadAudioExtraKey].(bool)
-	ctx = openaivideo.WithAudio(ctx, withAudio)
+	// Keep boolean settings compatible with existing accounts and snapshots.
+	audio := account.Extra[CodexVideoReadAudioExtraKey]
+	if audio == "auto" {
+		ctx = openaivideo.WithAutoAudio(ctx)
+	} else {
+		ctx = openaivideo.WithAudio(ctx, audio == true)
+	}
 	finalPayload, runErr := openaivideo.Run(ctx, body, remote, func(turnBody []byte, videoTurn *openaivideo.Turn) ([]byte, error) {
 		if workingLease != nil {
 			_ = workingLease.SetInferResponseBytes(0)

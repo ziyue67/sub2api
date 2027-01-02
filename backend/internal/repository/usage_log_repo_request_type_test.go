@@ -69,6 +69,7 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			log.TotalCost,
 			log.ActualCost,
 			log.RateMultiplier,
+			log.DiscountOriginalRate,
 			log.AccountRateMultiplier,
 			log.BillingType,
 			int16(service.RequestTypeWSV2),
@@ -113,6 +114,8 @@ func TestUsageLogRepositoryCreateSyncRequestTypeAndLegacyFields(t *testing.T) {
 			nil,              // customer_cost_details
 			nil,              // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullString{}, // inbound_host
+			nil,              // transport_timing
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(99), createdAt))
 
@@ -174,6 +177,7 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			log.TotalCost,
 			log.ActualCost,
 			log.RateMultiplier,
+			log.DiscountOriginalRate,
 			log.AccountRateMultiplier,
 			log.BillingType,
 			int16(service.RequestTypeSync),
@@ -218,6 +222,8 @@ func TestUsageLogRepositoryCreate_PersistsServiceTier(t *testing.T) {
 			nil,              // customer_cost_details
 			nil,              // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullString{}, // inbound_host
+			nil,              // transport_timing
 		).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "created_at"}).AddRow(int64(100), createdAt))
 
@@ -305,7 +311,7 @@ func TestPrepareUsageLogInsert_PersistsNativeCompactionV2WithoutChangingRequestT
 	require.Nil(t, prepared.args[usageInsertColumnIndex(t, "tool_surcharges")])
 	require.Equal(t, "boolean", usageLogInsertArgTypes[usageInsertColumnIndex(t, "sla_excluded")])
 	require.Equal(t, true, prepared.args[usageInsertColumnIndex(t, "sla_excluded")])
-	require.Equal(t, int16(service.RequestTypeStream), prepared.args[30])
+	require.Equal(t, int16(service.RequestTypeStream), prepared.args[usageInsertColumnIndex(t, "request_type")])
 	require.Equal(t, service.RequestTypeStream, log.RequestType)
 	require.True(t, log.Stream)
 	require.False(t, log.OpenAIWSMode)
@@ -332,11 +338,11 @@ func TestPrepareUsageLogInsert_PersistsImageSizeMetadata(t *testing.T) {
 		CreatedAt:          time.Date(2025, 1, 6, 12, 0, 0, 0, time.UTC),
 	})
 
-	require.Equal(t, sql.NullString{String: imageSize, Valid: true}, prepared.args[39])
-	require.Equal(t, sql.NullString{String: inputSize, Valid: true}, prepared.args[40])
-	require.Equal(t, sql.NullString{String: outputSize, Valid: true}, prepared.args[41])
-	require.Equal(t, sql.NullString{String: source, Valid: true}, prepared.args[42])
-	breakdownJSON, ok := prepared.args[43].(string)
+	require.Equal(t, sql.NullString{String: imageSize, Valid: true}, prepared.args[40])
+	require.Equal(t, sql.NullString{String: inputSize, Valid: true}, prepared.args[41])
+	require.Equal(t, sql.NullString{String: outputSize, Valid: true}, prepared.args[42])
+	require.Equal(t, sql.NullString{String: source, Valid: true}, prepared.args[43])
+	breakdownJSON, ok := prepared.args[44].(string)
 	require.True(t, ok)
 	require.JSONEq(t, `{"1K":1,"4K":1}`, breakdownJSON)
 }
@@ -993,6 +999,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, 0.0, // image_input_tokens, image_input_cost
 			0.0, 0.0, 0.0, 0.0, 0.8, 0.8,
 			1.0,
+			sql.NullFloat64{Valid: true, Float64: 1.25}, // discount_original_rate
 			sql.NullFloat64{},
 			int16(service.BillingTypeBalance),
 			int16(service.RequestTypeSync),
@@ -1032,14 +1039,30 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{Valid: true, String: `[{"name":"web_search","count":3,"price":10,"rate_multiplier":0.75,"cost":0.0225,"account_cost":0.03}]`}, // tool_surcharges
 			now,
 			sql.NullString{}, // cache_creation_billing
-			sql.NullString{}, // queue_timing
+			sql.NullString{Valid: true, String: `{"status":"measured","upload_read":{"read_us":555}}`}, // queue_timing
 			sql.NullString{}, // platform
 			sql.NullString{}, // customer_cost_details
 			sql.NullString{}, // procurement_cost_snapshot
 			true,             // sla_excluded
+			sql.NullString{Valid: true, String: "site.example"},                        // inbound_host
+			sql.NullString{Valid: true, String: `{"version":1,"upstream_attempts":2}`}, // transport_timing
 		}})
 		require.NoError(t, err)
 		require.True(t, log.SLAExcluded)
+		require.NotNil(t, log.DiscountOriginalRate)
+		require.Equal(t, 1.25, *log.DiscountOriginalRate)
+		require.NotNil(t, log.QueueTiming)
+		require.Equal(t, &service.UploadRead{ReadUS: 555}, log.QueueTiming.Upload)
+		require.NotNil(t, log.InboundHost)
+		require.Equal(t, "site.example", *log.InboundHost)
+		require.Equal(t, &service.UsageTransportTiming{Version: 1, UpstreamAttempts: 2}, log.TransportTiming)
+		args := prepareUsageLogInsert(log).args
+		require.Equal(t, log.DiscountOriginalRate, args[usageInsertColumnIndex(t, "discount_original_rate")])
+		require.Equal(t, sql.NullString{Valid: true, String: "site.example"}, args[usageInsertColumnIndex(t, "inbound_host")])
+		timingJSON, ok := args[usageInsertColumnIndex(t, "transport_timing")].(string)
+		require.True(t, ok)
+		require.JSONEq(t, `{"version":1,"upstream_attempts":2}`, timingJSON)
+		require.Contains(t, args[usageInsertColumnIndex(t, "queue_timing")], `"read_us":555`)
 		require.Equal(t, 2, log.ImageCount)
 		require.NotNil(t, log.ImageSize)
 		require.Equal(t, "4K", *log.ImageSize)
@@ -1087,6 +1110,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			1.0,               // total_cost
 			0.9,               // actual_cost
 			1.0,               // rate_multiplier
+			sql.NullFloat64{}, // discount_original_rate
 			sql.NullFloat64{}, // account_rate_multiplier
 			int16(service.BillingTypeBalance),
 			int16(service.RequestTypeWSV2),
@@ -1131,6 +1155,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{}, // customer_cost_details
 			sql.NullString{}, // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullString{}, // inbound_host
+			sql.NullString{}, // transport_timing
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1160,6 +1186,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, 0.0, // image_input_tokens, image_input_cost
 			0.1, 0.2, 0.3, 0.4, 1.0, 0.9,
 			1.0,
+			sql.NullFloat64{}, // discount_original_rate
 			sql.NullFloat64{},
 			int16(service.BillingTypeBalance),
 			int16(service.RequestTypeUnknown),
@@ -1204,6 +1231,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{}, // customer_cost_details
 			sql.NullString{}, // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullString{}, // inbound_host
+			sql.NullString{}, // transport_timing
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)
@@ -1234,6 +1263,7 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			0, 0.0, // image_input_tokens, image_input_cost
 			0.1, 0.2, 0.3, 0.4, 1.0, 0.9,
 			1.0,
+			sql.NullFloat64{}, // discount_original_rate
 			sql.NullFloat64{},
 			int16(service.BillingTypeBalance),
 			int16(service.RequestTypeSync),
@@ -1278,6 +1308,8 @@ func TestScanUsageLogRequestTypeAndLegacyFallback(t *testing.T) {
 			sql.NullString{}, // customer_cost_details
 			sql.NullString{}, // procurement_cost_snapshot
 			false,            // sla_excluded
+			sql.NullString{}, // inbound_host
+			sql.NullString{}, // transport_timing
 		}})
 		require.NoError(t, err)
 		require.NotNil(t, log.ServiceTier)

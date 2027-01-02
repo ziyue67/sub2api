@@ -1,6 +1,8 @@
 package service
 
-// imageCountBillingEnabled 表示图片端点兜底按实际出图张数计费；显式分组/渠道 token 价仍优先。
+import "context"
+
+// imageCountBillingEnabled 表示分组启用了图片端点按张计费。
 func imageCountBillingEnabled(apiKey *APIKey) bool {
 	return apiKey != nil && apiKey.Group != nil && apiKey.Group.ImageCountBilling
 }
@@ -10,6 +12,19 @@ func imageCountBillingEnabled(apiKey *APIKey) bool {
 // 也必须保留 token 计费，避免整条请求被按图片单价结算而丢失文本 token 费用。
 func imageCountBillingApplies(apiKey *APIKey, imageEndpoint bool) bool {
 	return imageEndpoint && imageCountBillingEnabled(apiKey)
+}
+
+// 专用图片端点开启按张计费时，分组对应尺寸的单价（含显式零价）优先。
+// 未配置该档时，有可计量用量的显式 token 卡优先于默认图片价。
+func imageBillingUsesTokenCard(apiKey *APIKey, imageEndpoint bool, imageSize string, resolved *ResolvedPricing, tokens UsageTokens) bool {
+	if resolved == nil || resolved.Mode != BillingModeToken {
+		return false
+	}
+	if !imageCountBillingApplies(apiKey, imageEndpoint) {
+		return true
+	}
+	return !apiKeyHasConfiguredImagePrice(apiKey, NormalizeImageBillingTierOrDefault(imageSize)) &&
+		hasExplicitChannelOrGroupRate(resolved) && usageTokensHaveBillableUnits(tokens)
 }
 
 func imagePriceConfigFromAPIKey(apiKey *APIKey) *ImagePriceConfig {
@@ -53,16 +68,17 @@ func webSearchPricePerCallFromAPIKey(apiKey *APIKey) *float64 {
 
 // buildWebSearchToolSurcharge keeps the persisted detail and the charged
 // amount on the same pricing path for OpenAI Responses and Anthropic Messages.
-func buildWebSearchToolSurcharge(billingService *BillingService, callCount int, apiKey *APIKey, multiplier float64) (ToolSurcharge, bool) {
+func buildWebSearchToolSurcharge(ctx context.Context, billingService *BillingService, callCount int, apiKey *APIKey, multiplier float64) (ToolSurcharge, bool) {
 	if billingService == nil || callCount <= 0 {
 		return ToolSurcharge{}, false
 	}
-	pricePerCall := defaultWebSearchPricePerCall
+	accountPrice := billingService.SettlePrice(ctx, defaultWebSearchPricePerCall, "USD")
+	pricePerCall := accountPrice
 	configured := webSearchPricePerCallFromAPIKey(apiKey)
 	if configured != nil && *configured >= 0 {
 		pricePerCall = *configured
 	}
-	cost := billingService.CalculateWebSearchCost(callCount, configured, multiplier)
+	cost := billingService.calculateWebSearchCost(ctx, callCount, configured, multiplier)
 	if cost == nil {
 		return ToolSurcharge{}, false
 	}
@@ -72,7 +88,7 @@ func buildWebSearchToolSurcharge(billingService *BillingService, callCount int, 
 		Price:          pricePerCall * 1000,
 		RateMultiplier: multiplier,
 		Cost:           cost.ActualCost,
-		AccountCost:    defaultWebSearchPricePerCall * float64(callCount),
+		AccountCost:    accountPrice * float64(callCount),
 	}, true
 }
 

@@ -123,11 +123,19 @@ type Config struct {
 	ImageCreator            ImageCreatorConfig            `mapstructure:"image_creator"`
 	Plugins                 PluginConfig                  `mapstructure:"plugins"`
 	SupportTicket           SupportTicketStorageConfig    `mapstructure:"support_ticket"`
+	NativeIPv6              NativeIPv6Config              `mapstructure:"native_ipv6"`
 
 	ImageTaskResultTTLSeconds int `mapstructure:"image_task_result_ttl_seconds"`
 
 	// Enforce only API-key spending windows in simple mode.
 	SimpleModeKeyRateLimitEnabled bool `mapstructure:"simple_mode_key_rate_limit_enabled" yaml:"simple_mode_key_rate_limit_enabled"`
+}
+
+// NativeIPv6Config lets accounts leave through individual addresses of an IPv6
+// network routed to this host. Both fields empty keeps the feature off.
+type NativeIPv6Config struct {
+	Prefix    string `mapstructure:"prefix"`
+	Interface string `mapstructure:"interface"`
 }
 
 // SimpleModeConfig controls optional behavior in simple mode.
@@ -819,16 +827,17 @@ type ServerConfig struct {
 	ReadinessTimeoutSeconds  int       `mapstructure:"readiness_timeout_seconds"` // dependency probe budget; 0 preserves the 1s default
 	Host                     string    `mapstructure:"host"`
 	Port                     int       `mapstructure:"port"`
-	Mode                     string    `mapstructure:"mode"`                  // debug/release
-	EnableServerTiming       bool      `mapstructure:"enable_server_timing"`  // Admin UI Server-Timing response header
-	FrontendURL              string    `mapstructure:"frontend_url"`          // 前端基础 URL，用于生成邮件中的外部链接
-	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`   // 读取请求头超时（秒）
-	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`      // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
-	IdleTimeout              int       `mapstructure:"idle_timeout"`          // 空闲连接超时（秒）
-	TrustedProxies           []string  `mapstructure:"trusted_proxies"`       // 可信代理列表（CIDR/IP）
-	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`   // 是否显式配置了可信代理列表
-	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"` // 全局最大请求体限制
-	H2C                      H2CConfig `mapstructure:"h2c"`                   // HTTP/2 Cleartext 配置
+	Mode                     string    `mapstructure:"mode"`                   // debug/release
+	EnableServerTiming       bool      `mapstructure:"enable_server_timing"`   // Admin UI Server-Timing response header
+	FrontendURL              string    `mapstructure:"frontend_url"`           // 前端基础 URL，用于生成邮件中的外部链接
+	FrontendURLAllowlist     []string  `mapstructure:"frontend_url_allowlist"` // 允许生成密码重置链接的前端基础 URL 白名单
+	ReadHeaderTimeout        int       `mapstructure:"read_header_timeout"`    // 读取请求头超时（秒）
+	MaxHeaderBytes           int       `mapstructure:"max_header_bytes"`       // 请求头最大字节数（HTTP/2 映射为 header-list 上限）
+	IdleTimeout              int       `mapstructure:"idle_timeout"`           // 空闲连接超时（秒）
+	TrustedProxies           []string  `mapstructure:"trusted_proxies"`        // 可信代理列表（CIDR/IP）
+	TrustedProxiesConfigured bool      `mapstructure:"-" json:"-" yaml:"-"`    // 是否显式配置了可信代理列表
+	MaxRequestBodySize       int64     `mapstructure:"max_request_body_size"`  // 全局最大请求体限制
+	H2C                      H2CConfig `mapstructure:"h2c"`                    // HTTP/2 Cleartext 配置
 
 	// 优雅停机与进程级蓝绿平滑切换配置：
 	// - ShutdownDrainSeconds：收到外部停止信号后 /health 先返回 503 并继续服务该秒数（默认 0，供前置负载均衡切流）；
@@ -1129,6 +1138,11 @@ type ConcurrencyConfig struct {
 	PingInterval int `mapstructure:"ping_interval"`
 }
 
+type AlphaSearchConfig struct {
+	MaxConcurrentPerUser int `mapstructure:"max_concurrent_per_user"`
+	WaitTimeoutSeconds   int `mapstructure:"wait_timeout_seconds"`
+}
+
 type ImageConcurrencyConfig struct {
 	// Enabled: 是否启用图片生成独立并发限制，默认关闭以保持现有行为
 	Enabled bool `mapstructure:"enabled"`
@@ -1321,11 +1335,13 @@ const (
 
 // ResponsesHistoryImagesConfig 按客户端 API Key ID 限定 Responses 历史图片预算。
 type ResponsesHistoryImagesConfig struct {
-	Mode       string  `mapstructure:"mode"`
-	WarnMiB    int     `mapstructure:"warn_mib"`
-	CompactMiB int     `mapstructure:"compact_mib"`
-	MaxMiB     int     `mapstructure:"max_mib"`
-	APIKeyIDs  []int64 `mapstructure:"api_key_ids"`
+	EnableDeepSeek bool    `mapstructure:"enable_deepseek"`
+	OmitOldImages  bool    `mapstructure:"omit_old_images"`
+	Mode           string  `mapstructure:"mode"`
+	WarnMiB        int     `mapstructure:"warn_mib"`
+	CompactMiB     int     `mapstructure:"compact_mib"`
+	MaxMiB         int     `mapstructure:"max_mib"`
+	APIKeyIDs      []int64 `mapstructure:"api_key_ids"`
 }
 
 // AppliesToAPIKey 仅匹配显式启用的模式和列出的正整数 ID，空列表不匹配任何 Key。
@@ -1451,6 +1467,9 @@ type GatewayConfig struct {
 	// OpenAIHighEffortFirstOutputTimeoutSeconds: high/xhigh/max 推理的首个语义输出超时（秒）。
 	// 0 表示回退到 OpenAIFirstOutputTimeoutSeconds。
 	OpenAIHighEffortFirstOutputTimeoutSeconds int `mapstructure:"openai_high_effort_first_output_timeout_seconds"`
+	// OpenAIFirstOutputTimeoutMaxSwitches: 首个语义输出超时后最多切换账号次数，默认 1，范围 1-3。
+	// HTTP Responses 的其他出字前切换（如空闲超时）共用此预算；零值 Config（未经 Load 加载）按默认 1 处理。
+	OpenAIFirstOutputTimeoutMaxSwitches int `mapstructure:"openai_first_output_timeout_max_switches"`
 	// 请求体最大字节数，用于网关请求体大小限制
 	MaxBodySize int64 `mapstructure:"max_body_size"`
 	// RequestBodyMemoryBudgetBytes bounds buffered ingress allocations per instance; 0 disables it.
@@ -1460,6 +1479,9 @@ type GatewayConfig struct {
 	RequestBodyReadTimeoutSeconds int `mapstructure:"request_body_read_timeout_seconds"`
 	// DownstreamWriteTimeoutSeconds bounds each HTTP write/flush, not the lifetime of a stream.
 	DownstreamWriteTimeoutSeconds int `mapstructure:"downstream_write_timeout_seconds"`
+	// ResponsesForwardMemoryBudgetBytes limits estimated large HTTP Responses
+	// forwarding buffers independently of ingress. Zero preserves existing behavior.
+	ResponsesForwardMemoryBudgetBytes int64 `mapstructure:"responses_forward_memory_budget_bytes"`
 	// TextMaxBodySize limits endpoints that cannot carry inline image/video payloads.
 	TextMaxBodySize int64 `mapstructure:"text_max_body_size"`
 	// ResponsesHistoryImages is disabled by default and never applies to unlisted API keys.
@@ -1518,6 +1540,8 @@ type GatewayConfig struct {
 	// OpenAICodexTicket: ChatGPT OAuth 账号按 (账号, 模型) 捕获 292 长度
 	// x-codex-turn-state，并在住宅 IP 业务请求中注入该头。默认关闭。
 	OpenAICodexTicket OpenAICodexTicketConfig `mapstructure:"openai_codex_ticket"`
+	// AlphaSearch: 独立搜索端点的进程内用户并发限制。
+	AlphaSearch AlphaSearchConfig `mapstructure:"alpha_search"`
 	// OpenAIWS: OpenAI Responses WebSocket 配置（默认开启，可按需回滚到 HTTP）
 	OpenAIWS GatewayOpenAIWSConfig `mapstructure:"openai_ws"`
 	// Live: ChatGPT Frameless Live 会话配置。
@@ -1605,6 +1629,9 @@ type GatewayConfig struct {
 
 	// 是否允许对部分 400 错误触发 failover（默认关闭以避免改变语义）
 	FailoverOn400 bool `mapstructure:"failover_on_400"`
+
+	// Explicitly trusted HTTPS gateways where request_filtered means channel availability.
+	OpenAIRequestFilteredHosts []string `mapstructure:"openai_request_filtered_hosts"`
 
 	// 账户切换最大次数（遇到上游错误时切换到其他账户的次数上限）
 	MaxAccountSwitches int `mapstructure:"max_account_switches"`
@@ -2431,6 +2458,7 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 		// 配置文件不存在时使用默认值
 	}
 	trustedProxiesEnv, trustedProxiesEnvConfigured := os.LookupEnv("SERVER_TRUSTED_PROXIES")
+	frontendURLAllowlistEnv, frontendURLAllowlistEnvConfigured := os.LookupEnv("SERVER_FRONTEND_URL_ALLOWLIST")
 	forwardedClientIPHeadersEnv, forwardedClientIPHeadersEnvConfigured := os.LookupEnv("SECURITY_FORWARDED_CLIENT_IP_HEADERS")
 	trustedProxiesConfigured := viper.InConfig("server.trusted_proxies") ||
 		viper.IsSet("server.trusted_proxies") || trustedProxiesEnvConfigured
@@ -2442,6 +2470,9 @@ func load(allowMissingJWTSecret bool) (*Config, error) {
 	cfg.Server.ShutdownDrainSeconds, cfg.Server.ShutdownTimeoutSeconds = serverShutdownSettings(viper.GetViper())
 	if trustedProxiesEnvConfigured {
 		cfg.Server.TrustedProxies = normalizeStringSlice(strings.Split(trustedProxiesEnv, ","))
+	}
+	if frontendURLAllowlistEnvConfigured {
+		cfg.Server.FrontendURLAllowlist = normalizeStringSlice(strings.Split(frontendURLAllowlistEnv, ","))
 	}
 	if forwardedClientIPHeadersEnvConfigured {
 		cfg.Security.ForwardedClientIPHeaders = normalizeStringSlice(strings.Split(forwardedClientIPHeadersEnv, ","))
@@ -2670,6 +2701,8 @@ func setDefaults() {
 	viper.SetDefault("server.frontend_url", "")
 	viper.SetDefault("server.read_header_timeout", 10)      // 10秒读取请求头
 	viper.SetDefault("server.readiness_timeout_seconds", 0) // 依赖探测超时，0 保持 1 秒默认值
+	viper.SetDefault("server.frontend_url_allowlist", []string{})
+	viper.SetDefault("server.read_header_timeout", 10) // 10秒读取请求头
 	viper.SetDefault("server.max_header_bytes", 64*1024)
 	viper.SetDefault("server.idle_timeout", 120) // 120秒空闲超时
 	viper.SetDefault("server.max_request_body_size", int64(256*1024*1024))
@@ -2920,6 +2953,10 @@ func setDefaults() {
 	// Async image task result retention.
 	viper.SetDefault("image_task_result_ttl_seconds", 86400)
 
+	// Native IPv6 egress. Empty defaults keep NATIVE_IPV6_* reachable by AutomaticEnv.
+	viper.SetDefault("native_ipv6.prefix", "")
+	viper.SetDefault("native_ipv6.interface", "")
+
 	// Image storage (async image task result offload to S3-compatible object storage)
 	viper.SetDefault("image_storage.enabled", false)
 	viper.SetDefault("image_storage.region", "auto")
@@ -3068,11 +3105,13 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_upload_timeout_seconds", 0)
 	viper.SetDefault("gateway.openai_pre_output_budget_seconds", 0)
 	viper.SetDefault("gateway.openai_high_effort_first_output_timeout_seconds", 0)
+	viper.SetDefault("gateway.openai_first_output_timeout_max_switches", 1)
 	viper.SetDefault("gateway.log_upstream_error_body", true)
 	viper.SetDefault("gateway.log_upstream_error_body_max_bytes", 2048)
 	viper.SetDefault("gateway.retry_after_max_seconds", 300)
 	viper.SetDefault("gateway.inject_beta_for_apikey", false)
 	viper.SetDefault("gateway.failover_on_400", false)
+	viper.SetDefault("gateway.openai_request_filtered_hosts", []string{})
 	viper.SetDefault("gateway.max_account_switches", 10)
 	viper.SetDefault("gateway.max_account_switches_gemini", 3)
 	viper.SetDefault("gateway.api_key_queue.max_waiting", defaultAPIKeyQueueMaxWaiting)
@@ -3111,6 +3150,8 @@ func setDefaults() {
 	viper.SetDefault("gateway.openai_codex_ticket.fail_closed", false)
 	viper.SetDefault("gateway.openai_codex_ticket.models", []string{"gpt-6-astra", "gpt-5.6-sol"})
 	viper.SetDefault("gateway.live.max_session_duration_seconds", 3600)
+	viper.SetDefault("gateway.alpha_search.max_concurrent_per_user", 3)
+	viper.SetDefault("gateway.alpha_search.wait_timeout_seconds", 15)
 	// OpenAI Responses WebSocket（默认开启；可通过 force_http 紧急回滚）
 	viper.SetDefault("gateway.openai_ws.enabled", true)
 	viper.SetDefault("gateway.openai_ws.mode_router_v2_enabled", false)
@@ -3213,8 +3254,11 @@ func setDefaults() {
 	viper.SetDefault("gateway.request_body_memory_budget_bytes", defaultRequestBodyMemoryBudgetBytes)
 	viper.SetDefault("gateway.request_body_read_timeout_seconds", 120)
 	viper.SetDefault("gateway.downstream_write_timeout_seconds", 120)
+	viper.SetDefault("gateway.responses_forward_memory_budget_bytes", int64(0))
 	viper.SetDefault("gateway.text_max_body_size", int64(32*1024*1024))
 	viper.SetDefault("gateway.responses_history_images.mode", ResponsesHistoryImagesModeOff)
+	viper.SetDefault("gateway.responses_history_images.enable_deepseek", false)
+	viper.SetDefault("gateway.responses_history_images.omit_old_images", false)
 	viper.SetDefault("gateway.responses_history_images.warn_mib", 60)
 	viper.SetDefault("gateway.responses_history_images.compact_mib", 80)
 	viper.SetDefault("gateway.responses_history_images.max_mib", 96)
@@ -3635,6 +3679,16 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("server.frontend_url invalid: must not include userinfo")
 		}
 		warnIfInsecureURL("server.frontend_url", c.Server.FrontendURL)
+	}
+	if len(c.Server.FrontendURLAllowlist) > 0 {
+		normalizedAllowlist, err := NormalizeFrontendURLAllowlist(c.Server.FrontendURLAllowlist)
+		if err != nil {
+			return fmt.Errorf("server.frontend_url_allowlist invalid: %w", err)
+		}
+		c.Server.FrontendURLAllowlist = normalizedAllowlist
+		for _, entry := range c.Server.FrontendURLAllowlist {
+			warnIfInsecureURL("server.frontend_url_allowlist", entry)
+		}
 	}
 	if c.WebAuthn.Enabled {
 		c.WebAuthn.RPDisplayName = strings.TrimSpace(c.WebAuthn.RPDisplayName)
@@ -4127,6 +4181,9 @@ func (c *Config) Validate() error {
 	if c.Gateway.RequestBodyMemoryBudgetBytes < 0 {
 		return fmt.Errorf("gateway.request_body_memory_budget_bytes must not be negative")
 	}
+	if c.Gateway.ResponsesForwardMemoryBudgetBytes < 0 {
+		return fmt.Errorf("gateway.responses_forward_memory_budget_bytes must not be negative")
+	}
 
 	if c.Gateway.MaxBodySize <= 0 {
 		return fmt.Errorf("gateway.max_body_size must be positive")
@@ -4210,6 +4267,9 @@ func (c *Config) Validate() error {
 		(c.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds > 0 && c.Gateway.OpenAIHighEffortFirstOutputTimeoutSeconds < 30) {
 		return fmt.Errorf("gateway.openai_high_effort_first_output_timeout_seconds must be 0 or between 30-1800 seconds")
 	}
+	if c.Gateway.OpenAIFirstOutputTimeoutMaxSwitches < 1 || c.Gateway.OpenAIFirstOutputTimeoutMaxSwitches > 3 {
+		return fmt.Errorf("gateway.openai_first_output_timeout_max_switches must be between 1-3")
+	}
 	if c.Gateway.Live.MaxSessionDurationSeconds <= 0 {
 		c.Gateway.Live.MaxSessionDurationSeconds = 3600
 	}
@@ -4220,6 +4280,12 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("gateway.connection_pool_isolation must be one of: %s/%s/%s",
 				ConnectionPoolIsolationProxy, ConnectionPoolIsolationAccount, ConnectionPoolIsolationAccountProxy)
 		}
+	}
+	if c.Gateway.AlphaSearch.MaxConcurrentPerUser < 0 {
+		return fmt.Errorf("gateway.alpha_search.max_concurrent_per_user must be non-negative")
+	}
+	if c.Gateway.AlphaSearch.MaxConcurrentPerUser > 0 && c.Gateway.AlphaSearch.WaitTimeoutSeconds <= 0 {
+		return fmt.Errorf("gateway.alpha_search.wait_timeout_seconds must be positive when enabled")
 	}
 	if c.Gateway.ImageConcurrency.MaxConcurrentRequests < 0 {
 		return fmt.Errorf("gateway.image_concurrency.max_concurrent_requests must be non-negative")
@@ -4805,6 +4871,58 @@ func ValidateAbsoluteHTTPURL(raw string) error {
 		return fmt.Errorf("must not include fragment")
 	}
 	return nil
+}
+
+// ValidateFrontendBaseURL validates and normalizes a frontend base URL.
+// It requires an absolute http(s) URL with a valid host and valid optional port,
+// forbids userinfo, query strings, and fragments, and strips trailing slashes.
+func ValidateFrontendBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if err := ValidateAbsoluteHTTPURL(trimmed); err != nil {
+		return "", err
+	}
+	if strings.Contains(trimmed, "#") {
+		return "", fmt.Errorf("must not include fragment")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", err
+	}
+	if u.Hostname() == "" || !httpguts.ValidHostHeader(u.Host) || strings.HasSuffix(u.Host, ":") || strings.ContainsAny(u.Host, "*%") {
+		return "", fmt.Errorf("invalid host")
+	}
+	if port := u.Port(); port != "" {
+		n, err := strconv.Atoi(port)
+		if err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+			return "", fmt.Errorf("invalid port")
+		}
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return "", fmt.Errorf("must not include query")
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("must not include userinfo")
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
+// NormalizeFrontendURLAllowlist validates, trims trailing slashes, and deduplicates
+// frontend allowlist URLs while preserving order.
+func NormalizeFrontendURLAllowlist(entries []string) ([]string, error) {
+	normalized := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		cleaned, err := ValidateFrontendBaseURL(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid frontend URL %q: %w", entry, err)
+		}
+		if _, exists := seen[cleaned]; exists {
+			continue
+		}
+		seen[cleaned] = struct{}{}
+		normalized = append(normalized, cleaned)
+	}
+	return normalized, nil
 }
 
 // ValidateFrontendRedirectURL 验证前端重定向 URL（可以是绝对 URL 或相对路径）

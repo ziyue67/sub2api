@@ -141,6 +141,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 
 	payload := dto.SystemSettings{
 		RegistrationEnabled:                                    settings.RegistrationEnabled,
+		EmailCodeProtectionRevision:                            settings.EmailCodeProtectionRevision(),
+		EmailCodeProtection:                                    settings.EmailCodeProtection,
 		LoginRateLimitEnabled:                                  settings.LoginRateLimitEnabled,
 		RegistrationIPLimitEnabled:                             settings.RegistrationIPLimitEnabled,
 		EmailVerifyEnabled:                                     settings.EmailVerifyEnabled,
@@ -150,6 +152,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PromoCodeEnabled:                                       settings.PromoCodeEnabled,
 		PasswordResetEnabled:                                   settings.PasswordResetEnabled,
 		FrontendURL:                                            settings.FrontendURL,
+		FrontendURLAllowlist:                                   settings.FrontendURLAllowlist,
 		InvitationCodeEnabled:                                  settings.InvitationCodeEnabled,
 		TotpEnabled:                                            settings.TotpEnabled,
 		TotpEncryptionKeyConfigured:                            h.settingService.IsTotpEncryptionKeyConfigured(),
@@ -176,6 +179,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		TurnstileEnabled:                                       settings.TurnstileEnabled,
 		TurnstileSiteKey:                                       settings.TurnstileSiteKey,
 		TurnstileSecretKeyConfigured:                           settings.TurnstileSecretKeyConfigured,
+		TurnstileLoginExemptThreshold:                          settings.TurnstileLoginExemptThreshold,
 		TencentCaptchaEnabled:                                  settings.TencentCaptchaEnabled,
 		TencentCaptchaAppID:                                    settings.TencentCaptchaAppID,
 		TencentCaptchaAppSecretKeyConfigured:                   settings.TencentCaptchaAppSecretKeyConfigured,
@@ -277,6 +281,15 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		TablePageSizeOptions:                                   settings.TablePageSizeOptions,
 		CatfkEnabled:                                           settings.CatfkEnabled,
 		CatfkShopURL:                                           settings.CatfkShopURL,
+		LiandongEnabled:                                        settings.LiandongEnabled,
+		LiandongDisplayName:                                    settings.LiandongDisplayName,
+		LiandongShopURL:                                        settings.LiandongShopURL,
+		LiandongMerchantTokenConfigured:                        settings.LiandongMerchantTokenConfigured,
+		LiandongMerchantCookieConfigured:                       settings.LiandongMerchantCookieConfigured,
+		LiandongProxyID:                                        settings.LiandongProxyID,
+		LiandongProxyURL:                                       service.MaskProxyURL(settings.LiandongProxyURL),
+		LiandongGoodsMap:                                       parseLiandongGoodsMapForDTO(settings.LiandongGoodsMap),
+		LiandongSyncPricing:                                    settings.LiandongSyncPricing,
 		CustomMenuItems:                                        dto.ParseCustomMenuItems(settings.CustomMenuItems),
 		CaptchaScenes:                                          settings.CaptchaScenes,
 		UploadProbeCaptcha:                                     settings.UploadProbeCaptcha,
@@ -313,6 +326,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		AllowUngroupedKeyScheduling:                            settings.AllowUngroupedKeyScheduling,
 		BackendModeEnabled:                                     settings.BackendModeEnabled,
 		OpenAITTFTMode:                                         settings.OpenAITTFTMode,
+		OpenAIPreserveReasoningID:                              settings.OpenAIPreserveReasoningID,
 		EnableFingerprintUnification:                           settings.EnableFingerprintUnification,
 		EnableMetadataPassthrough:                              settings.EnableMetadataPassthrough,
 		EnableCCHSigning:                                       settings.EnableCCHSigning,
@@ -327,6 +341,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		OpenAICodexClientVersion:                               settings.OpenAICodexClientVersion,
 		OpenAICodexClientVersionSynced:                         settings.OpenAICodexClientVersionSynced,
 		OpenAICodexVersionAutoSyncEnabled:                      settings.OpenAICodexVersionAutoSyncEnabled,
+		ReasoningEffortFallbackEnabled:                         settings.ReasoningEffortFallbackEnabled,
+		ReasoningEffortFallbackDefault:                         settings.ReasoningEffortFallbackDefault,
 		OpenAIRequestTimezoneEnabled:                           settings.OpenAIRequestTimezoneEnabled,
 		OpenAIRequestTimezoneAuto:                              settings.OpenAIRequestTimezoneAuto,
 		OpenAICodexTicketEnabled:                               settings.OpenAICodexTicketEnabled,
@@ -342,6 +358,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ClaudeCodeClientVersion:                                settings.ClaudeCodeClientVersion,
 		ClaudeCodeClientVersionSynced:                          settings.ClaudeCodeClientVersionSynced,
 		ClaudeCodeVersionAutoSyncEnabled:                       settings.ClaudeCodeVersionAutoSyncEnabled,
+		RetryMode:                                              settings.RetryMode,
 		MinCodexVersion:                                        settings.MinCodexVersion,
 		MaxCodexVersion:                                        settings.MaxCodexVersion,
 		CodexCLIOnlyBlacklist:                                  settings.CodexCLIOnlyBlacklist,
@@ -397,6 +414,8 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		PaymentBalanceRechargeMultiplier:                       paymentCfg.BalanceRechargeMultiplier,
 		PaymentSubscriptionUSDToCNYRate:                        paymentCfg.SubscriptionUSDToCNYRate,
 		PaymentRechargeFeeRate:                                 paymentCfg.RechargeFeeRate,
+		PaymentRechargeFeeWaiverMin:                            paymentCfg.RechargeFeeWaiverMin,
+		PaymentUSDTRechargeFeeWaiverMin:                        paymentCfg.USDTRechargeFeeWaiverMin,
 		PaymentRechargeBonusTiers:                              rechargeBonusTiersToDTO(paymentCfg.RechargeBonusTiers),
 		PaymentRechargeBonusMode:                               rechargeBonusModeToDTO(paymentCfg.RechargeBonusMode),
 		PaymentRechargeBonusNotice:                             paymentCfg.RechargeBonusNotice,
@@ -439,6 +458,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		SubscriptionEnabled:              settings.SubscriptionEnabled,
 		APIKeyMultiGroupEnabled:          settings.APIKeyMultiGroupEnabled,
 		APIKeyGroupQualityRoutingEnabled: settings.APIKeyGroupQualityRoutingEnabled,
+		APIKeyGroupFailoverEnabled:       settings.APIKeyGroupFailoverEnabled,
 		PublicTransitEnabled:             settings.PublicTransitEnabled,
 		PublicTransitPageEnabled:         settings.PublicTransitPageEnabled,
 
@@ -447,6 +467,7 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		ModelPlazaRequireAuth:        settings.ModelPlazaRequireAuth,
 		PluginManagementEnabled:      settings.PluginManagementEnabled,
 		ModelPlazaPerformanceEnabled: settings.ModelPlazaPerformanceEnabled,
+		ModelPlazaScoresEnabled:      settings.ModelPlazaScoresEnabled,
 		ModelPlazaDescription:        settings.ModelPlazaDescription,
 		ModelPlazaUSDToCNYRate:       settings.ModelPlazaUSDToCNYRate,
 		ModelPlazaCurrency:           settings.ModelPlazaCurrency,
@@ -464,10 +485,12 @@ func (h *SettingHandler) GetSettings(c *gin.Context) {
 		UsageShowCacheRate:                    settings.UsageShowCacheRate,
 		UsageShowCacheRateToUsers:             settings.UsageShowCacheRateToUsers,
 		UsageShowUpstreamResponseModelToUsers: settings.UsageShowUpstreamResponseModelToUsers,
+		SidebarHiddenMenuItems:                settings.SidebarHiddenMenuItems,
 		SmartOpsHiddenMenuItems:               settings.SmartOpsHiddenMenuItems,
 		RequestCaptureEnabled:                 settings.RequestCaptureEnabled,
 		RequestCaptureQuotaMiB:                settings.RequestCaptureQuotaMiB,
 		RequestCaptureRetentionDays:           settings.RequestCaptureRetentionDays,
+		PaofuOpsEnabled:                       settings.PaofuOpsEnabled,
 		ExcelBPSImageMode:                     settings.ExcelBPSImageMode,
 		ExcelBPSImageRelayEnabled:             settings.ExcelBPSImageRelayEnabled,
 		ExcelBPSImageBaseURL:                  settings.ExcelBPSImageBaseURL,
@@ -620,4 +643,12 @@ func systemSettingsResponseData(settings dto.SystemSettings, authSourceDefaults 
 	data["force_email_on_third_party_signup"] = authSourceDefaults.ForceEmailOnThirdPartySignup
 
 	return data
+}
+
+func parseLiandongGoodsMapForDTO(raw string) []service.LiandongGoodsMapping {
+	items, err := service.ParseLiandongGoodsMap(raw)
+	if err != nil || items == nil {
+		return []service.LiandongGoodsMapping{}
+	}
+	return items
 }

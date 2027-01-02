@@ -2,9 +2,43 @@ import { describe, expect, it, vi } from 'vitest'
 import { client as apiClient, settle as flushPromises, analysis, config, deferred, overrideGet, performance, render, wrapper } from './prioritySchedulingFixture'
 import AccountPerformanceCell from '@/components/account/AccountPerformanceCell.vue'
 import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
+import HelpTooltip from '@/components/common/HelpTooltip.vue'
 import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
 
 describe('priority scheduling shares account performance', () => {
+  it('uses the matching live snapshot, sorts by score and explains ties, priors and load', async () => {
+    const latest = analysis({ model: 'another-model', group_id: 17, minutes: 60 }).snapshot
+    latest.selection_policy = 'capacity_first'
+    Object.assign(latest.candidates[1]!, { score: 95, load_percent: 37, reasons: ['prior_pool_median'], tier: 'insufficient', priority_tie_breaker: true, economics_source: 'rate' })
+    latest.candidates[2]!.latency_recovery = true
+    overrideGet(url => {
+      if (url.endsWith('/config')) return { data: { ...config, models: [] } }
+      if (url.endsWith('/snapshot')) return { data: { snapshot: latest } }
+    })
+    render(); await flushPromises()
+    const matrix = wrapper!.get('[data-testid="group-matrix"]')
+    expect(matrix.get('[data-reading-account]').text()).toContain('Fixture 2')
+    expect(matrix.text()).toContain('37%')
+    expect(matrix.text()).toContain('priorityScheduling.economics.rate')
+    expect(matrix.text()).toContain('priorityScheduling.reasons.prior_pool_median')
+    expect(matrix.text()).toContain('priorityScheduling.dashboard.tie')
+    expect(matrix.get('[data-tier]').attributes('data-tier')).toBe('cold')
+    expect(matrix.find('[data-tier="recovery"]').exists()).toBe(true)
+  })
+
+  it('saves group selections without replacing custom weights and loads latency on demand', async () => {
+    render(); await flushPromises()
+    await wrapper!.get('[data-testid="groups"] input[value="11"]').setValue(true)
+    await wrapper!.get('[data-testid="mode-cost"]').trigger('click')
+    expect(apiClient.put).not.toHaveBeenCalled()
+    await wrapper!.get('form').trigger('submit'); await flushPromises()
+    expect(apiClient.put).toHaveBeenCalledWith('/admin/priority-scheduling/config', expect.objectContaining({ group_ids: [17,11], mode: 'cost', quality_weight: 30 }))
+    expect(wrapper!.findAll('[data-testid="group-matrix"]')).toHaveLength(2)
+    await wrapper!.get('[data-testid="refresh-latency"]').trigger('click'); await flushPromises()
+    expect(wrapper!.get('[data-testid="latency-panel"]').text()).toContain('priorityScheduling.latencyPanel.empty')
+    expect(wrapper!.findAllComponents(NewFeatureBadge).some(badge => badge.props('noticeId') === 'priority-scheduling-dashboard-20261225')).toBe(true)
+  })
+
   it('renders the existing component and the exact evidence used by the server score', async () => {
     render(); await flushPromises()
     const cells=wrapper!.findAllComponents(AccountPerformanceCell)
@@ -12,13 +46,14 @@ describe('priority scheduling shares account performance', () => {
     expect(cells[0]!.props('metrics')).toEqual(performance())
     expect(cells[0]!.props('canConfigure')).toBe(false)
     expect(cells[0]!.get('[data-metric="tps"]').text()).toContain('25.0 t/s')
-    expect(cells[0]!.get('[data-metric="degradation"]').text()).toContain('5.0%')
+    expect(cells[0]!.get('[data-metric="degradation"]').text()).toContain('— / 5% / —')
     expect(cells[0]!.get('[data-metric="ttft"]').text()).toContain('4.00s')
     expect(cells[0]!.get('[data-metric="cache"]').text()).toContain('86.8%')
     expect(cells[0]!.get('[data-metric="upstream"]').text()).toContain('0.5%')
     expect(cells[0]!.get('[data-metric="upstream"]').text()).toContain('accountPerformance.localSample')
     expect(wrapper!.get('[data-testid="candidate-table"]').text()).toContain('75.0')
-    expect(wrapper!.find('[data-testid="latency-panel"]').exists()).toBe(false)
+    expect(wrapper!.find('[data-testid="latency-panel"]').exists()).toBe(true)
+    expect(wrapper!.get('[data-testid="score-bar"]').findAll('span')).toHaveLength(4)
     expect(apiClient.put).not.toHaveBeenCalled(); expect(apiClient.post).not.toHaveBeenCalled()
   })
 
@@ -28,12 +63,14 @@ describe('priority scheduling shares account performance', () => {
       const data=analysis(options.params,1)
       const m=data.snapshot.candidates[0]!.performance!
       m.avg_tps=invalid as any; m.avg_ttft_ms=invalid as any; m.degradation_percent=invalid as any
-      m.upstream_error=undefined; m.avg_cache_percent=invalid as any
+      m.quality_samples_60m=0; m.upstream_error=undefined; m.avg_cache_percent=invalid as any
       return {data}
     })
     render(); await flushPromises()
     const cell=wrapper!.getComponent(AccountPerformanceCell)
-    for(const name of ['tps','ttft','degradation','cache','upstream'])expect(cell.get(`[data-metric="${name}"]`).text()).toContain('accountPerformance.uncollected')
+    expect(cell.get('[data-metric="cache"]').text()).toContain('accountPerformance.preparing')
+    expect(cell.get('[data-metric="degradation"]').text()).toContain('— / — / —')
+    for(const name of ['tps','ttft','upstream'])expect(cell.get(`[data-metric="${name}"]`).text()).toContain('accountPerformance.uncollected')
   })
 
   it('distinguishes a measured zero error rate from missing samples', async () => {
@@ -102,8 +139,8 @@ describe('priority cache weight', () => {
     render(); await flushPromises()
     const weight = wrapper!.get<HTMLInputElement>('[data-testid="cache-weight"]')
     expect(weight.element.value).toBe('0')
-    for (const mode of ['balanced', 'experience', 'profit', 'custom']) {
-      await wrapper!.get('[data-testid="mode"]').setValue(mode)
+    for (const mode of ['balanced', 'quality', 'cost', 'custom']) {
+      await wrapper!.get(`[data-testid="mode-${mode}"]`).trigger('click')
       await weight.setValue('25.5')
       await wrapper!.get('form').trigger('submit')
       await flushPromises()
@@ -121,5 +158,44 @@ describe('priority cache weight', () => {
     const badges = wrapper!.findAllComponents(NewFeatureBadge).filter(b => b.props('noticeId') === NEW_FEATURE_NOTICES.priorityCacheWeight)
     expect(badges).toHaveLength(2)
     expect(apiClient.put).not.toHaveBeenCalled()
+  })
+})
+
+describe('priority performance scope', () => {
+  const radio = (scope: string) => wrapper!.get<HTMLInputElement>(`[data-testid="performance-scope-${scope}"]`)
+
+  it('starts with the requested model only and saves the choice', async () => {
+    render(); await flushPromises()
+    expect(radio('model').element.checked).toBe(true)
+    expect(radio('account').element.checked).toBe(false)
+    await radio('account').setValue(true)
+    await wrapper!.get('form').trigger('submit'); await flushPromises()
+    expect(apiClient.put).toHaveBeenLastCalledWith('/admin/priority-scheduling/config', expect.objectContaining({ performance_scope: 'account' }))
+  })
+
+  it('shows a saved choice', async () => {
+    overrideGet(url => url === '/admin/priority-scheduling/config' ? { data: { ...config, performance_scope: 'account' } } : undefined)
+    render(); await flushPromises()
+    expect(radio('account').element.checked).toBe(true)
+  })
+
+  it.each([
+    ['model', 'priorityScheduling.performanceColumnModel 60', 'priorityScheduling.performanceSourceModel fixture-model', 'priorityScheduling.analysis.modelNotice', ' 10 1 200 '],
+    ['account', 'accountPerformance.column 60', 'priorityScheduling.performanceSource', 'priorityScheduling.analysis.notice', ' 60 1 200 '],
+  ] as const)('labels %s figures as such', async (scope, column, source, notice, errors) => {
+    overrideGet((url, options) => {
+      if (url !== '/admin/priority-scheduling/analysis') return undefined
+      const data = analysis(options.params)
+      data.snapshot.performance_scope = scope
+      data.snapshot.candidates.forEach(row => { row.error_window_minutes = scope === 'model' ? 10 : 60 })
+      return { data }
+    })
+    render(); await flushPromises()
+    const matrix = wrapper!.get('[data-testid="group-matrix"]')
+    expect(matrix.text()).toContain(column)
+    expect(matrix.text()).toContain(source)
+    expect(matrix.get('[data-testid="priority-analysis-notice"]').text()).toBe(notice)
+    const tooltips = matrix.findAllComponents(HelpTooltip).map(tip => String(tip.props('content')))
+    expect(tooltips.some(text => text.includes(`upstreamHTTPNote${errors}`))).toBe(true)
   })
 })

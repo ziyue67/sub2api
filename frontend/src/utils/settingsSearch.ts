@@ -1,5 +1,6 @@
 import type { SearchNavItem } from '@/utils/featureSearch'
 import type { ModelPlazaMode } from '@/types'
+import type { SettingsField } from 'virtual:settings-fields'
 
 export const SETTINGS_TABS = ['general', 'appearance', 'agreement', 'features', 'security', 'users', 'gateway', 'payment', 'email', 'backup'] as const
 export type SettingsTab = typeof SETTINGS_TABS[number]
@@ -19,13 +20,16 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { tab: 'security', id: 'admin-api-key', titleKey: 'admin.settings.adminApiKey.title' },
   { tab: 'gateway', id: 'overload-cooldown', titleKey: 'admin.settings.overloadCooldown.title' },
   { tab: 'gateway', id: 'rate-limit429cooldown', titleKey: 'admin.settings.rateLimit429Cooldown.title' },
+  { tab: 'gateway', id: 'request-failover', titleKey: 'admin.settings.requestFailover.title', keywordKeys: ['admin.settings.requestFailover.timeoutTitle', 'admin.settings.requestFailover.description'] },
   { tab: 'gateway', id: 'openai-response-header-timeout', titleKey: 'admin.settings.openaiResponseHeaderTimeout.title' },
+  { tab: 'gateway', id: 'openai-websocket-ingress', titleKey: 'admin.settings.openaiWebSocketIngress.title', keywordKeys: ['admin.settings.openaiWebSocketIngress.description'] },
   { tab: 'gateway', id: 'stream-timeout', titleKey: 'admin.settings.streamTimeout.title' },
   { tab: 'gateway', id: 'account-performance', titleKey: 'accountPerformance.settings.title', keywordKeys: ['accountPerformance.settings.windowMinutes', 'accountPerformance.settings.description'] },
   { tab: 'gateway', id: 'rectifier', titleKey: 'admin.settings.rectifier.title' },
   { tab: 'gateway', id: 'beta-policy', titleKey: 'admin.settings.betaPolicy.title', keywordKeys: ['admin.settings.betaPolicy.accountAllowlist', 'admin.settings.betaPolicy.groupAllowlist'] },
   { tab: 'gateway', id: 'openai-fast-policy', titleKey: 'admin.settings.openaiFastPolicy.title' },
   { tab: 'security', id: 'registration', titleKey: 'admin.settings.registration.title' },
+  { tab: 'security', id: 'email-code-protection', titleKey: 'admin.settings.emailCodeProtection.title', keywordKeys: ['admin.settings.emailCodeProtection.description'] },
   { tab: 'security', id: 'api-key-acl', titleKey: 'admin.settings.apiKeyAcl.title' },
   { tab: 'security', id: 'panel-rate-limit', titleKey: 'admin.settings.panelRateLimit.title' },
   { tab: 'security', id: 'captcha', titleKey: 'admin.settings.captcha.title' },
@@ -53,7 +57,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { tab: 'features', id: 'error-requests', titleKey: 'errorInsights.settingsTitle', keywordKeys: ['errorInsights.balanceLabel', 'errorInsights.hide', 'errorInsights.collapse'] },
   { tab: 'features', id: 'api-key-multi-group', titleKey: 'admin.settings.features.apiKeyMultiGroup.title', keywordKeys: ['description', 'enabled'].map(key => `admin.settings.features.apiKeyMultiGroup.${key}`) },
   { tab: 'features', id: 'request-capture', titleKey: 'admin.requestCapture.title' },
-  { tab: 'features', id: 'smart-ops-sidebar', titleKey: 'admin.settings.features.smartOpsSidebar.title' },
+  { tab: 'features', id: 'smart-ops-sidebar', titleKey: 'admin.settings.features.smartOpsSidebar.title', keywordKeys: ['accountOps.smartTitle', 'admin.settings.features.smartOpsSidebar.description'] },
   { tab: 'features', id: 'features-excel-bps-images', titleKey: 'admin.settings.features.excelBpsImages.title' },
   { tab: 'features', id: 'features-channel-monitor', titleKey: 'admin.settings.features.channelMonitor.title' },
   { tab: 'features', id: 'features-available-channels', titleKey: 'admin.settings.features.availableChannels.title' },
@@ -69,8 +73,8 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { tab: 'email', id: 'test-email', titleKey: 'admin.settings.testEmail.title' }
 ]
 
-export function settingsSearchItems(t: (key: string) => string, locale: string, plazaMode?: ModelPlazaMode): SearchNavItem[] {
-  return SETTINGS_TABS.map(tab => ({
+export function settingsSearchItems(t: (key: string) => string, locale: string, plazaMode?: ModelPlazaMode, fields: SettingsField[] = []): SearchNavItem[] {
+  const tabs: SearchNavItem[] = SETTINGS_TABS.map(tab => ({
     path: `/admin/settings?tab=${tab}`,
     label: t(`admin.settings.tabs.${tab}`),
     children: SETTINGS_SECTIONS.filter(section => section.tab === tab).map(section => ({
@@ -79,20 +83,47 @@ export function settingsSearchItems(t: (key: string) => string, locale: string, 
       keywords: [
         section.titleKey, ...(section.title ?? []), ...(section.keywordKeys ?? []).map(key => t(key)),
         ...(section.id === 'features-model-plaza' && plazaMode === 'v2'
-          ? [t('admin.settings.features.modelPlaza.performance'), t('admin.settings.features.modelPlaza.performanceHint')]
+          ? ['performance', 'performanceHint', 'scores', 'scoresHint'].map(key => t('admin.settings.features.modelPlaza.' + key))
           : [])
       ].filter(Boolean).join(' ')
     }))
   }))
+  const translate = (text: SettingsField['label']) => typeof text === 'string' ? t(text) : text[locale.startsWith('zh') ? 0 : 1]
+  const panels = new Map<string, SearchNavItem>()
+  for (const field of fields) {
+    if (['features.modelPlaza.performance', 'features.modelPlaza.scores'].includes(field.id ?? '') && plazaMode !== 'v2') continue
+    if (field.id === 'features.modelPlaza.officialCurrency' && plazaMode === 'v2') continue
+    const tab = tabs.find(item => item.path === `/admin/settings?tab=${field.tab}`)
+    if (!tab) continue
+    const section = tab.children?.find(item => item.path.endsWith(`#settings-section-${field.section}`))
+    const description = field.hint ? translate(field.hint) : ''
+    if (!field.id) {
+      if (section) section.keywords += ' ' + description
+      continue
+    }
+    const panel = field.section && panels.get(field.section)
+    const parent = section || panel || tab
+    const anchor = section ? '#settings-section-' : panel ? '#settings-field-' : ''
+    const item = {
+      path: `${tab.path}&field=${field.id}` + (anchor ? anchor + field.section : ''),
+      label: translate(field.label),
+      fieldHint: description,
+      keywords: field.id === 'features.affiliate.rebateRate' ? t('admin.settings.defaults.affiliateRebateRate') : ''
+    }
+    parent.children ??= []
+    parent.children.push(item)
+    panels.set(field.id, item)
+  }
+  return tabs
 }
 
 // Only augment a settings entry that the existing navigation permits.
-export function withSettingsSearch(items: SearchNavItem[], t: (key: string) => string, locale: string, plazaMode?: ModelPlazaMode): SearchNavItem[] {
+export function withSettingsSearch(items: SearchNavItem[], t: (key: string) => string, locale: string, plazaMode?: ModelPlazaMode, fields?: SettingsField[]): SearchNavItem[] {
   return items.map(item => ({
     ...item,
     children: item.path === '/admin/settings' && !item.expandOnly
-      ? [...(item.children ?? []), ...settingsSearchItems(t, locale, plazaMode)]
-      : item.children ? withSettingsSearch(item.children, t, locale, plazaMode) : undefined
+      ? [...(item.children ?? []), ...settingsSearchItems(t, locale, plazaMode, fields)]
+      : item.children ? withSettingsSearch(item.children, t, locale, plazaMode, fields) : undefined
   }))
 }
 

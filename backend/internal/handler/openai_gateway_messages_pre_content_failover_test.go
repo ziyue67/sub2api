@@ -89,11 +89,13 @@ func (r *preContentFailoverAccountRepo) GetOpenAITurnAdmission(ctx context.Conte
 }
 
 type preContentFailoverScenario struct {
+	maxSwitches    int
 	accounts       []service.Account
 	respond        func(call int) (*http.Response, error)
 	passthrough    *service.ErrorPassthroughService
 	requestBody    string
 	targetPlatform string
+	path           string
 }
 
 func (r *preContentFailoverAccountRepo) ListModelAvailabilityCandidates(context.Context, *int64, []string, bool) ([]service.Account, error) {
@@ -133,6 +135,9 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 	upstream := &preContentFailoverUpstream{respond: sc.respond}
 	cfg := &config.Config{RunMode: config.RunModeSimple}
 	cfg.Gateway.MaxAccountSwitches = 3
+	if sc.maxSwitches > 0 {
+		cfg.Gateway.MaxAccountSwitches = sc.maxSwitches
+	}
 	cfg.Gateway.StreamKeepaliveInterval = 1
 	cfg.Security.URLAllowlist.AllowInsecureHTTP = true
 	billingCache := service.NewBillingCacheService(nil, nil, nil, nil, nil, nil, cfg, nil)
@@ -169,13 +174,18 @@ func serveMessagesScenario(t *testing.T, sc preContentFailoverScenario) (*httpte
 		c.Next()
 	})
 	router.POST("/v1/messages", h.Messages)
+	router.POST("/v1/chat/completions", h.ChatCompletions)
 
 	rec := httptest.NewRecorder()
 	requestBody := sc.requestBody
 	if requestBody == "" {
 		requestBody = `{"model":"gpt-5.4","max_tokens":32,"messages":[{"role":"user","content":"hello"}],"stream":true}`
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/messages", bytes.NewBufferString(requestBody))
+	path := sc.path
+	if path == "" {
+		path = "/v1/messages"
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewBufferString(requestBody))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 	return rec, upstream

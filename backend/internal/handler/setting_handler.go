@@ -122,11 +122,14 @@ func (h *SettingHandler) GetPublicSettings(c *gin.Context) {
 		LeaderboardShowActualCost:            settings.LeaderboardShowActualCost,
 
 		AvailableChannelsEnabled: settings.AvailableChannelsEnabled,
+		SidebarHiddenMenuItems:   settings.SidebarHiddenMenuItems,
 		PelicanShowcaseEnabled:   settings.PelicanShowcaseEnabled,
 		SubscriptionEnabled:      settings.SubscriptionEnabled,
 		APIKeyMultiGroupEnabled:  settings.APIKeyMultiGroupEnabled,
 		PublicTransitEnabled:     settings.PublicTransitEnabled,
 		PublicTransitPageEnabled: settings.PublicTransitPageEnabled,
+
+		BillingSettlementCurrency: settings.BillingSettlementCurrency,
 
 		ModelPlazaEnabled:       settings.ModelPlazaEnabled,
 		ModelPlazaMode:          settings.ModelPlazaMode,

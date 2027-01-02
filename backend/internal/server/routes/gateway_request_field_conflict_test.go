@@ -26,11 +26,11 @@ func TestGatewayRoutesRejectConflictingFieldsMountedOnEveryGatewayRoute(t *testi
 
 	// Count actual middleware mounts, excluding regional-policy wrapping and definitions.
 	mounts := regexp.MustCompile(`(?m)^[\t ]*(?:\w+\.Use|r\.Handle)\([^\n]*\bgroupModelAllowlist\b[^\n]*`).FindAllString(source, -1)
-	require.Len(t, mounts, 6, "gateway, gemini, root aliases, codexDirect and both antigravity chains")
+	require.Len(t, mounts, 7, "gateway, gemini, root aliases, custom API, codexDirect and both antigravity chains")
 	for _, mount := range mounts {
-		if strings.HasSuffix(mount, "Use(groupModelAllowlist)") {
+		if strings.HasSuffix(mount, "Use(groupAPIFormats, groupModelAllowlist)") {
 			group := strings.TrimSpace(strings.SplitN(mount, ".Use", 2)[0])
-			require.Contains(t, source, group+".Use(groupModelAllowlist)\n\t"+group+".Use(rejectConflictingFields)")
+			require.Contains(t, source, group+".Use(groupAPIFormats, groupModelAllowlist)\n\t"+group+".Use(rejectConflictingFields)")
 		} else {
 			require.Contains(t, mount, "groupModelAllowlist, rejectConflictingFields")
 		}
@@ -38,7 +38,8 @@ func TestGatewayRoutesRejectConflictingFieldsMountedOnEveryGatewayRoute(t *testi
 
 	// Each composite rewrite must remain after duplicate-field rejection.
 	for _, group := range []string{"gateway", "gemini"} {
-		allowlist := strings.Index(source, group+".Use(groupModelAllowlist")
+		allowlist := strings.Index(source, group+".Use(groupAPIFormats, groupModelAllowlist")
+		require.NotEqual(t, -1, allowlist)
 		composite := strings.Index(source, group+".Use(composite")
 		require.Greater(t, composite, allowlist)
 	}
@@ -79,6 +80,7 @@ func TestGatewayRoutesRejectConflictingFieldsCoversGatewayRoutes(t *testing.T) {
 		{"/v1/systemone", `{` + duplicate + `}`},
 		{"/v1/contents/generations/tasks", `{` + duplicate + `}`},
 		{"/api/v3/contents/generations/tasks", `{` + duplicate + `}`},
+		{"/apis/video/v1/messages", `{` + duplicate + `}`},
 		{"/v1/live", `{"sdp":"v=0","session":{"model":"gpt-live-a","model":"gpt-live-b"}}`},
 		{"/backend-api/codex/responses", `{` + duplicate + `}`},
 		{"/backend-api/codex/realtime/calls", `{"sdp":"v=0","session":{"model":"gpt-live-a","model":"gpt-live-b"}}`},

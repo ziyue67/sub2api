@@ -460,6 +460,16 @@ func (s *RateLimitService) handleUpstreamErrorAfterStreakReset(ctx context.Conte
 			slog.Info("pool_mode_temp_unsched_pending", "account_id", account.ID, "status_code", statusCode)
 			return false
 		}
+		// Only opted-in requests use the relay-key heuristic. A relay may
+		// forward an error from one of its own accounts.
+		if RequestFailoverFromContext(ctx) != nil && isRelayAccountUnusable(statusCode, responseBody) {
+			until := time.Now().Add(relayAccountUnusableCooldown)
+			s.notifyAccountSchedulingBlocked(account, until, relayAccountUnusableReason)
+			if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, relayAccountUnusableReason); err != nil {
+				slog.Warn("relay_account_pause_failed", "account_id", account.ID, "error", err)
+			}
+			return true
+		}
 		slog.Info("pool_mode_error_skipped", "account_id", account.ID, "status_code", statusCode)
 		return false
 	}
@@ -1581,7 +1591,12 @@ func (s *RateLimitService) apply429FallbackRateLimit(ctx context.Context, accoun
 	resetAt := time.Now().Add(cooldown)
 	slog.Warn("rate_limit_429_fallback_used", "account_id", account.ID, "platform", account.Platform, "reason", reason, "using_default", cooldown.String())
 	s.notifyAccountSchedulingBlocked(account, resetAt, "429_fallback")
-	if err := s.accountRepo.SetRateLimited(ctx, account.ID, resetAt); err != nil {
+	// 兜底时长只是猜测，不得缩短并发请求已写入的明确重置时间。
+	setRateLimited := s.accountRepo.SetRateLimited
+	if extender, ok := s.accountRepo.(ollamaCloudUsageRateLimitExtender); ok {
+		setRateLimited = extender.SetRateLimitedIfLater
+	}
+	if err := setRateLimited(ctx, account.ID, resetAt); err != nil {
 		slog.Warn("rate_limit_set_failed", "account_id", account.ID, "error", err)
 	}
 }
@@ -2718,6 +2733,13 @@ func (s *RateLimitService) HandleOpenAICodexSparkRateLimit(ctx context.Context, 
 		}
 		reset := now.Add(cooldown)
 		resetAt = &reset
+		// 兜底时长不得缩短已写入的模型冷却；account 是选号时的快照，需读取最新状态。
+		latest, err := s.accountRepo.GetByID(ctx, account.ID)
+		if err != nil {
+			slog.Warn("openai_codex_spark_model_rate_limit_load_failed", "account_id", account.ID, "model", modelKey, "error", err)
+		} else if current := latest.modelRateLimitResetAt(modelKey); current != nil && current.After(reset) {
+			return true
+		}
 	}
 	if err := s.accountRepo.SetModelRateLimit(ctx, account.ID, modelKey, *resetAt, openAICodexSparkRateLimitReason); err != nil {
 		slog.Warn("openai_codex_spark_model_rate_limit_set_failed", "account_id", account.ID, "model", modelKey, "error", err)

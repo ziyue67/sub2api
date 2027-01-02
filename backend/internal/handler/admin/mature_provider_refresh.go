@@ -8,6 +8,7 @@ import (
 func (h *ChannelHandler) startMatureProviderRefresh() {
 	ctx, cancel := context.WithCancel(context.Background())
 	h.providerCancel = cancel
+	h.startReconciliation(ctx)
 	h.providerWG.Add(1)
 	go func() {
 		defer h.providerWG.Done()
@@ -42,7 +43,7 @@ func (h *ChannelHandler) RefreshDueMatureProvider(parent context.Context) (bool,
 	if err != nil {
 		return false, err
 	}
-	id, revision, err := r.ClaimMatureProviderRefresh(parent)
+	id, revision, err := r.ClaimMatureProviderRefresh(parent, h.providerKeyAccess.Load() != nil)
 	if err != nil || id == 0 {
 		return false, err
 	}

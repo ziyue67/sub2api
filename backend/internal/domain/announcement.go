@@ -45,6 +45,10 @@ var (
 type AnnouncementTargeting struct {
 	// Nil preserves the original, authenticated-only audience.
 	Public *AnnouncementPublicDisplay `json:"public,omitempty"`
+	// SubsiteID is assigned by the owner endpoint, never by an audience editor.
+	SubsiteID *int64 `json:"subsite_id,omitempty"`
+	// Legacy announcements without explicit opt-in stay on the main site.
+	IncludeSubsites bool `json:"include_subsites,omitempty"`
 	// AnyOf 表示 OR：任意一个条件组满足即可展示。
 	AnyOf []AnnouncementConditionGroup `json:"any_of,omitempty"`
 }
@@ -170,7 +174,10 @@ func (c AnnouncementCondition) Matches(userID int64, balance float64, activeSubs
 }
 
 func (t AnnouncementTargeting) NormalizeAndValidate() (AnnouncementTargeting, error) {
-	normalized := AnnouncementTargeting{AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf))}
+	if t.SubsiteID != nil {
+		return AnnouncementTargeting{}, ErrAnnouncementInvalidTarget
+	}
+	normalized := AnnouncementTargeting{IncludeSubsites: t.IncludeSubsites, AnyOf: make([]AnnouncementConditionGroup, 0, len(t.AnyOf))}
 	if t.Public != nil {
 		if len(t.AnyOf) != 0 || !t.Public.Valid() {
 			return AnnouncementTargeting{}, ErrAnnouncementInvalidTarget

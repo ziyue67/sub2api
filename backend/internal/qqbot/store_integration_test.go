@@ -90,6 +90,10 @@ func testDB(t *testing.T) *sql.DB {
 		_, err = db.Exec(string(moderationSQL))
 		require.NoError(t, err)
 	}
+	adModerationSQL, err := migrations.FS.ReadFile("468_qq_bot_ad_moderation_members.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(adModerationSQL))
+	require.NoError(t, err)
 	spamReportSQL, err := migrations.FS.ReadFile("371_qq_bot_spam_reports.sql")
 	require.NoError(t, err)
 	for range 2 {
@@ -112,6 +116,12 @@ func testDB(t *testing.T) *sql.DB {
 	require.NoError(t, err)
 	_, err = db.Exec(string(raw))
 	require.NoError(t, err)
+	raw, err = migrations.FS.ReadFile("470_qq_bot_delivery_state.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.Exec(string(raw))
+		require.NoError(t, err)
+	}
 	raw, err = migrations.FS.ReadFile("360_qq_bot_health_notifications.sql")
 	require.NoError(t, err)
 	for range 2 {
@@ -222,6 +232,16 @@ func testDB(t *testing.T) *sql.DB {
 		_, err = db.Exec(string(couponSQL))
 		require.NoError(t, err)
 	}
+	skippedSQL, err := migrations.FS.ReadFile("477_qq_bot_reward_skipped_status.sql")
+	require.NoError(t, err)
+	for range 2 {
+		_, err = db.Exec(string(skippedSQL))
+		require.NoError(t, err)
+	}
+	raw, err = migrations.FS.ReadFile("478_qq_bot_tickets.sql")
+	require.NoError(t, err)
+	_, err = db.Exec(string(raw))
+	require.NoError(t, err)
 	return db
 }
 func savedBot(t *testing.T, db *sql.DB) *Service {

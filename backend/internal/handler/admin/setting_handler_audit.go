@@ -36,11 +36,17 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.ErrorRequestsBalanceMode != after.ErrorRequestsBalanceMode {
 		changed = append(changed, service.SettingKeyErrorRequestsBalanceMode)
 	}
+	if !reflect.DeepEqual(before.SidebarHiddenMenuItems, after.SidebarHiddenMenuItems) {
+		changed = append(changed, service.SettingKeySidebarHiddenMenuItems)
+	}
 	if !reflect.DeepEqual(before.SmartOpsHiddenMenuItems, after.SmartOpsHiddenMenuItems) {
 		changed = append(changed, "smart_ops_hidden_menu_items")
 	}
 	if before.RequestCaptureEnabled != after.RequestCaptureEnabled {
 		changed = append(changed, "request_capture_enabled")
+	}
+	if before.PaofuOpsEnabled != after.PaofuOpsEnabled {
+		changed = append(changed, "paofu_ops_enabled")
 	}
 	if before.RequestCaptureQuotaMiB != after.RequestCaptureQuotaMiB {
 		changed = append(changed, "request_capture_quota_mib")
@@ -76,11 +82,17 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.FrontendURL != after.FrontendURL {
 		changed = append(changed, "frontend_url")
 	}
+	if before.EmailCodeProtection != after.EmailCodeProtection {
+		changed = append(changed, service.SettingKeyEmailCodeProtection)
+	}
 	if before.LoginRateLimitEnabled != after.LoginRateLimitEnabled {
 		changed = append(changed, "login_rate_limit_enabled")
 	}
 	if before.RegistrationIPLimitEnabled != after.RegistrationIPLimitEnabled {
 		changed = append(changed, "registration_ip_limit_enabled")
+	}
+	if !equalStringSlice(before.FrontendURLAllowlist, after.FrontendURLAllowlist) {
+		changed = append(changed, "frontend_url_allowlist")
 	}
 	if before.TotpEnabled != after.TotpEnabled {
 		changed = append(changed, "totp_enabled")
@@ -141,6 +153,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.TurnstileSiteKey != after.TurnstileSiteKey {
 		changed = append(changed, "turnstile_site_key")
+	}
+	if before.TurnstileLoginExemptThreshold != after.TurnstileLoginExemptThreshold {
+		changed = append(changed, "turnstile_login_exempt_threshold")
 	}
 	if req.TurnstileSecretKey != "" {
 		changed = append(changed, "turnstile_secret_key")
@@ -460,6 +475,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.MaxClaudeCodeVersion != after.MaxClaudeCodeVersion {
 		changed = append(changed, "max_claude_code_version")
 	}
+	if before.RetryMode != after.RetryMode {
+		changed = append(changed, "retry_mode")
+	}
 	if before.MinCodexVersion != after.MinCodexVersion {
 		changed = append(changed, "min_codex_version")
 	}
@@ -502,6 +520,33 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	if before.CatfkShopURL != after.CatfkShopURL {
 		changed = append(changed, "catfk_shop_url")
 	}
+	if before.LiandongEnabled != after.LiandongEnabled {
+		changed = append(changed, "liandong_enabled")
+	}
+	if before.LiandongDisplayName != after.LiandongDisplayName {
+		changed = append(changed, "liandong_display_name")
+	}
+	if before.LiandongShopURL != after.LiandongShopURL {
+		changed = append(changed, "liandong_shop_url")
+	}
+	if before.LiandongMerchantToken != after.LiandongMerchantToken {
+		changed = append(changed, "liandong_merchant_token")
+	}
+	if before.LiandongMerchantCookie != after.LiandongMerchantCookie {
+		changed = append(changed, "liandong_merchant_cookie")
+	}
+	if before.LiandongProxyID != after.LiandongProxyID {
+		changed = append(changed, "liandong_proxy_id")
+	}
+	if before.LiandongProxyURL != after.LiandongProxyURL {
+		changed = append(changed, "liandong_proxy_url")
+	}
+	if before.LiandongGoodsMap != after.LiandongGoodsMap {
+		changed = append(changed, "liandong_goods_map")
+	}
+	if before.LiandongSyncPricing != after.LiandongSyncPricing {
+		changed = append(changed, "liandong_sync_pricing")
+	}
 	if before.CustomMenuItems != after.CustomMenuItems {
 		changed = append(changed, "custom_menu_items")
 	}
@@ -519,6 +564,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.OpenAITTFTMode != after.OpenAITTFTMode {
 		changed = append(changed, "openai_ttft_mode")
+	}
+	if before.OpenAIPreserveReasoningID != after.OpenAIPreserveReasoningID {
+		changed = append(changed, service.SettingKeyOpenAIPreserveReasoningID)
 	}
 	if before.EnableMetadataPassthrough != after.EnableMetadataPassthrough {
 		changed = append(changed, "enable_metadata_passthrough")
@@ -546,6 +594,12 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.AntigravityUserAgentVersion != after.AntigravityUserAgentVersion {
 		changed = append(changed, "antigravity_user_agent_version")
+	}
+	if before.ReasoningEffortFallbackEnabled != after.ReasoningEffortFallbackEnabled {
+		changed = append(changed, "reasoning_effort_fallback_enabled")
+	}
+	if before.ReasoningEffortFallbackDefault != after.ReasoningEffortFallbackDefault {
+		changed = append(changed, "reasoning_effort_fallback_default")
 	}
 	if before.OpenAIRequestTimezoneEnabled != after.OpenAIRequestTimezoneEnabled {
 		changed = append(changed, "openai_request_timezone_enabled")
@@ -706,6 +760,9 @@ func diffSettings(before *service.SystemSettings, after *service.SystemSettings,
 	}
 	if before.ModelPlazaPerformanceEnabled != after.ModelPlazaPerformanceEnabled {
 		changed = append(changed, service.SettingKeyModelPlazaPerformanceEnabled)
+	}
+	if before.ModelPlazaScoresEnabled != after.ModelPlazaScoresEnabled {
+		changed = append(changed, service.SettingKeyModelPlazaScoresEnabled)
 	}
 	if before.ModelPlazaRequireAuth != after.ModelPlazaRequireAuth {
 		changed = append(changed, "model_plaza_require_auth")

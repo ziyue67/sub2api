@@ -525,6 +525,7 @@ func (r *teamRepository) UpdateTeamAtomic(ctx context.Context, teamID, actorUser
 func ensureNoUnsettledTeamBillingTx(ctx context.Context, tx *sql.Tx, teamID int64) error {
 	var pending bool
 	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM team_request_leases WHERE team_id=$1)
+ OR EXISTS(SELECT 1 FROM custom_api_task_holds WHERE team_id=$1 AND state='held')
  OR EXISTS(SELECT 1 FROM batch_image_jobs j JOIN api_keys k ON k.id=j.api_key_id
  WHERE k.team_id=$1 AND j.status NOT IN ('completed','failed','cancelled','expired'))
  OR EXISTS(SELECT 1 FROM usage_billing_events e JOIN api_keys k ON k.id=e.api_key_id
@@ -670,7 +671,7 @@ func (r *teamRepository) DissolveTeamAtomic(ctx context.Context, teamID, ownerUs
 
 		var lockedUID int64
 		if err := tx.QueryRowContext(ctx,
-			`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+			`SELECT id FROM users WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`,
 			ownerUserID,
 		).Scan(&lockedUID); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -907,7 +908,7 @@ func (r *teamRepository) DepositToTeamAtomic(
 	// Serialize with new personal leases, fixed reservations and other transfers.
 	var userStatus string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT status FROM users WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT status FROM users WHERE id=$1 AND deleted_at IS NULL FOR NO KEY UPDATE`,
 		actorUserID,
 	).Scan(&userStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1096,7 +1097,7 @@ func (r *teamRepository) WithdrawFromTeamAtomic(
 
 	var userStatus string
 	if err := tx.QueryRowContext(ctx,
-		`SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`,
+		`SELECT status FROM users WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`,
 		ownerUserID,
 	).Scan(&userStatus); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

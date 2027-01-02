@@ -136,6 +136,7 @@ func TestImagesGenerateThenReuseSavedBytesForDelivery(t *testing.T) {
 	j := Job{TransientReply: true, EventType: groupMessageCreate, GroupID: "group", MemberID: "member", MessageID: "msg", CreatedAt: time.Now()}
 	c = expectRepairDelivery(t, s, c, 4)
 	require.NoError(t, s.send(context.Background(), c, j, "", img, 2))
+	j.Kind = "chat" // Media takes precedence even for a chat job.
 	require.NoError(t, s.send(context.Background(), c, j, "", img, 3))
 	require.Equal(t, 1, generates)
 	require.Equal(t, 2, uploads)
@@ -349,5 +350,14 @@ func TestRemovedAndUnknownCommandsDoNotCallModelsOrAccessData(t *testing.T) {
 	require.Contains(t, help, "成长任务")
 	for _, removed := range []string{"/查看结果", "/新对话", "/清空"} {
 		require.NotContains(t, help, removed)
+	}
+}
+
+func TestQQDuplicateDeliveryClassification(t *testing.T) {
+	for _, tc := range []struct {
+		code int
+		want bool
+	}{{40054005, true}, {40003, false}, {40001, false}, {0, false}} {
+		require.Equal(t, tc.want, isQQDuplicateDelivery(&qqRequestError{StatusCode: 400, Code: tc.code}), tc.code)
 	}
 }

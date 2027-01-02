@@ -56,6 +56,7 @@ func RegisterUserRoutes(
 		user := authenticated.Group("/user")
 		{
 			user.GET("/profile", h.User.GetProfile)
+			user.GET("/gift-credits", h.User.MyGifts)
 			user.GET("/auto-credit", h.User.GetMyAutoCredit)
 			if h.Admin != nil && h.Admin.Setting != nil {
 				user.GET("/key-risks", h.Admin.Setting.GetMyKeyRisks)
@@ -265,6 +266,13 @@ func RegisterUserRoutes(
 			catfk.POST("/checkout", panelRateLimiter.Heavy(), shop.Checkout)
 			catfk.POST("/query", shop.Check(false))
 			catfk.POST("/redeem", panelRateLimiter.Heavy(), shop.Check(true))
+
+			ld := authenticated.Group("/liandong")
+			ld.GET("/products", shop.LiandongProducts)
+			ld.POST("/readiness", shop.LiandongReadiness)
+			ld.POST("/order", panelRateLimiter.Heavy(), shop.LiandongOrder)
+			ld.POST("/check", shop.LiandongCheck)
+			ld.POST("/cancel", panelRateLimiter.Heavy(), shop.LiandongCancel)
 		}
 
 		// 卡密兑换

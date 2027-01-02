@@ -37,6 +37,7 @@ func TestQQBotBindingManagementRequiresAdmin(t *testing.T) {
 			}
 			c.Next()
 		})
+		r.GET("/messages/image", h.ArchiveImage)
 		r.GET("/bindings", h.ListBindings)
 		r.DELETE("/bindings/:user_id", h.Unbind)
 		r.GET("/config", h.GetConfig)
@@ -50,7 +51,7 @@ func TestQQBotBindingManagementRequiresAdmin(t *testing.T) {
 		r.GET("/activity-templates", h.ActivityTemplates)
 		r.POST("/activity-templates", h.ApplyActivityTemplate)
 		for _, route := range []struct{ method, path string }{
-			{"GET", "/bindings"}, {"DELETE", "/bindings/7"},
+			{"GET", "/messages/image"}, {"GET", "/bindings"}, {"DELETE", "/bindings/7"},
 			{"GET", "/config"}, {"PUT", "/config"},
 			{"GET", "/runtime"}, {"POST", "/probe/qq"},
 			{"GET", "/setup/options"}, {"GET", "/setup/checks"}, {"PUT", "/setup"}, {"POST", "/setup/probe/qq"}, {"GET", "/activity-templates"}, {"POST", "/activity-templates"},
@@ -307,4 +308,27 @@ func TestQQBotEmailBindingPreviewWithoutLoginAndNoTokenEcho(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, 400, w.Code)
 	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestQQBotUnmuteRequiresAuthenticatedAdminAndMember(t *testing.T) {
+	for _, tc := range []struct {
+		role   string
+		userID int64
+		status int
+	}{
+		{"user", 42, http.StatusForbidden},
+		{"admin", 0, http.StatusForbidden},
+		{"admin", 42, http.StatusBadRequest},
+	} {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Set(string(middleware.ContextKeyUserRole), tc.role)
+		if tc.userID != 0 {
+			c.Set(string(middleware.ContextKeyUser), middleware.AuthSubject{UserID: tc.userID})
+		}
+		c.Request = httptest.NewRequest(http.MethodPost, "/moderation/actions", strings.NewReader(`{"app_id":"app","group_id":"group","action":"unmute","reason":"误判","actor_id":99}`))
+		h := NewQQBotHandler(qqbot.New(nil, qqTestEncryptor{}, true, nil))
+		h.ManualModeration(c)
+		require.Equal(t, tc.status, w.Code)
+	}
 }

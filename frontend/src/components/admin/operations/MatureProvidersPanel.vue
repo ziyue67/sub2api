@@ -1,152 +1,384 @@
 <template>
-  <section class="space-y-4" :aria-label="t('matureProviders.title')">
-    <header class="flex flex-wrap items-center justify-between gap-3">
-      <div>
-        <div class="flex items-center gap-2"><h2 class="text-xl font-semibold">{{ t('matureProviders.title') }}</h2><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.matureProviders" :user-id="auth.user?.id" /></div>
-        <p class="mt-1 text-sm text-gray-500">{{ t('matureProviders.description') }}</p>
+  <section class="min-w-0" :aria-label="t('channelConfig.title')">
+    <div v-if="shownDiscoveries.length" class="mb-4 space-y-2">
+      <div v-for="entry in shownDiscoveries" :key="entry.base_url" class="flex flex-wrap items-center gap-2 rounded-lg bg-primary-50 px-4 py-2 text-sm dark:bg-primary-950/30">
+        <p class="flex-1">{{ t('matureProviders.connect.discovered', { host: upstreamHost(entry.base_url), count: entry.count }) }}</p>
+        <button type="button" class="btn btn-secondary btn-sm" @click="openImport(entry)">{{ t('matureProviders.connect.takeIn') }}</button>
+        <button type="button" class="btn btn-secondary btn-sm" @click="dismiss(entry)">{{ t('matureProviders.connect.dismiss') }}</button>
       </div>
-      <div class="flex items-center gap-2"><a href="/admin/account-ops" class="btn btn-secondary">{{ t('accountOps.accountRules') }}</a><NewFeatureBadge :notice-id="NEW_FEATURE_NOTICES.accountOpsProviderBalance" :user-id="auth.user?.id" /></div>
-      <button class="btn btn-primary" data-testid="provider-add" @click="edit()">{{ t('matureProviders.add') }}</button>
-    </header>
-    <form class="flex flex-wrap gap-2" @submit.prevent="search">
-      <input v-model="query" :aria-label="t('matureProviders.search')" :placeholder="t('matureProviders.search')" class="input min-w-0 flex-1" maxlength="120" />
-      <select v-model="status" :aria-label="t('matureProviders.status')" class="input"><option value="">{{ t('matureProviders.allStatuses') }}</option><option v-for="state in states" :key="state" :value="state">{{ t(`matureProviders.${state}`) }}</option></select>
-      <button class="btn btn-secondary" :disabled="loading">{{ t('matureProviders.search') }}</button>
-    </form>
-    <p v-if="error && !formOpen" role="alert" class="rounded-lg bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950">{{ error }}</p>
-    <p v-if="loading" role="status" class="text-sm text-gray-500">{{ t('matureProviders.loading') }}</p>
-    <p v-else-if="!error && !providers.length" class="card p-6 text-center text-gray-500">{{ t('matureProviders.empty') }}</p>
-    <div class="grid gap-4 xl:grid-cols-2">
-      <article v-for="p in providers" :key="p.id" class="card min-w-0 space-y-4 p-5">
-        <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0"><h3 class="break-words font-semibold">{{ p.name }}</h3><a :href="p.base_url" target="_blank" rel="noopener noreferrer" class="mt-1 block break-all text-sm text-primary-600 underline">{{ p.base_url }}</a></div>
-          <span class="shrink-0 rounded-full px-2.5 py-1 text-xs" :class="p.status === 'connected' ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950' : 'bg-gray-100 text-gray-600 dark:bg-dark-800 dark:text-gray-300'">{{ t(`matureProviders.${p.status}`) }}</span>
+    </div>
+    <div class="card min-w-0 p-4 sm:p-5">
+      <div v-if="total > 5 || filtering" class="mb-3 flex items-center gap-2">
+        <SearchInput v-model="query" class="min-w-0 flex-1" :placeholder="t('matureProviders.search')" @search="reload" />
+        <select v-model="status" :aria-label="t('matureProviders.status')" class="input w-auto" @change="reload">
+          <option value="">{{ t('matureProviders.allStatuses') }}</option>
+          <option v-for="state in states" :key="state" :value="state">{{ t(`matureProviders.state.${state}`) }}</option>
+        </select>
+      </div>
+      <p v-if="loadError" role="alert" class="p-3 text-sm text-red-600 dark:text-red-400">{{ loadError }}</p>
+      <p v-if="loading && !providers.length" role="status" class="py-10 text-center text-sm text-gray-500">{{ t('matureProviders.loading') }}</p>
+      <div v-else-if="!loadError && !providers.length" class="py-8 text-center text-sm text-gray-500" data-testid="provider-empty">
+        <p>{{ t(filtering ? 'matureProviders.noMatch' : 'matureProviders.empty') }}</p>
+        <button v-if="!filtering" type="button" class="btn btn-primary mt-4" data-testid="provider-add" @click="openNew">{{ t('matureProviders.connect.add') }}</button>
+      </div>
+      <ul v-if="providers.length" class="divide-y divide-gray-100 dark:divide-dark-700">
+        <ProviderRow v-for="provider in providers" :key="provider.id" :provider="provider" :usage="usage.get(provider.id)" :group-names="groupNames"
+          :refreshing="refreshing.has(provider.id)" :error="rowErrors.get(provider.id)" :opening-account="openingAccount" :hold-busy="holdBusy === provider.id"
+          :working="working !== 0" :failures="failures.get(provider.id) ?? []" :result="bulkResults.get(provider.id)"
+          @add="connection = { provider }" @edit="form = provider" @remove="deleting = provider" @refresh="refresh(provider)"
+          @hold="held => changeHold(provider, held)" @edit-account="account => editAccount(provider, account)"
+          @bulk="(action, accounts) => chooseBulk(provider, action, accounts)" />
+      </ul>
+      <p v-if="usageFailed" role="status" class="mt-3 text-sm text-amber-700 dark:text-amber-300">{{ t('matureProviders.usageFailed') }}</p>
+      <div v-if="total > pageSize" class="mt-4 flex items-center justify-between gap-3 text-sm text-gray-600 dark:text-gray-300">
+        <span>{{ t('matureProviders.pageOf', { page, total }) }}</span>
+        <div class="flex gap-2">
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading || page <= 1" @click="turn(-1)">{{ t('matureProviders.previous') }}</button>
+          <button type="button" class="btn btn-secondary btn-sm" :disabled="loading || page * pageSize >= total" @click="turn(1)">{{ t('matureProviders.next') }}</button>
         </div>
-        <dl class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-          <div v-for="metric in metrics" :key="metric" class="min-w-0"><dt class="text-xs text-gray-500">{{ t(`matureProviders.${metric}`) }}</dt><dd :data-testid="`provider-${p.id}-${metric}`" class="mt-1 break-words text-sm font-medium">{{ amount(p, metric) }}</dd></div>
-        </dl>
-        <p v-if="lowBalance(p)" class="rounded-lg bg-amber-50 p-2 text-sm text-amber-800 dark:bg-amber-950">{{ t('matureProviders.lowBalance') }}</p>
-        <p v-if="p.last_error" class="text-sm text-red-600">{{ p.last_error }}</p>
-        <p v-if="p.notes" class="break-words text-sm text-gray-500">{{ p.notes }}</p>
-        <div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-gray-500"><span>{{ p.site_type }}</span><span>{{ t('matureProviders.cost') }}: {{ p.cost_multiplier ?? t('matureProviders.unknown') }}</span><span>{{ t('matureProviders.observed') }}: {{ p.observed_at ? new Date(p.observed_at).toLocaleString() : t('matureProviders.never') }}</span></div>
-        <div class="flex flex-wrap gap-2 border-t border-gray-100 pt-3 dark:border-dark-700">
-          <button class="btn btn-secondary btn-sm" :disabled="busy !== null || !p.has_credential" @click="refresh(p)">{{ t('matureProviders.refresh') }}</button>
-          <button class="btn btn-secondary btn-sm" :data-testid="`provider-${p.id}-edit`" @click="edit(p)">{{ t('matureProviders.edit') }}</button>
-          <a class="btn btn-secondary btn-sm" :href="p.base_url" target="_blank" rel="noopener noreferrer">{{ t('matureProviders.login') }}</a>
-          <button class="btn btn-secondary btn-sm text-red-600" @click="deleting = p">{{ t('matureProviders.remove') }}</button>
+      </div>
+    </div>
+
+    <ProviderFormDialog v-if="form" :key="form.id" :provider="form" @close="form = undefined" @saved="saved" />
+    <ProviderAddAccountsDialog v-if="connection" :provider="connection.provider" :discovery="connection.discovery" :discoveries="discoveries" @close="connection = undefined" @changed="accountsChanged" />
+    <EditAccountModal v-if="editing" :key="editing.id" show :account="editing" :proxies="proxies" :proxies-loading="proxiesLoading" :proxies-load-error="proxiesError" :groups="groups" @retry-proxies="loadProxies" @close="editing = null" @updated="pollUsage" />
+    <ConfirmDialog :show="!!deleting" danger :title="t('matureProviders.removeTitle', { name: deleting?.name })" :message="deleteMessage" :confirm-text="t('matureProviders.remove')" @confirm="remove" @cancel="deleting = undefined" />
+    <ConfirmDialog :show="!!holdConflict" danger :title="t('matureProviders.connect.stop')" :message="t('matureProviders.connect.emptyGroups')" :confirm-text="t('matureProviders.connect.stop')" @confirm="confirmHold" @cancel="holdConflict = undefined">
+      <ul class="list-disc space-y-1 pl-5 text-sm">
+        <li v-for="group in holdConflict?.groups" :key="group.id">{{ group.name }}</li>
+      </ul>
+    </ConfirmDialog>
+    <BaseDialog v-if="bulk" show :title="t(`matureProviders.connect.actions.${bulk.action}`)" width="narrow" @close="bulk = undefined">
+      <p class="mb-3 text-sm text-gray-600 dark:text-gray-400">{{ t(`matureProviders.connect.bulkText.${bulk.action}`, { count: bulk.accounts.length }) }}</p>
+      <GroupSelector v-if="bulk.action === 'groups'" v-model="bulkGroups" :groups="bulkGroupOptions" :label="t('matureProviders.connect.replaceGroups')" />
+      <label v-if="bulk.action === 'priority'" class="block text-sm">
+        {{ t('admin.accounts.priority') }}
+        <input v-model.number="bulkPriority" class="input mt-1 w-full" type="number" min="1" step="1" />
+      </label>
+      <div v-for="account in bulkGateways" :key="account.id" class="mt-3 rounded border p-3 dark:border-dark-600">
+        <p class="text-sm font-medium">{{ account.name }}</p>
+        <p v-if="!account.group_ids?.length" class="text-xs text-amber-700 dark:text-amber-300">{{ t('matureProviders.noGroupHint') }}</p>
+        <template v-else>
+          <label class="mt-2 block text-sm">
+            {{ t('matureProviders.connect.testModel') }}
+            <input v-model.trim="bulkModelIDs[account.id]" type="text" :list="`upstream-test-models-${account.id}`" class="input mt-1 w-full" @focus="loadTestModels(account.id)" />
+            <datalist :id="`upstream-test-models-${account.id}`">
+              <option v-for="model in testModels[account.id] ?? []" :key="model" :value="model" />
+            </datalist>
+          </label>
+          <label v-if="account.group_ids.length > 1" class="mt-2 block text-sm">
+            {{ t('matureProviders.connect.localGroups') }}
+            <select v-model.number="bulkTestGroups[account.id]" class="input mt-1 w-full">
+              <option v-for="id in account.group_ids" :key="id" :value="id">{{ groupNames.get(id) ?? '#' + id }}</option>
+            </select>
+          </label>
+        </template>
+      </div>
+      <template #footer>
+        <div class="flex flex-wrap justify-end gap-2">
+          <button class="btn btn-secondary" type="button" @click="bulk = undefined">{{ t('common.cancel') }}</button>
+          <button class="btn btn-primary" type="button" :disabled="bulkInvalid" @click="runBulk">{{ t('common.confirm') }}</button>
         </div>
-      </article>
-    </div>
-    <div class="flex items-center justify-between gap-3 text-sm"><span>{{ t('matureProviders.total') }}: {{ total }} · {{ t('matureProviders.page') }} {{ page }}</span><div class="flex gap-2"><button class="btn btn-secondary" :disabled="loading || page <= 1" @click="changePage(-1)">{{ t('matureProviders.previous') }}</button><button class="btn btn-secondary" :disabled="loading || page * pageSize >= total" @click="changePage(1)">{{ t('matureProviders.next') }}</button></div></div>
-    <div v-if="formOpen" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" @keydown.esc="close">
-      <section role="dialog" aria-modal="true" :aria-label="t(editID == null ? 'matureProviders.add' : 'matureProviders.edit')" class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl bg-white p-5 shadow-xl dark:bg-dark-900">
-        <div class="mb-4 flex items-center justify-between"><h3 class="text-lg font-semibold">{{ t(editID == null ? 'matureProviders.add' : 'matureProviders.edit') }}</h3><button type="button" :disabled="saving" :aria-label="t('matureProviders.close')" class="btn btn-secondary" @click="close">×</button></div>
-        <form data-testid="provider-save" class="space-y-4" @submit.prevent="save">
-          <p v-if="error" role="alert" class="text-sm text-red-600">{{ error }}</p>
-          <div class="grid gap-3 sm:grid-cols-2">
-            <label class="text-sm">{{ t('matureProviders.name') }}<input v-model="draft.name" data-testid="provider-name" required maxlength="120" class="input mt-1 w-full" /></label>
-            <label class="text-sm">{{ t('matureProviders.siteType') }}<select v-model="draft.site_type" class="input mt-1 w-full"><option value="sub2api">Sub2API</option><option value="newapi">New API</option></select></label>
-          </div>
-          <label class="block text-sm">{{ t('matureProviders.url') }}<input v-model="draft.base_url" data-testid="provider-url" type="url" required placeholder="https://provider.example.com" class="input mt-1 w-full" /></label>
-          <div class="grid gap-3 sm:grid-cols-2">
-            <label class="text-sm">{{ t('matureProviders.authMode') }}<select v-model="draft.auth_mode" class="input mt-1 w-full"><option value="token">{{ t('matureProviders.token') }}</option><option value="password">{{ t('matureProviders.passwordMode') }}</option></select></label>
-            <label v-if="draft.auth_mode === 'password'" class="text-sm">{{ t('matureProviders.account') }}<input v-model="draft.account" autocomplete="off" maxlength="320" class="input mt-1 w-full" /></label>
-            <label v-if="draft.site_type === 'newapi' && draft.auth_mode === 'token'" class="text-sm">{{ t('matureProviders.userID') }}<input v-model="draft.user_id" maxlength="128" class="input mt-1 w-full" /></label>
-          </div>
-          <label class="block text-sm">{{ t(draft.auth_mode === 'password' ? 'matureProviders.password' : 'matureProviders.token') }}<input v-model="credential" type="password" autocomplete="new-password" :placeholder="t(editID == null ? 'matureProviders.optionalCredential' : 'matureProviders.keepCredential')" class="input mt-1 w-full" /></label>
-          <label v-if="draft.auth_mode === 'token' && draft.site_type === 'sub2api'" class="block text-sm">{{ t('matureProviders.refreshToken') }}<input v-model="refreshToken" type="password" autocomplete="new-password" class="input mt-1 w-full" /></label>
-          <p class="text-xs text-gray-500">{{ t('matureProviders.credentialNote') }}</p>
-          <div class="grid gap-3 sm:grid-cols-2">
-            <label class="text-sm">{{ t('matureProviders.cost') }}<input v-model="cost" type="number" min="0" max="1000000000" step="any" class="input mt-1 w-full" /></label>
-            <label class="text-sm">{{ t('matureProviders.threshold') }}<input v-model="threshold" type="number" min="0" max="1000000000" step="any" class="input mt-1 w-full" /></label>
-          </div>
-          <label class="block text-sm">{{ t('matureProviders.refreshInterval') }}<input v-model.number="draft.refresh_interval_seconds" type="number" min="0" max="86400" step="1" class="input mt-1 w-full" /></label>
-          <p class="text-xs text-gray-500">{{ t('matureProviders.refreshIntervalNote') }}</p>
-          <p class="text-xs text-gray-500">{{ t('matureProviders.costNote') }}</p>
-          <label class="flex items-center gap-2 text-sm"><input v-model="draft.suppress_low_balance_alert" type="checkbox" />{{ t('matureProviders.suppress') }}</label>
-          <label class="block text-sm">{{ t('matureProviders.notes') }}<textarea v-model="draft.notes" maxlength="1000" rows="2" class="input mt-1 w-full" /></label>
-          <div class="flex justify-end gap-2"><button type="button" class="btn btn-secondary" :disabled="saving" @click="close">{{ t('matureProviders.cancel') }}</button><button class="btn btn-primary" :disabled="saving">{{ t('matureProviders.save') }}</button></div>
-        </form>
-      </section>
-    </div>
-    <div v-if="deleting" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
-      <section role="dialog" aria-modal="true" :aria-label="t('matureProviders.remove')" class="w-full max-w-md space-y-4 rounded-2xl bg-white p-5 dark:bg-dark-900"><h3 class="font-semibold">{{ t('matureProviders.remove') }} · {{ deleting.name }}</h3><p class="text-sm">{{ t('matureProviders.deleteNote') }}</p><div class="flex justify-end gap-2"><button class="btn btn-secondary" :disabled="busy !== null" @click="deleting = null">{{ t('matureProviders.cancel') }}</button><button class="btn btn-primary" :disabled="busy !== null" @click="remove">{{ t('matureProviders.confirmDelete') }}</button></div></section>
-    </div>
+      </template>
+    </BaseDialog>
   </section>
 </template>
+
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAuthStore } from '@/stores/auth'
-import NewFeatureBadge from '@/components/common/NewFeatureBadge.vue'
-import { NEW_FEATURE_NOTICES } from '@/constants/newFeatureNotices'
-import { listProviders, saveProvider, refreshProvider, deleteProvider, type MatureProvider, type ProviderInput } from '@/api/admin/matureProviders'
-const props = defineProps<{ passive?: boolean }>()
+import { deleteProvider, discoverProviders, getProvider, getProviderUsage, listProviders, refreshProvider, removeProviderAccount, setProviderHold, type DiscoveredProvider, type MatureProvider, type ProviderMember, type ProviderUsage } from '@/api/admin/matureProviders'
+import { bulkUpdate, getAvailableModels, getById as getAccount } from '@/api/admin/accounts'
+import { buildApiUrl } from '@/api/client'
+import { getAll as getGroups } from '@/api/admin/groups'
+import { getAllWithCount as getProxies } from '@/api/admin/proxies'
+import type { Account, AdminGroup, Proxy } from '@/types'
+import { consumeAccountTestStream } from '@/utils/accountTestStream'
+import { providerErrorText } from '@/utils/providerErrors'
+import BaseDialog from '@/components/common/BaseDialog.vue'
+import ConfirmDialog from '@/components/common/ConfirmDialog.vue'
+import GroupSelector from '@/components/common/GroupSelector.vue'
+import SearchInput from '@/components/common/SearchInput.vue'
+import ProviderAddAccountsDialog from './ProviderAddAccountsDialog.vue'
+import ProviderFormDialog from './ProviderFormDialog.vue'
+import ProviderRow, { type BulkAction, type BulkFailure } from './ProviderRow.vue'
+import { upstreamHost } from './providerDisplay'
+
+const EditAccountModal = defineAsyncComponent(() => import('@/components/account/EditAccountModal.vue').then(module => module.default))
+
 const emit = defineEmits<{ changed: [] }>()
-const { t } = useI18n(), auth = useAuthStore()
-const providers = ref<MatureProvider[]>([]), total = ref(0), page = ref(1), pageSize = 20
-const query = ref(''), status = ref(''), loading = ref(false), error = ref(''), busy = ref<number | null>(null)
+const { t } = useI18n()
+const auth = useAuthStore()
 const states = ['unknown', 'connected', 'disconnected'] as const
-const metrics = ['balance', 'today_spend', 'total_spend', 'total_recharge'] as const
-const formOpen = ref(false), editID = ref<number | null>(null), saving = ref(false), deleting = ref<MatureProvider | null>(null)
-const defaults = (): ProviderInput => ({ refresh_interval_seconds: 0, name: '', site_type: 'sub2api', base_url: '', notes: '', cost_multiplier: null, low_balance_threshold: null, suppress_low_balance_alert: false, auth_mode: 'token', account: '', user_id: '' })
-const draft = ref<ProviderInput>(defaults()), credential = ref(''), refreshToken = ref(''), cost = ref<string | number>(''), threshold = ref<string | number>('')
-let controller: AbortController | undefined, generation = 0, alive = true
-const refreshed = new Set<number>()
-function amount(p: MatureProvider, field: typeof metrics[number]) {
-  const value = p.metrics[field]
-  return value == null || !Number.isFinite(value) ? t('matureProviders.unknown') : `${p.metrics.currency || t('matureProviders.currencyUnknown')} ${value.toLocaleString(undefined, { maximumFractionDigits: 6 })}`
-}
-function lowBalance(p: MatureProvider) { return p.status === 'connected' && !p.suppress_low_balance_alert && p.low_balance_threshold != null && p.metrics.balance != null && p.metrics.balance < p.low_balance_threshold }
-function message(e: unknown) { return t((e as { status?: number })?.status === 409 ? 'matureProviders.conflict' : 'matureProviders.failed') }
-async function refreshVisible(items: MatureProvider[], current: number) {
-  if (props.passive || formOpen.value || current !== generation) return
-  const pending = items.filter(p => p.has_credential && !refreshed.has(p.id))
-  if (!pending.length) return
-  for (const provider of pending) {
-    refreshed.add(provider.id)
-    if (!alive || formOpen.value || current !== generation) return
-    try { await refreshProvider(provider) } catch { /* keep the last saved card */ }
-  }
-  if (alive && !formOpen.value && current === generation) await load()
-}
+const pageSize = 20
+const providers = ref<MatureProvider[]>([])
+const total = ref(0), page = ref(1), query = ref(''), status = ref('')
+const loading = ref(false), loadError = ref('')
+const rowErrors = ref(new Map<number, string>())
+const refreshing = ref(new Set<number>())
+const filtering = computed(() => !!(query.value || status.value))
+const form = ref<MatureProvider>()
+const connection = ref<{ provider?: MatureProvider; discovery?: DiscoveredProvider }>()
+const deleting = ref<MatureProvider>()
+const discoveries = ref<DiscoveredProvider[]>([])
+const ignored = ref(new Set<string>())
+const dismissKey = computed(() => `sub2api:upstream-connect-dismissed:${auth.user?.id ?? ''}`)
+const shownDiscoveries = computed(() => discoveries.value.filter(entry => !ignored.value.has(entry.base_url)))
+const usage = ref(new Map<number, ProviderUsage>()), usageFailed = ref(false)
+const groups = ref<AdminGroup[]>([])
+const groupNames = computed(() => new Map(groups.value.map(group => [group.id, group.name])))
+
+let listing: AbortController | undefined
+let discovering: AbortController | undefined
 async function load() {
-  controller?.abort(); controller = new AbortController(); const current = ++generation; loading.value = true
+  listing?.abort()
+  const request = listing = new AbortController()
+  loading.value = true
+  loadError.value = ''
   try {
-    const result = await listProviders({ search: query.value, status: status.value, page: page.value, page_size: pageSize }, controller.signal)
-    if (alive && current === generation) { providers.value = result.items; total.value = result.total; await refreshVisible(result.items, current) }
-  }
-  catch (e) { if (alive && current === generation) error.value = message(e) }
-  finally { if (alive && current === generation) loading.value = false }
+    const result = await listProviders({ search: query.value, status: status.value, page: page.value, page_size: pageSize }, request.signal)
+    if (request.signal.aborted) return
+    providers.value = result.items
+    total.value = result.total
+    void pollUsage()
+  } catch (error) { if (!request.signal.aborted) loadError.value = providerErrorText(error, t) }
+  finally { if (!request.signal.aborted) loading.value = false }
 }
-function search() { page.value = 1; error.value = ''; void load() }
-function changePage(delta: number) { page.value += delta; error.value = ''; void load() }
-function edit(p?: MatureProvider) {
-  error.value = ''; editID.value = p?.id ?? null
-  draft.value = p ? { refresh_interval_seconds: p.refresh_interval_seconds || 0, name: p.name, site_type: p.site_type, base_url: p.base_url, notes: p.notes, cost_multiplier: p.cost_multiplier, low_balance_threshold: p.low_balance_threshold, suppress_low_balance_alert: p.suppress_low_balance_alert ?? false, auth_mode: p.auth_mode || 'token', account: p.account || '', user_id: p.user_id || '', revision: p.revision } : defaults()
-  credential.value = ''; refreshToken.value = ''; cost.value = p?.cost_multiplier ?? ''; threshold.value = p?.low_balance_threshold ?? ''; formOpen.value = true
+async function discover() {
+  discovering?.abort()
+  const request = discovering = new AbortController()
+  try {
+    const items = await discoverProviders(request.signal)
+    if (!request.signal.aborted) discoveries.value = items ?? []
+  } catch { /* The upstream list remains available if discovery fails. */ }
 }
-function close() { if (saving.value) return; formOpen.value = false; credential.value = ''; refreshToken.value = ''; error.value = '' }
-async function save() {
-  if (saving.value) return
-  saving.value = true; error.value = ''
-  const input = { ...draft.value, cost_multiplier: cost.value === '' ? null : Number(cost.value), low_balance_threshold: threshold.value === '' ? null : Number(threshold.value) }
-  if (credential.value) { if (input.auth_mode === 'password') input.password = credential.value; else input.access_token = credential.value }
-  if (refreshToken.value && input.auth_mode === 'token' && input.site_type === 'sub2api') input.refresh_token = refreshToken.value
-  try { await saveProvider(editID.value, input); formOpen.value = false; credential.value = ''; refreshToken.value = ''; await load(); emit('changed') }
-  catch (e) { error.value = message(e) }
-  finally { saving.value = false }
+function reload() { page.value = 1; void load() }
+function turn(step: number) { page.value += step; void load() }
+function openNew() { connection.value = {} }
+function openImport(discovery: DiscoveredProvider) { connection.value = { discovery } }
+function dismiss(entry: DiscoveredProvider) {
+  ignored.value.add(entry.base_url)
+  try { localStorage.setItem(dismissKey.value, JSON.stringify([...ignored.value])) } catch { /* Keep it hidden for this visit. */ }
 }
-async function refresh(p: MatureProvider) {
-  if (busy.value !== null) return
-  busy.value = p.id; error.value = ''
-  try { await refreshProvider(p); await load() } catch (e) { error.value = message(e) } finally { busy.value = null }
+function changed() { emit('changed'); void load(); void discover() }
+function put(provider: MatureProvider) { providers.value = providers.value.map(old => old.id === provider.id ? provider : old) }
+function accountsChanged(provider: MatureProvider) {
+  changed()
+  if (provider.auth_mode === 'key') void refresh(provider).then(pollUsage)
 }
+function saved(provider: MatureProvider) { form.value = undefined; put(provider); changed() }
+
+let timer: ReturnType<typeof setTimeout> | undefined, polling: AbortController | undefined, alive = true
+async function pollUsage() {
+  clearTimeout(timer)
+  polling?.abort()
+  if (!alive || document.hidden || !providers.value.length) return
+  const request = polling = new AbortController()
+  try {
+    const items = await getProviderUsage(providers.value.map(provider => provider.id), request.signal)
+    if (request.signal.aborted) return
+    usage.value = new Map(items.map(item => [item.provider_id, item]))
+    usageFailed.value = false
+  } catch { if (!request.signal.aborted) usageFailed.value = true }
+  if (!request.signal.aborted) timer = setTimeout(pollUsage, 5000)
+}
+
+async function refresh(provider: MatureProvider) {
+  if (refreshing.value.has(provider.id)) return
+  refreshing.value.add(provider.id)
+  rowErrors.value.delete(provider.id)
+  try { put(await refreshProvider(provider)) } catch (error) {
+    rowErrors.value.set(provider.id, providerErrorText(error, t))
+    try { put(await getProvider(provider.id)) } catch { /* Keep last saved settings. */ }
+  } finally { refreshing.value.delete(provider.id) }
+}
+async function refreshAll() {
+  await load()
+  void discover()
+  for (const provider of providers.value) await refresh(provider)
+  void pollUsage()
+  emit('changed')
+}
+defineExpose({ openNew, refreshAll })
+
+const deleteMessage = computed(() => {
+  const count = usage.value.get(deleting.value?.id ?? 0)?.accounts.length ?? 0
+  return count ? t('matureProviders.removeNoteAccounts', { count }) : t('matureProviders.removeNote')
+})
 async function remove() {
-  if (!deleting.value || busy.value !== null) return
-  busy.value = deleting.value.id; error.value = ''
-  try { await deleteProvider(deleting.value); deleting.value = null; await load(); emit('changed') } catch (e) { error.value = message(e); deleting.value = null } finally { busy.value = null }
+  const provider = deleting.value
+  if (!provider) return
+  deleting.value = undefined
+  try {
+    await deleteProvider(provider)
+    if (providers.value.length === 1 && page.value > 1) page.value--
+    changed()
+  } catch (error) { rowErrors.value.set(provider.id, providerErrorText(error, t)) }
 }
-onMounted(load)
-onBeforeUnmount(() => { alive = false; generation++; controller?.abort(); credential.value = ''; refreshToken.value = '' })
+
+const holdBusy = ref(0)
+const holdConflict = ref<{ provider: MatureProvider; groups: { id: number; name: string }[] }>()
+async function changeHold(provider: MatureProvider, held: boolean, confirm = false) {
+  if (holdBusy.value) return
+  holdBusy.value = provider.id
+  rowErrors.value.delete(provider.id)
+  try {
+    await setProviderHold(provider.id, held, confirm)
+    put(await getProvider(provider.id))
+    void pollUsage()
+  } catch (error) {
+    const response = error as { reason?: string; metadata?: { groups?: string } }
+    if (response.reason === 'PROVIDER_HOLD_EMPTIES_GROUPS' && response.metadata?.groups) {
+      try {
+        holdConflict.value = { provider, groups: JSON.parse(response.metadata.groups) }
+      } catch { rowErrors.value.set(provider.id, t('matureProviders.connect.emptyGroups')) }
+    } else rowErrors.value.set(provider.id, providerErrorText(error, t))
+  } finally { holdBusy.value = 0 }
+}
+function confirmHold() {
+  const conflict = holdConflict.value
+  holdConflict.value = undefined
+  if (conflict) void changeHold(conflict.provider, true, true)
+}
+
+const editing = shallowRef<Account | null>(null), openingAccount = ref(0)
+const proxies = ref<Proxy[]>([]), proxiesLoading = ref(false), proxiesError = ref(false)
+async function loadProxies() {
+  proxiesLoading.value = true
+  proxiesError.value = false
+  try { proxies.value = await getProxies() } catch { proxiesError.value = true }
+  finally { proxiesLoading.value = false }
+}
+async function editAccount(provider: MatureProvider, account: ProviderMember) {
+  openingAccount.value = account.id
+  rowErrors.value.delete(provider.id)
+  try {
+    const detail = await getAccount(account.id)
+    if (!alive || openingAccount.value !== account.id) return
+    editing.value = detail
+    void loadProxies()
+  } catch (error) {
+    if (openingAccount.value !== account.id) return
+    rowErrors.value.set(provider.id, providerErrorText(error, t))
+    void pollUsage()
+  } finally { if (openingAccount.value === account.id) openingAccount.value = 0 }
+}
+
+const bulk = ref<{ provider: MatureProvider; action: BulkAction; accounts: ProviderMember[] }>()
+const bulkGroups = ref<number[]>([])
+const bulkPriority = ref<number | ''>('')
+const bulkModelIDs = ref<Record<number, string>>({})
+const bulkTestGroups = ref<Record<number, number>>({})
+const testModels = ref<Record<number, string[]>>({})
+const bulkGateways = computed(() => bulk.value?.action === 'test' ? bulk.value.accounts.filter(account => account.platform === 'gateway') : [])
+const bulkInvalid = computed(() => bulk.value?.action === 'priority'
+  ? typeof bulkPriority.value !== 'number' || !Number.isInteger(bulkPriority.value) || bulkPriority.value < 1
+  : bulkGateways.value.some(account => account.group_ids?.length && !bulkModelIDs.value[account.id]))
+const working = ref(0)
+const failures = ref(new Map<number, BulkFailure[]>())
+const bulkResults = ref(new Map<number, string>())
+const bulkGroupOptions = computed(() => groups.value.filter(group => bulk.value?.accounts.every(account => account.platform === 'gateway'
+  ? !group.require_oauth_only : group.platform === account.platform || group.platform === 'composite')))
+let bulkTest: AbortController | undefined
+function chooseBulk(provider: MatureProvider, action: BulkAction, accounts: ProviderMember[]) {
+  bulkGroups.value = []
+  bulkPriority.value = Math.max(accounts[0]?.priority ?? 1, 1)
+  bulkModelIDs.value = {}
+  bulkTestGroups.value = Object.fromEntries(accounts.map(account => [account.id, account.group_ids?.[0] ?? 0]))
+  bulk.value = { provider, action, accounts }
+}
+async function loadTestModels(id: number) {
+  if (testModels.value[id]) return
+  testModels.value[id] = []
+  try { testModels.value[id] = (await getAvailableModels(id)).map(model => model.id) }
+  catch { delete testModels.value[id] }
+}
+async function testAccount(account: ProviderMember, model: string, groupID: number) {
+  const gateway = account.platform === 'gateway'
+  if (gateway && !groupID) return t('matureProviders.noGroupHint')
+  const payload = gateway ? { model_id: model, group_id: groupID } : {}
+
+  bulkTest = new AbortController()
+  const signal = bulkTest.signal
+  const response = await fetch(buildApiUrl(`/admin/accounts/${account.id}/test`), {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${localStorage.getItem('auth_token')}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal
+  })
+  if (!response.ok) return t('matureProviders.errors.server', { status: response.status })
+  let success = false
+  let upstreamStatus: number | undefined
+  await consumeAccountTestStream(response, signal, event => {
+    if (event.type === 'upstream_response' && typeof event.upstream_status === 'number' && event.upstream_status >= 400 && event.upstream_status <= 599) upstreamStatus = event.upstream_status
+    if (event.type === 'test_complete') success = event.success === true
+    if (event.type === 'error') success = false
+  })
+  if (success) return ''
+  if (upstreamStatus === 401 || upstreamStatus === 403) return t('matureProviders.connect.probe.key_rejected')
+  if (upstreamStatus) return t('matureProviders.connect.testFailedHTTP', { status: upstreamStatus })
+  return t('matureProviders.connect.testFailed')
+}
+async function runBulk() {
+  const target = bulk.value
+  if (!target || working.value) return
+  bulk.value = undefined
+  const { provider, action, accounts } = target
+  const models = { ...bulkModelIDs.value }, testGroups = { ...bulkTestGroups.value }
+  working.value = provider.id
+  const failed: BulkFailure[] = []
+  function addFailure(account: ProviderMember, message: string) { failed.push({ id: account.id, name: account.name, message }) }
+  failures.value.delete(provider.id)
+  bulkResults.value.delete(provider.id)
+  try {
+    if (action === 'test' || action === 'detach') {
+      for (const account of accounts) {
+        if (!alive) break
+        try {
+          if (action === 'detach') await removeProviderAccount(provider.id, account.id)
+          else {
+            const message = await testAccount(account, models[account.id], testGroups[account.id])
+            if (message) addFailure(account, message)
+          }
+        } catch (error) { addFailure(account, providerErrorText(error, t)) }
+      }
+    } else {
+      const values = action === 'groups' ? { group_ids: bulkGroups.value } : action === 'priority' ? { priority: bulkPriority.value } : { schedulable: action === 'enable' }
+      const result = await bulkUpdate(accounts.map(account => account.id), values)
+      for (const item of result.results ?? []) {
+        const account = accounts.find(account => account.id === item.account_id)
+        if (account && !item.success) addFailure(account, item.error || t('matureProviders.failed'))
+      }
+    }
+  } catch (error) {
+    for (const account of accounts) addFailure(account, providerErrorText(error, t))
+  } finally {
+    failures.value.set(provider.id, failed)
+    if (!failed.length) bulkResults.value.set(provider.id, t('matureProviders.connect.updated', { count: accounts.length }))
+    working.value = 0
+    void pollUsage()
+    if (action === 'detach') void discover()
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', pollUsage)
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(dismissKey.value) || '[]')
+    if (Array.isArray(saved)) ignored.value = new Set(saved.filter(item => typeof item === 'string'))
+  } catch { /* Nothing is dismissed. */ }
+  void load()
+  void discover()
+  void getGroups().then(result => { groups.value = result }).catch(() => {})
+})
+onBeforeUnmount(() => {
+  alive = false
+  document.removeEventListener('visibilitychange', pollUsage)
+  clearTimeout(timer)
+  polling?.abort()
+  listing?.abort()
+  discovering?.abort()
+  bulkTest?.abort()
+})
 </script>

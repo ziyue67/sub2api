@@ -27,14 +27,14 @@
               :options="platformFilterOptions"
               :placeholder="t('admin.groups.allPlatforms')"
               class="w-44"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
             <Select
               v-model="filters.status"
               :options="statusOptions"
               :placeholder="t('admin.groups.allStatus')"
               class="w-40"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
             <Select
               v-if="!authStore.isSimpleMode"
@@ -42,7 +42,7 @@
               :options="exclusiveOptions"
               :placeholder="t('admin.groups.allGroups')"
               class="w-44"
-              @change="loadGroups"
+              @change="handleFilterChange"
             />
           </div>
 
@@ -103,6 +103,13 @@
               <Icon name="arrowsUpDown" size="md" class="mr-2" />
               {{ t("admin.groups.sortOrder") }}
             </button>
+            <GroupPricePanel
+              v-if="!authStore.isSimpleMode"
+              :user-id="authStore.user?.id"
+              :initial-platform="filters.platform"
+              :currency="appStore.cachedPublicSettings?.billing_settlement_currency"
+              @saved="loadGroups" @edit="handleEdit($event, true)"
+            />
             <button
               @click="openCreateModal"
               class="btn btn-primary"
@@ -116,6 +123,21 @@
       </template>
 
       <template #table>
+        <div
+          v-if="loadError"
+          class="mb-4 flex items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700 dark:border-red-900/50 dark:bg-red-900/20 dark:text-red-300"
+          role="alert"
+        >
+          <span>{{ loadError }}</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            :disabled="loading"
+            @click="loadGroups"
+          >
+            {{ t("common.retry") }}
+          </button>
+        </div>
         <DataTable
           :columns="columns"
           :data="groups"
@@ -198,6 +220,7 @@
                     : t("admin.groups.subscription.standard")
                 }}
               </span>
+              <GroupPriceModes v-if="!authStore.isSimpleMode" :pricing="row.model_pricing" class="justify-end md:justify-start" />
               <!-- Subscription Limits - compact single line -->
               <div
                 v-if="row.subscription_type === 'subscription'"
@@ -395,7 +418,7 @@
           </template>
 
           <template #cell-actions="{ row }">
-            <div class="flex items-center gap-1">
+            <div class="grid grid-cols-[repeat(auto-fit,minmax(5rem,1fr))] items-center gap-1 md:flex">
               <button
                 @click="handleEdit(row)"
                 class="flex flex-col items-center gap-0.5 rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-primary-600 dark:hover:bg-dark-700 dark:hover:text-primary-400"
@@ -506,7 +529,7 @@
       :show="showCreateModal"
       :title="t('admin.groups.createGroup')"
       width="wide"
-      @close="closeCreateModal"
+      @close="requestCreateClose"
     >
       <form
         id="create-group-form"
@@ -712,6 +735,7 @@
             v-model="createForm.stream_only"
           />
         </div>
+        <GroupAPIFormatsField v-model="createForm.api_formats" :user-id="authStore.user?.id" />
         <ReasoningEffortPolicyFields
           v-if="supportsReasoningEffortPolicyPlatform(createForm.platform)"
           ref="createReasoningEffortPolicyRef"
@@ -1464,18 +1488,18 @@
 
         <!-- Grok Voice 显式定价（仅 grok 平台） -->
         <div
-          v-if="createForm.platform === 'grok'"
+          v-if="['gemini', 'grok'].includes(createForm.platform)"
           class="border-t border-gray-200 dark:border-dark-400 pt-4 mt-4"
         >
           <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            {{ t("admin.groups.explicitPricing.title") }}
+            {{ t(createForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.title" : "admin.groups.explicitPricing.title") }}
           </h4>
           <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            {{ t("admin.groups.explicitPricing.description") }}
+            {{ t(createForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.description" : "admin.groups.explicitPricing.description") }}
           </p>
           <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div>
-              <label class="input-label">{{ t("admin.groups.explicitPricing.searchPricePer1k") }}</label>
+              <label class="input-label">{{ t(createForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.price" : "admin.groups.explicitPricing.searchPricePer1k") }}</label>
               <input
                 v-model.number="createForm.search_price_per_1k"
                 type="number"
@@ -1486,7 +1510,7 @@
                 data-testid="create-search-price"
               />
             </div>
-            <div>
+            <div v-if="createForm.platform === 'grok'">
               <label class="input-label">{{ t("admin.groups.voicePricing.audioRealtimePerMin") }}</label>
               <input
                 v-model.number="createForm.audio_realtime_price_per_min"
@@ -1498,7 +1522,7 @@
                 data-testid="create-audio-realtime-price"
               />
             </div>
-            <div>
+            <div v-if="createForm.platform === 'grok'">
               <label class="input-label">{{ t("admin.groups.voicePricing.audioTtsPerMillionChars") }}</label>
               <input
                 v-model.number="createForm.audio_tts_price_per_million_chars"
@@ -1510,7 +1534,7 @@
                 data-testid="create-audio-tts-price"
               />
             </div>
-            <div>
+            <div v-if="createForm.platform === 'grok'">
               <label class="input-label">{{ t("admin.groups.voicePricing.audioSttPerHour") }}</label>
               <input
                 v-model.number="createForm.audio_stt_price_per_hour"
@@ -2097,7 +2121,7 @@
       <template #footer>
         <div class="flex justify-end gap-3 pt-4">
           <button
-            @click="closeCreateModal"
+            @click="requestCreateClose"
             type="button"
             class="btn btn-secondary"
           >
@@ -2141,7 +2165,7 @@
       :show="showEditModal"
       :title="t('admin.groups.editGroup')"
       width="wide"
-      @close="closeEditModal"
+      @close="requestEditClose"
     >
       <form
         v-if="editingGroup"
@@ -2353,6 +2377,7 @@
             v-model="editForm.stream_only"
           />
         </div>
+        <GroupAPIFormatsField v-model="editForm.api_formats" :user-id="authStore.user?.id" />
         <ReasoningEffortPolicyFields
           v-if="supportsReasoningEffortPolicyPlatform(editForm.platform)"
           ref="editReasoningEffortPolicyRef"
@@ -3088,8 +3113,7 @@
           :account-names="editCodexManifestAccountNames"
         />
 
-
-        <div class="border-t border-gray-200 pt-4 mt-4 dark:border-dark-400">
+        <div id="edit-group-model-pricing" tabindex="-1" class="scroll-mt-4 border-t border-gray-200 pt-4 mt-4 dark:border-dark-400">
           <div class="flex flex-wrap items-start justify-between gap-3">
             <div class="min-w-0 flex-1">
               <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ t("admin.groups.modelPricing.title") }}</h4>
@@ -3117,18 +3141,18 @@
 
         <!-- Grok Voice 显式定价（仅 grok 平台） -->
         <div
-          v-if="editForm.platform === 'grok'"
+          v-if="['gemini', 'grok'].includes(editForm.platform)"
           class="border-t border-gray-200 dark:border-dark-400 pt-4 mt-4"
         >
           <h4 class="text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
-            {{ t("admin.groups.explicitPricing.title") }}
+            {{ t(editForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.title" : "admin.groups.explicitPricing.title") }}
           </h4>
           <p class="text-xs text-gray-500 dark:text-gray-400 mb-3">
-            {{ t("admin.groups.explicitPricing.description") }}
+            {{ t(editForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.description" : "admin.groups.explicitPricing.description") }}
           </p>
           <div class="grid grid-cols-1 gap-3 md:grid-cols-3">
             <div>
-              <label class="input-label">{{ t("admin.groups.explicitPricing.searchPricePer1k") }}</label>
+              <label class="input-label">{{ t(editForm.platform === "gemini" ? "admin.groups.geminiGroundingPricing.price" : "admin.groups.explicitPricing.searchPricePer1k") }}</label>
               <input
                 v-model.number="editForm.search_price_per_1k"
                 type="number"
@@ -3139,7 +3163,7 @@
                 data-testid="edit-search-price"
               />
             </div>
-            <div>
+            <div v-if="editForm.platform === 'grok'">
               <label class="input-label">{{ t("admin.groups.voicePricing.audioRealtimePerMin") }}</label>
               <input
                 v-model.number="editForm.audio_realtime_price_per_min"
@@ -3151,7 +3175,7 @@
                 data-testid="edit-audio-realtime-price"
               />
             </div>
-            <div>
+            <div v-if="editForm.platform === 'grok'">
               <label class="input-label">{{ t("admin.groups.voicePricing.audioTtsPerMillionChars") }}</label>
               <input
                 v-model.number="editForm.audio_tts_price_per_million_chars"
@@ -3163,7 +3187,7 @@
                 data-testid="edit-audio-tts-price"
               />
             </div>
-            <div>
+            <div v-if="editForm.platform === 'grok'">
               <label class="input-label">{{ t("admin.groups.voicePricing.audioSttPerHour") }}</label>
               <input
                 v-model.number="editForm.audio_stt_price_per_hour"
@@ -3749,7 +3773,7 @@
       <template #footer>
         <div class="flex justify-end gap-3 pt-4">
           <button
-            @click="closeEditModal"
+            @click="requestEditClose"
             type="button"
             class="btn btn-secondary"
           >
@@ -3809,6 +3833,17 @@
       :danger="true"
       @confirm="confirmUnsupportedLive"
       @cancel="cancelUnsupportedLive"
+    />
+
+    <ConfirmDialog
+      :show="showDiscardChanges"
+      :title="t('admin.groups.discardChanges')"
+      :message="t('admin.groups.discardChangesMessage')"
+      :confirm-text="t('common.discard')"
+      :cancel-text="t('common.keepEditing')"
+      :danger="true"
+      @confirm="confirmDiscardChanges"
+      @cancel="cancelDiscardChanges"
     />
 
     <!-- Sort Order Modal -->
@@ -4316,9 +4351,9 @@
 import NativeCNPlatformsNotice from '@/components/common/NativeCNPlatformsNotice.vue'
 import GroupStreamWarmup from '@/components/admin/group/GroupStreamWarmup.vue'
 import QwenPlatformNotice from '@/components/common/QwenPlatformNotice.vue'
-import { ref, reactive, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, reactive, computed, nextTick, onMounted, onUnmounted, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter, type LocationQueryRaw } from "vue-router";
 import { useAppStore } from "@/stores/app";
 import { useAuthStore } from "@/stores/auth";
 import { useOnboardingStore } from "@/stores/onboarding";
@@ -4361,7 +4396,11 @@ import {
 } from "@/components/admin/group/deepseekToolPricing";
 import GroupRateMultipliersModal from "@/components/admin/group/GroupRateMultipliersModal.vue";
 import GroupRPMOverridesModal from "@/components/admin/group/GroupRPMOverridesModal.vue";
+import GroupAPIFormatsField from "@/components/admin/group/GroupAPIFormatsField.vue";
 import GroupAntiDistillationSettings from "@/components/admin/group/GroupAntiDistillationSettings.vue";
+import GroupPriceModes from "@/components/admin/groupPricing/GroupPriceModes.vue";
+import GroupPricePanel from "@/components/admin/groupPricing/GroupPricePanel.vue";
+import { addGroupPricing } from "@/components/admin/groupPricing/groupPrice";
 import NewFeatureBadge from "@/components/common/NewFeatureBadge.vue";
 import { NEW_FEATURE_NOTICES } from "@/constants/newFeatureNotices";
 import GroupUserDeniedModelsModal from "@/components/admin/group/GroupUserDeniedModelsModal.vue";
@@ -4443,26 +4482,6 @@ import {
 
 const supportsLivePlatform = (platform: string): boolean =>
   platform === "openai" || platform === "composite";
-
-const emptyGroupPricing = (): PricingFormEntry => ({
-  models: [],
-  billing_mode: "token",
-  input_price: null,
-  output_price: null,
-  cache_write_price: null,
-  cache_write_1h_price: null,
-  cache_write_12h_price: null,
-  cache_read_price: null,
-  reasoning_effort_multipliers: null,
-  image_input_price: null,
-  image_output_price: null,
-  per_request_price: null,
-  intervals: [],
-  time_pricing: createDefaultTimePricingForm(),
-});
-
-const addGroupPricing = (entries: PricingFormEntry[]) =>
-  entries.push(emptyGroupPricing());
 
 const createToolPrices = ref<DeepseekToolPrices>({});
 const editToolPrices = ref<DeepseekToolPrices>({});
@@ -4565,6 +4584,7 @@ const { t } = useI18n();
 const appStore = useAppStore();
 const authStore = useAuthStore();
 const onboardingStore = useOnboardingStore();
+const operationsRouter = useRouter();
 
 const ALWAYS_VISIBLE_COLUMNS = new Set(["name", "actions"]);
 // Default hidden columns (hidden on first load / after schema bumps).
@@ -4893,6 +4913,7 @@ const copyAccountsGroupOptionsForEdit = computed(() => {
 
 const groups = ref<AdminGroup[]>([]);
 const loading = ref(false);
+const loadError = ref<string | null>(null);
 type GroupUsageSummary = {
   today_cost: number;
   yesterday_cost: number;
@@ -4916,7 +4937,7 @@ const capacityMap = ref<
 >(new Map());
 const searchQuery = ref("");
 const filters = reactive({
-  platform: "",
+  platform: "" as GroupPlatform | "",
   status: "",
   is_exclusive: "",
 });
@@ -4931,10 +4952,99 @@ const sortState = reactive({
   sort_order: "asc" as "asc" | "desc",
 });
 
+const GROUP_SORTABLE_KEYS = new Set([
+  "name",
+  "platform",
+  "account_count",
+  "status",
+  "sort_order",
+]);
+
+const positiveQueryNumber = (value: unknown, fallback: number) => {
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : fallback;
+};
+
+const applyListStateFromRoute = () => {
+  const query = mediaEntryRoute?.query ?? {};
+  searchQuery.value = typeof query.q === "string" ? query.q : "";
+  filters.platform = typeof query.platform === "string" && GROUP_PLATFORM_OPTIONS.some(option => option.value === query.platform)
+    ? query.platform as GroupPlatform
+    : "";
+  filters.status = query.status === "active" || query.status === "inactive" ? query.status : "";
+  filters.is_exclusive = query.is_exclusive === "true" || query.is_exclusive === "false"
+    ? query.is_exclusive
+    : "";
+  pagination.page = positiveQueryNumber(query.page, 1);
+  pagination.page_size = positiveQueryNumber(query.page_size, pagination.page_size);
+  sortState.sort_by = typeof query.sort_by === "string" && GROUP_SORTABLE_KEYS.has(query.sort_by)
+    ? query.sort_by
+    : "sort_order";
+  sortState.sort_order = query.sort_order === "desc" ? "desc" : "asc";
+};
+
+const listQueryKey = (query: Record<string, unknown>) => [
+  query.q,
+  query.platform,
+  query.status,
+  query.is_exclusive,
+  query.page,
+  query.page_size,
+  query.sort_by,
+  query.sort_order,
+].map(value => String(value ?? "")).join("|");
+
+const replaceListQuery = async () => {
+  if (!operationsRouter) return;
+  const query = { ...mediaEntryRoute?.query } as LocationQueryRaw;
+  const values: Record<string, string | undefined> = {
+    q: searchQuery.value.trim() || undefined,
+    platform: filters.platform || undefined,
+    status: filters.status || undefined,
+    is_exclusive: !authStore.isSimpleMode && filters.is_exclusive ? filters.is_exclusive : undefined,
+    page: pagination.page > 1 ? String(pagination.page) : undefined,
+    page_size: String(pagination.page_size),
+    sort_by: sortState.sort_by !== "sort_order" ? sortState.sort_by : undefined,
+    sort_order: sortState.sort_order !== "asc" ? sortState.sort_order : undefined,
+  };
+  for (const [key, value] of Object.entries(values)) {
+    if (value) query[key] = value;
+    else delete query[key];
+  }
+  await operationsRouter.replace({ query });
+};
+
 let abortController: AbortController | null = null;
 
 const showCreateModal = ref(false);
 const showEditModal = ref(false);
+const showDiscardChanges = ref(false);
+const discardChangesTarget = ref<"create" | "edit" | null>(null);
+const createFormBaseline = ref("");
+const editFormBaseline = ref("");
+
+const snapshotGroupForm = (form: unknown, extras: unknown) => {
+  try {
+    return JSON.stringify({ form, extras });
+  } catch {
+    return "";
+  }
+};
+
+const currentCreateFormSnapshot = () => snapshotGroupForm(createForm, {
+  toolPrices: createToolPrices.value,
+  routingRules: createModelRoutingRules.value,
+});
+
+const currentEditFormSnapshot = () => snapshotGroupForm(editForm, {
+  toolPrices: editToolPrices.value,
+  routingRules: editModelRoutingRules.value,
+});
+
+const isGroupFormDirty = (target: "create" | "edit") => {
+  const baseline = target === "create" ? createFormBaseline.value : editFormBaseline.value;
+  return Boolean(baseline) && (target === "create" ? currentCreateFormSnapshot() : currentEditFormSnapshot()) !== baseline;
+};
 const showDeleteDialog = ref(false);
 const pendingLiveForm = ref<"create" | "edit" | null>(null);
 const showUnsupportedLiveConfirm = computed(
@@ -5095,6 +5205,7 @@ const createForm = reactive({
   require_privacy_set: false,
   // 仅允许流式请求
   stream_only: false,
+  api_formats: [] as string[],
   codex_cli_only: false,
   block_subagents: false,
   // 模型路由开关
@@ -5476,6 +5587,7 @@ const editForm = reactive({
   require_privacy_set: false,
   // 仅允许流式请求
   stream_only: false,
+  api_formats: [] as string[],
   codex_cli_only: false,
   block_subagents: false,
   // 模型路由开关
@@ -5733,6 +5845,7 @@ const loadGroups = async () => {
   abortController = currentController;
   const { signal } = currentController;
   loading.value = true;
+  loadError.value = null;
   try {
     const response = await adminAPI.groups.list(
       pagination.page,
@@ -5751,6 +5864,7 @@ const loadGroups = async () => {
     );
     if (signal.aborted) return;
     groups.value = response.items;
+    loadError.value = null;
     pagination.total = response.total;
     pagination.pages = response.pages;
     if (hasVisibleUsageSummaryConsumer.value) {
@@ -5769,6 +5883,7 @@ const loadGroups = async () => {
     ) {
       return;
     }
+    loadError.value = t("admin.groups.failedToLoad");
     appStore.showError(t("admin.groups.failedToLoad"));
     console.error("Error loading groups:", error);
   } finally {
@@ -5875,29 +5990,35 @@ const handleSearch = () => {
   clearTimeout(searchTimeout);
   searchTimeout = setTimeout(() => {
     pagination.page = 1;
-    loadGroups();
+    void replaceListQuery();
   }, 300);
 };
 
 const handlePageChange = (page: number) => {
   pagination.page = page;
-  loadGroups();
+  void replaceListQuery();
 };
 
 const handlePageSizeChange = (pageSize: number) => {
   pagination.page_size = pageSize;
   pagination.page = 1;
-  loadGroups();
+  void replaceListQuery();
+};
+
+const handleFilterChange = () => {
+  pagination.page = 1;
+  void replaceListQuery();
 };
 
 const handleSort = (key: string, order: 'asc' | 'desc') => {
   sortState.sort_by = key;
   sortState.sort_order = order;
   pagination.page = 1;
-  loadGroups();
+  void replaceListQuery();
 };
 
 const openCreateModal = () => {
+  createFormBaseline.value = currentCreateFormSnapshot();
   showCreateModal.value = true;
   loadModelAllowlistCandidates("create", 0, createForm.platform);
 };
@@ -5966,6 +6087,7 @@ const closeCreateModal = () => {
   createForm.require_oauth_only = false;
   createForm.require_privacy_set = false;
   createForm.stream_only = false;
+  createForm.api_formats = [];
   createForm.codex_cli_only = false;
   createForm.block_subagents = false;
   createForm.supported_model_scopes = ["claude", "gemini_text", "gemini_image"];
@@ -6219,7 +6341,7 @@ const handleCreateGroup = async () => {
   }
 };
 
-const handleEdit = async (group: AdminGroup) => {
+const handleEdit = async (group: AdminGroup, focusPricing = false) => {
   editingGroup.value = group;
   editForm.name = group.name;
   editForm.description = group.description || "";
@@ -6306,6 +6428,7 @@ const handleEdit = async (group: AdminGroup) => {
   editForm.require_oauth_only = group.require_oauth_only ?? false;
   editForm.require_privacy_set = group.require_privacy_set ?? false;
   editForm.stream_only = group.stream_only ?? false;
+  editForm.api_formats = [...(group.api_formats ?? [])];
   editForm.codex_cli_only = group.codex_cli_only ?? false;
   editForm.block_subagents = group.block_subagents ?? false;
   editForm.model_routing_enabled = group.model_routing_enabled || false;
@@ -6357,7 +6480,16 @@ const handleEdit = async (group: AdminGroup) => {
     group.model_routing,
   );
   loadModelAllowlistCandidates("edit", group.id, group.platform);
+  editFormBaseline.value = currentEditFormSnapshot();
   showEditModal.value = true;
+  if (focusPricing) {
+    await nextTick();
+    requestAnimationFrame(() => {
+      const section = document.getElementById("edit-group-model-pricing");
+      section?.focus({ preventScroll: true });
+      section?.scrollIntoView?.({ block: "start" });
+    });
+  }
 };
 
 const closeEditModal = () => {
@@ -6406,6 +6538,35 @@ const closeEditModal = () => {
   editCodexManifestConfig.value = createCodexManifestDefaults();
   editCodexManifestAccountNames.value = {};
   editCodexManifestRef.value?.resetValidation?.();
+};
+
+const finalizeGroupFormClose = (target: "create" | "edit") => {
+  showDiscardChanges.value = false;
+  discardChangesTarget.value = null;
+  if (target === "create") closeCreateModal();
+  else closeEditModal();
+};
+
+const requestGroupFormClose = (target: "create" | "edit") => {
+  if (isGroupFormDirty(target)) {
+    discardChangesTarget.value = target;
+    showDiscardChanges.value = true;
+    return;
+  }
+  finalizeGroupFormClose(target);
+};
+
+const requestCreateClose = () => requestGroupFormClose("create");
+const requestEditClose = () => requestGroupFormClose("edit");
+
+const confirmDiscardChanges = () => {
+  const target = discardChangesTarget.value;
+  if (target) finalizeGroupFormClose(target);
+};
+
+const cancelDiscardChanges = () => {
+  showDiscardChanges.value = false;
+  discardChangesTarget.value = null;
 };
 
 const handleUpdateGroup = async () => {
@@ -7104,6 +7265,8 @@ const saveSortOrder = async () => {
 };
 
 const mediaEntryRoute = useRoute();
+let listStateInitialized = false;
+let lastListQueryKey = "";
 const openMediaGroupEntry = async () => {
   if (!mediaEntryRoute) return;
   const editID = Number(mediaEntryRoute.query.edit);
@@ -7123,6 +7286,9 @@ const openMediaGroupEntry = async () => {
 };
 
 onMounted(() => {
+  applyListStateFromRoute();
+  lastListQueryKey = listQueryKey((mediaEntryRoute?.query ?? {}) as Record<string, unknown>);
+  listStateInitialized = true;
   loadGroups();
   if (!authStore.isSimpleMode) {
     void loadLiveCapability();
@@ -7131,6 +7297,15 @@ onMounted(() => {
   document.addEventListener("click", handleClickOutside);
   void openMediaGroupEntry();
 });
+watch(
+  () => listQueryKey((mediaEntryRoute?.query ?? {}) as Record<string, unknown>),
+  (nextKey) => {
+    if (!listStateInitialized || nextKey === lastListQueryKey) return;
+    lastListQueryKey = nextKey;
+    applyListStateFromRoute();
+    void loadGroups();
+  },
+);
 watch(() => [mediaEntryRoute?.query.edit, mediaEntryRoute?.query.create_media], openMediaGroupEntry);
 
 onUnmounted(() => {

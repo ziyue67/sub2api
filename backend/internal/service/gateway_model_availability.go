@@ -38,6 +38,9 @@ type ModelAvailabilityDiagnosis struct {
 	// means no recovery time could be determined, in which case handlers must
 	// omit the Retry-After header rather than guess.
 	RetryAfterSeconds int
+	// AudioInputAccounts counts the model-capable accounts that could take
+	// input_audio. Only OpenAIGatewayService fills it in.
+	AudioInputAccounts int
 }
 
 // AllModelAccountsRateLimited only reports a proven persisted rate-limit

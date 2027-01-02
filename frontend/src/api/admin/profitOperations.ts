@@ -1,6 +1,20 @@
 import { apiClient } from '../client'
 import type { Section, Quality, ErrorLogs } from './channelOperations'
 import type { MatureProvider, ProviderMetrics } from './matureProviders'
+import type { FundsLedgerQuery, FundsLedgerSnapshot } from './fundsLedger'
+
+export interface RechargeRow {
+  channel_id: string
+  channel_name: string
+  records: number
+  income: string | null
+  cost: string
+  profit: string
+}
+export interface RechargeSummary extends FundsLedgerSnapshot { rows: RechargeRow[] }
+export async function readRechargeSummary(params: FundsLedgerQuery & { cost_channel_id?: string }, signal?: AbortSignal) {
+  return (await apiClient.get<RechargeSummary>('/admin/profit-operations/recharge-summary', { params, signal, timeout: 15_000 })).data
+}
 export interface OperationsQuery {
  from: string; until: string; upstream: string; channel_id?: number; account_id: number; group_id: number
  model: string; model_scope: 'public' | 'recorded' | 'upstream'; dimension: 'upstream' | 'account' | 'model'
@@ -18,7 +32,7 @@ export interface ProfitMetrics {
  saved_multiplier_requests: number; default_multiplier_requests: number; saved_stats_base_requests: number; standard_base_fallback_requests: number
  subscription_requests: number; deleted_account_requests: number; samples: number; unknown_samples: number
  unknown_cost_income?: number; current_config_requests?: number
- cost_source?: 'procurement_coverage' | 'account_usage' | 'account_procurement' | 'estimate' | 'wallet_today' | 'wallet_window' | 'wallet_unavailable' | 'wallet_not_split' | 'wallet_currency' | 'mixed'
+ cost_source?: 'procurement_coverage' | 'account_usage' | 'account_procurement' | 'estimate' | 'wallet_today' | 'wallet_window' | 'wallet_unavailable' | 'wallet_not_split' | 'wallet_currency' | 'mixed' | 'settlement_currency_unknown'
  wallet_basis?: 'wallet_today' | 'wallet_window'
  wallet_currency?: string | null
  wallet_observed_at?: string | null
@@ -41,6 +55,7 @@ export async function readProfitOperations( params: OperationsQuery, signal?: Ab
 }
 export interface ProfitProvider extends Pick<MatureProvider, 'site_type' | 'status' | 'observed_at' | 'revision'> {
   cost_mode?: 'estimate' | 'wallet'
+  auth_mode?: 'token' | 'password' | 'key_probe'
   provider_id: number
   provider_name: string
   channel_id: number | null

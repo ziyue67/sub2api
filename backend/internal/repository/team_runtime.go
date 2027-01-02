@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"math/rand/v2"
 	"time"
 
 	dbent "github.com/Wei-Shaw/sub2api/ent"
@@ -107,11 +108,44 @@ func (r *teamRepository) TeamBalance(ctx context.Context, id int64) (float64, er
 	return r.GetTeamEffectiveBalance(ctx, id)
 }
 func (r *teamRepository) BeginRequest(ctx context.Context, id, user, key int64, lease string) error {
+	// Include pool waits and backoff in one budget. Middleware forwards the
+	// request context unchanged, so reserve response time for shorter callers.
+	now := time.Now()
+	budget := 23 * time.Second
+	if deadline, ok := ctx.Deadline(); ok {
+		remaining := deadline.Sub(now)
+		budget = min(budget, remaining-min(100*time.Millisecond, remaining/10))
+	}
+	ctx, cancel := context.WithDeadline(ctx, now.Add(budget))
+	defer cancel()
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		err := r.beginRequestAttempt(ctx, id, user, key, lease)
+		// Only PostgreSQL-confirmed lock failures permit replay of the same lease.
+		var state interface{ SQLState() string }
+		if err == nil || attempt >= 12 || !errors.As(err, &state) || (state.SQLState() != "55P03" && state.SQLState() != "40P01") {
+			return err
+		}
+		delay := 25 * time.Millisecond << min(attempt, 3)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(delay + rand.N(delay/2)):
+		}
+	}
+}
+
+func (r *teamRepository) beginRequestAttempt(ctx context.Context, id, user, key int64, lease string) error {
 	tx, err := r.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if _, err = tx.ExecContext(ctx, `SET LOCAL lock_timeout = '1500ms'`); err != nil {
+		return err
+	}
 	var balance, used, limit, daily, dailyLimit, monthly, monthlyLimit float64
 	err = tx.QueryRowContext(ctx, `SELECT t.balance,team_quota_used(m.quota_period,m.quota_month_start,m.quota_used),m.quota_limit,
  CASE WHEN t.daily_window_start>=date_trunc('day',now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' THEN t.daily_usage_usd ELSE 0 END,COALESCE(t.daily_limit_usd,0),
@@ -176,6 +210,58 @@ func applyTeamBilling(ctx context.Context, tx *sql.Tx, c *service.UsageBillingCo
 	_, err = tx.ExecContext(ctx, `INSERT INTO team_usage_daily(team_id,user_id,bucket_date,requests,input_tokens,output_tokens,cache_tokens,total_cost,actual_cost) VALUES($1,$2,$3,1,$4,$5,$6,$7,$7)
  ON CONFLICT(team_id,user_id,bucket_date) DO UPDATE SET requests=team_usage_daily.requests+1,input_tokens=team_usage_daily.input_tokens+excluded.input_tokens,output_tokens=team_usage_daily.output_tokens+excluded.output_tokens,cache_tokens=team_usage_daily.cache_tokens+excluded.cache_tokens,total_cost=team_usage_daily.total_cost+excluded.total_cost,actual_cost=team_usage_daily.actual_cost+excluded.actual_cost,updated_at=now()`, team, c.UserID, at.UTC().Format("2006-01-02"), c.InputTokens, c.OutputTokens, c.CacheCreationTokens+c.CacheReadTokens, amount)
 	return err
+}
+
+// Team batches retain per-command effects, so a later command could otherwise
+// take its funding lock after an earlier key. Match team transfers (team,
+// member, wallet) and regional funding (wallet, subscription, key).
+func lockBatchFunding(ctx context.Context, tx *sql.Tx, user int64, cmds []*service.UsageBillingCommand, applied []bool) error {
+	mixed := hasTeamBilling(cmds)
+	var teams, subs, keys []int64
+	var wallet bool
+	for i, c := range cmds {
+		if !applied[i] {
+			continue
+		}
+		if c.TeamID != nil {
+			teams = append(teams, *c.TeamID)
+		} else if c.BalanceCost > 0 {
+			wallet = true
+		}
+		if c.SubscriptionID != nil && c.SubscriptionCost > 0 {
+			subs = append(subs, *c.SubscriptionID)
+		}
+		if mixed && (c.APIKeyQuotaCost > 0 || c.APIKeyRateLimitCost > 0) {
+			keys = append(keys, c.APIKeyID)
+		}
+	}
+	if len(teams) > 0 {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM teams WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(teams)); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM team_members WHERE team_id=ANY($1) AND user_id=$2 AND deleted_at IS NULL ORDER BY team_id FOR NO KEY UPDATE`, pq.Array(teams), user); err != nil {
+			return err
+		}
+	}
+	if wallet && (mixed || len(subs) > 0) {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM users WHERE id=$1 FOR NO KEY UPDATE`, user); err != nil {
+			return err
+		}
+	}
+	if !mixed {
+		return nil
+	}
+	if len(subs) > 0 {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM user_subscriptions WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(subs)); err != nil {
+			return err
+		}
+	}
+	if len(keys) > 0 {
+		if _, err := tx.ExecContext(ctx, `SELECT id FROM api_keys WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE`, pq.Array(keys)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func hasTeamBilling(cmds []*service.UsageBillingCommand) bool {
@@ -261,12 +347,15 @@ func (r *teamRepository) ReserveRequest(ctx context.Context, lease string, amoun
 	if err != nil {
 		return err
 	}
-	if err = checkTeamReservation(ctx, tx, team, user, key, lease, amount); err != nil {
+	if err = checkTeamReservation(ctx, tx, team, user, key, lease, amount, ""); err != nil {
 		return err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE team_request_leases SET reserved_amount=$2
 		WHERE id=$1 AND team_id=$3 AND user_id=$4 AND api_key_id=$5`, lease, amount, team, user, key)
 	if err = subsiteAffected(result, err); err != nil {
+		return err
+	}
+	if err = checkLeaseQuota(ctx, tx, lease, true); err != nil {
 		return err
 	}
 	return tx.Commit()

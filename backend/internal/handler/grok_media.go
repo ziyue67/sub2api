@@ -656,7 +656,7 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 					return
 				}
 				switchCount++
-				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
+				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr, switchCount, &oauth429FailoverState) {
 					h.handleFailoverExhausted(c, failoverErr, false)
 					return
 				}
@@ -716,7 +716,8 @@ func (h *OpenAIGatewayHandler) handleGrokMedia(c *gin.Context, endpoint service.
 				VideoDurationSeconds: result.VideoDurationSeconds,
 				OriginalModel:        clientRequestedModel(c, requestModel),
 				// Wall-clock start for usage duration_ms: create accepted → first done discovery.
-				CreatedAt: videoCreateStartedAt,
+				CreatedAt:      videoCreateStartedAt,
+				PricingRequest: service.PricingRequestFrom(requestCtx),
 			}
 			if videoCreation != nil {
 				pending.UpstreamTaskID = videoCreation.UpstreamTaskID
@@ -1019,7 +1020,11 @@ func recordGrokMediaUsage(
 	// This path only submits generated images and claimed video completions.
 	// Seedance bills completion tokens with VideoCount == 0, so the generic
 	// media-count check would silently drop a claimed task on queue overflow.
-	h.submitMandatoryUsageRecordTask(c.Request.Context(), func(ctx context.Context) {
+	usageCtx := c.Request.Context()
+	if result != nil && result.PricingTask != nil {
+		usageCtx = service.WithPricingTask(usageCtx, result.PricingTask)
+	}
+	h.submitMandatoryUsageRecordTask(usageCtx, func(ctx context.Context) {
 		if err := h.gatewayService.RecordUsage(ctx, &service.OpenAIRecordUsageInput{
 			Result:             result,
 			APIKey:             apiKey,

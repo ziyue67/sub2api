@@ -307,7 +307,7 @@ func (s *OpenAIQuotaService) queryUsage(ctx context.Context, accountID int64, re
 			payload.UsageCachePersisted = written && writeErr == nil
 			if writeErr != nil {
 				slog.Warn("openai_quota_usage_snapshot_failed", "account_id", accountID, "error_code", "snapshot_persistence_failed")
-			} else if written && !queriedAccount.IsShadow() {
+			} else if written && !queriedAccount.IsShadow() && adminaccess.RestrictedFromContext(ctx) == nil {
 				// Recovery still requires the original complete-zero payload and
 				// observed generation; nonzero/partial data never clears a 429.
 				recoverOpenAIQuotaRateLimit(callCtx, s.accountRepo, observed, openAIQuotaRecoveryUsageUpdates(resp.Bytes(), time.Now()))
@@ -705,7 +705,7 @@ func (s *OpenAIQuotaService) prepareUpstreamCall(ctx context.Context, accountID 
 	// the Account by hand).
 	if requiredProxy {
 		// Use the current persisted binding checked before token maintenance.
-	} else if account.RequireInitialProxy() {
+	} else if account.RequiresFixedEgress() {
 		var proxyErr error
 		proxyURL, proxyErr = resolveInitialProxy(ctx, account, s.proxyRepo)
 		if proxyErr != nil {

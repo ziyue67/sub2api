@@ -35,6 +35,7 @@ describe('useModelWhitelist', () => {
       'MiniMax-M4', 'MiniMax-M4-Highspeed'
     ]))
   })
+
   // ollama_cloud 与后端同源静态表（backend/internal/service/ollama_cloud_models.go
   // DefaultOllamaCloudModelIDs()，/v1/models 实测目录）——集合必须与后端一致，
   // 两侧各有测试钉住（对侧：ollama_cloud_models_test.go），改任一侧须同步另一侧。
