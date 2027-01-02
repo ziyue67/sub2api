@@ -22,6 +22,9 @@ import (
 
 type codeTestUsers struct{ service.UserRepository }
 
+func (codeTestUsers) GetByEmail(context.Context, string) (*service.User, error) {
+	return nil, service.ErrUserNotFound
+}
 func (codeTestUsers) ExistsByEmail(context.Context, string) (bool, error)      { return false, nil }
 func (codeTestUsers) ExistsByEmailAlias(context.Context, string) (bool, error) { return false, nil }
 
