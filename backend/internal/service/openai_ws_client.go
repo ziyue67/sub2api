@@ -413,10 +413,12 @@ func (c *openAIWSOperationContext) release() {
 	c.request.Store(&background)
 }
 
-func (c *openAIWSOperationContext) Deadline() (time.Time, bool) { return (*c.request.Load()).Deadline() }
-func (c *openAIWSOperationContext) Done() <-chan struct{}       { return (*c.request.Load()).Done() }
-func (c *openAIWSOperationContext) Err() error                  { return (*c.request.Load()).Err() }
-func (c *openAIWSOperationContext) Value(key any) any           { return (*c.request.Load()).Value(key) }
+func (c *openAIWSOperationContext) Deadline() (time.Time, bool) {
+	return (*c.request.Load()).Deadline()
+}
+func (c *openAIWSOperationContext) Done() <-chan struct{} { return (*c.request.Load()).Done() }
+func (c *openAIWSOperationContext) Err() error            { return (*c.request.Load()).Err() }
+func (c *openAIWSOperationContext) Value(key any) any     { return (*c.request.Load()).Value(key) }
 
 func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) error {
 	if c == nil || c.conn == nil {
