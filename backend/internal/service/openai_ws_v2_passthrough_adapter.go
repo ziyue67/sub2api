@@ -22,6 +22,7 @@ import (
 	coderws "github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 type openAIWSClientFrameConn struct {
@@ -805,6 +806,29 @@ func (c *openAIWSClientFrameConn) Close() error {
 	return nil
 }
 
+// Before a passthrough handshake succeeds, a response.create frame can carry
+// input at both levels. Validate each independently without flattening the
+// frame or allowing a nested response in HTTP or later-turn replay.
+func (s *OpenAIGatewayService) openAIWSPassthroughHandshakePortable(raw []byte) bool {
+	if !openAIEncryptedJSONUnambiguous(raw) {
+		return false
+	}
+	portable := openAIWSHandshakeRootPortable
+	if s.openAILegacyCompatibility() {
+		portable = openAIWSFullHistoryRootPortable
+	}
+	root := parseRawJSONView(raw)
+	nested := root.Get("response")
+	if !nested.Exists() {
+		return portable(root)
+	}
+	if root.Get("type").String() != "response.create" || !portable(nested) {
+		return false
+	}
+	outer, err := sjson.DeleteBytes(raw, "response")
+	return err == nil && portable(parseRawJSONView(outer))
+}
+
 func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 	ctx context.Context,
 	c *gin.Context,
@@ -1105,7 +1129,7 @@ func (s *OpenAIGatewayService) proxyResponsesWebSocketV2Passthrough(
 		if mappedErr, handled := s.handleOpenAIWSIngressDialFailure(ctx, c, account, capturedSessionModel, dialErr, true, true); handled {
 			var failure *UpstreamFailoverError
 			if errors.As(mappedErr, &failure) && (ctx.Err() != nil || !OpenAIWSAgentRecoveryCanRetry(ctx) || OpenAIAgentRecoveryNoReplay(ctx) ||
-				!s.openAIWSAccountReplayPayloadPortable(originalFirstClientMessage) || !s.openAIWSAccountReplayPayloadPortable(firstClientMessage)) {
+				!s.openAIWSPassthroughHandshakePortable(originalFirstClientMessage) || !s.openAIWSPassthroughHandshakePortable(firstClientMessage)) {
 				return newOpenAIWSCurrentTurnFailoverError(mappedErr, nil)
 			}
 			return mappedErr

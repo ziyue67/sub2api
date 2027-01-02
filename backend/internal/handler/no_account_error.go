@@ -66,7 +66,7 @@ func customizeCompositeNoAccountResponse(c *gin.Context, apiKey *service.APIKey,
 }
 
 var (
-	selectionAccountRateLimitedPattern = regexp.MustCompile(`(?:^|[^a-z0-9_])rate_limited=(\d+)`)
+	selectionAccountRateLimitedPattern = regexp.MustCompile(`(?:^|[^a-z0-9_])(?:excel_bps_)?rate_limited=[1-9]\d*\b`)
 	selectionModelRateLimitedPattern   = regexp.MustCompile(`(?:^|[^a-z0-9_])model_rate_limited=(\d+)`)
 	selectionModelRateLimitReasonsRe   = regexp.MustCompile(`(?:^|[^a-z0-9_])model_rate_limited_reasons=([a-z0-9_:,]+)`)
 )
@@ -95,10 +95,8 @@ func selectionFailureDiagnosticSegment(errMsg string) string {
 
 func selectionFailureHasEffectiveRateLimit(errMsg string) bool {
 	lower := strings.ToLower(selectionFailureDiagnosticSegment(errMsg))
-	if match := selectionAccountRateLimitedPattern.FindStringSubmatch(lower); len(match) == 2 {
-		if count, err := strconv.Atoi(match[1]); err == nil && count > 0 {
-			return true
-		}
+	if selectionAccountRateLimitedPattern.MatchString(lower) {
+		return true
 	}
 	modelCount := 0
 	if match := selectionModelRateLimitedPattern.FindStringSubmatch(lower); len(match) == 2 {
@@ -382,6 +380,9 @@ func classifyChannelModelRestrictedError(c *gin.Context, selectionErr error, dis
 		message = fmt.Sprintf("Model %q is not enabled in this channel (channel pricing restriction)", displayModel)
 	}
 	service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+	if c != nil {
+		c.Set(opsChannelModelRestrictedKey, true)
+	}
 	return noAccountErrorClassification{
 		Status:        http.StatusNotFound,
 		ErrType:       "model_not_found",
