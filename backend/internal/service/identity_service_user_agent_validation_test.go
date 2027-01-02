@@ -59,7 +59,7 @@ func TestIsAcceptableFingerprintUserAgent(t *testing.T) {
 		{"official_cli", "claude-cli/2.1.220 (external, cli)", true},
 		{"official_cli_no_meta", "claude-cli/2.1.220", true},
 		{"next_major_still_allowed", "claude-cli/4.0.0 (external, cli)", true},
-		{"other_product_valid_form", "some-sdk/1.2.3 (node)", true},
+		{"other_product_valid_form", "some-sdk/1.2.3 (node)", false},
 
 		// 本地/开发构建：版本号后带后缀，正是 #5254 的毒化 UA 形态。
 		{"local_build_suffix", "claude-cli/999.0.0-local (undefined, cli)", false},

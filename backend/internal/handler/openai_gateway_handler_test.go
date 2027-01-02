@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1152,6 +1154,7 @@ func TestOpenAIResponsesWebSocket_DisconnectBeforeFirstMessageIsInfo(t *testing.
 
 			h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
 			h.cfg = &config.Config{}
+			h.cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds = 5
 			wsServer := newOpenAIWSHandlerTestServer(t, h, middleware.AuthSubject{UserID: 1, Concurrency: 1})
 			defer wsServer.Close()
 
@@ -1173,9 +1176,93 @@ func TestOpenAIResponsesWebSocket_DisconnectBeforeFirstMessageIsInfo(t *testing.
 				return ok && reason == "peer_disconnected" &&
 					hasStatus && closeStatus == fmt.Sprintf("%d(%s)", status, status.String()) &&
 					hasCloseReason && gotCloseReason == closeReason &&
+					logSink.ContainsMessageAtLevel("openai.websocket_client_closed_before_first_message", "debug") &&
 					logSink.ContainsMessageAtLevel("openai.websocket_read_first_message_failed", "info") &&
 					!logSink.ContainsMessageAtLevel("openai.websocket_read_first_message_failed", "warn")
 			}, time.Second, 10*time.Millisecond)
+		})
+	}
+}
+
+func TestOpenAIResponsesWebSocket_ClientEarlyCloseBeforeFirstMessageLogsDebugNotWarn(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	logSink, restore := captureHandlerStructuredLog(t)
+	defer restore()
+
+	h := newOpenAIHandlerForPreviousResponseIDValidation(t, nil)
+	h.cfg = &config.Config{}
+	h.cfg.Gateway.OpenAIWS.ClientFirstMessageTimeoutSeconds = 5
+	wsServer := newOpenAIWSHandlerTestServer(t, h, middleware.AuthSubject{UserID: 1, Concurrency: 1})
+	defer wsServer.Close()
+
+	dialCtx, cancelDial := context.WithTimeout(context.Background(), 3*time.Second)
+	clientConn, _, err := coderws.Dial(dialCtx, "ws"+strings.TrimPrefix(wsServer.URL, "http")+"/openai/v1/responses", nil)
+	cancelDial()
+	require.NoError(t, err)
+	_ = clientConn.CloseNow()
+
+	require.Eventually(t, func() bool {
+		return logSink.ContainsMessageAtLevel("openai.websocket_client_closed_before_first_message", "debug")
+	}, 2*time.Second, 10*time.Millisecond)
+	require.False(t, logSink.ContainsMessageAtLevel("openai.websocket_read_first_message_failed", "warn"),
+		"client-initiated disconnect before first message must not emit warn")
+}
+
+func TestIsOpenAIWSClientEarlyDisconnect(t *testing.T) {
+	require.True(t, isOpenAIWSClientEarlyDisconnect(coderws.CloseError{Code: coderws.StatusNormalClosure}))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(coderws.CloseError{Code: coderws.StatusGoingAway}))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(coderws.CloseError{Code: coderws.StatusNoStatusRcvd}))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(coderws.CloseError{Code: coderws.StatusAbnormalClosure}))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(io.EOF))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(io.ErrUnexpectedEOF))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(net.ErrClosed))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(syscall.ECONNRESET))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(syscall.EPIPE))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(context.Canceled))
+	require.True(t, isOpenAIWSClientEarlyDisconnect(service.NewOpenAIWSClientCloseError(coderws.StatusGoingAway, "canceled", context.Canceled)))
+
+	require.False(t, isOpenAIWSClientEarlyDisconnect(nil))
+	require.False(t, isOpenAIWSClientEarlyDisconnect(context.DeadlineExceeded))
+	require.False(t, isOpenAIWSClientEarlyDisconnect(service.NewOpenAIWSClientCloseError(coderws.StatusPolicyViolation, "missing first response.create message", context.DeadlineExceeded)))
+	require.False(t, isOpenAIWSClientEarlyDisconnect(coderws.CloseError{Code: coderws.StatusMessageTooBig, Reason: "read limited"}))
+}
+
+func TestCloseOpenAIWSFailoverExhausted_DialFailureStatuses(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("cloudflare_522_maps_to_service_unavailable_522", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		closeOpenAIWSFailoverExhausted(c, nil, &service.UpstreamFailoverError{StatusCode: 522})
+		streamErr, ok := service.GetOpsStreamError(c)
+		require.True(t, ok)
+		require.Equal(t, 522, streamErr.IntendedStatus)
+	})
+
+	t.Run("openai_access_state_account_auth_does_not_return_grok_message", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		closeOpenAIWSFailoverExhausted(c, nil, &service.UpstreamFailoverError{
+			StatusCode:       http.StatusForbidden,
+			Stage:            service.GatewayFailureStageAccountAuth,
+			Reason:           service.OpenAIUpstreamAccessStateReason,
+			ClientStatusCode: http.StatusBadGateway,
+			ClientMessage:    "Upstream access is temporarily unavailable, please retry later",
+		})
+		streamErr, ok := service.GetOpsStreamError(c)
+		require.True(t, ok)
+		require.Equal(t, http.StatusBadGateway, streamErr.IntendedStatus)
+		require.Equal(t, "upstream_error", streamErr.ErrType)
+		require.Equal(t, "Upstream access is temporarily unavailable, please retry later", streamErr.Message)
+		require.NotEqual(t, service.GrokCredentialUnavailableClientMessage, streamErr.Message)
+	})
+
+	for _, code := range []int{http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUpgradeRequired, http.StatusNotImplemented} {
+		t.Run(fmt.Sprintf("ws_handshake_rejected_%d_maps_to_502", code), func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			closeOpenAIWSFailoverExhausted(c, nil, &service.UpstreamFailoverError{StatusCode: code})
+			streamErr, ok := service.GetOpsStreamError(c)
+			require.True(t, ok)
+			require.Equal(t, http.StatusBadGateway, streamErr.IntendedStatus)
+			require.Equal(t, "upstream websocket handshake rejected", streamErr.Message)
 		})
 	}
 }
