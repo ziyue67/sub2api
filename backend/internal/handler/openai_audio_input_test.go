@@ -24,6 +24,14 @@ const (
 	audioChatUpperBody = `{"model":"public-alias","messages":[{"role":"user","CONTENT":[{"TYPE":"input_audio","INPUT_AUDIO":{"data":"UklGRg==","format":"wav"}}]}]}`
 )
 
+func (r solToolsAdmissionRepo) ListModelAvailabilityCandidates(ctx context.Context, groupID *int64, platforms []string, includeGrouped bool) ([]service.Account, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Unlike scheduling, diagnosis must include temporarily rate-limited audio routes.
+	pool := openAIImagesFailoverAccountRepo{accounts: r.accounts}
+	return pool.ListModelAvailabilityCandidates(ctx, groupID, platforms, includeGrouped)
+}
+
 func audioSwitchAccounts(disabled ...bool) []service.Account {
 	accounts := solToolsTestAccounts(make([]bool, len(disabled))...)
 	for i := range accounts {

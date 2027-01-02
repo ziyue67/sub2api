@@ -5,6 +5,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -220,7 +221,7 @@ func (u *cutStreamUpstream) Do(*http.Request, string, int64, int) (*http.Respons
 	u.calls++
 	return &http.Response{
 		StatusCode: http.StatusOK, Header: http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body: io.NopCloser(io.MultiReader(strings.NewReader(u.stream), iotest.ErrReader(io.ErrUnexpectedEOF))),
+		Body: io.NopCloser(io.MultiReader(strings.NewReader(u.stream), iotest.ErrReader(fmt.Errorf("private-upstream:443: %w", io.ErrUnexpectedEOF)))),
 	}, nil
 }
 
@@ -250,10 +251,19 @@ func TestGatewayMessages_UpstreamCutAfterContentSendsOneErrorEvent(t *testing.T)
 			wantError: "upstream stream disconnected: unexpected EOF",
 		},
 		{
-			name: "Anthropic passthrough",
+			name: "Anthropic legacy compatibility",
 			account: &service.Account{
 				Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"},
 				Extra: map[string]any{"anthropic_passthrough": true},
+			},
+			stream:    compatStreamUsagePartialStream,
+			wantError: "upstream stream disconnected: unexpected EOF",
+		},
+		{
+			name: "Anthropic passthrough",
+			account: &service.Account{
+				Platform: service.PlatformAnthropic, Type: service.AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test-key"},
+				Extra: map[string]any{"anthropic_passthrough": true, "anthropic_payload_passthrough": true},
 			},
 			stream: compatStreamUsagePartialStream,
 		},
@@ -308,6 +318,7 @@ func TestGatewayMessages_UpstreamCutAfterContentSendsOneErrorEvent(t *testing.T)
 			_, failure, found := strings.Cut(rec.Body.String(), "event: error\n")
 			require.True(t, found, rec.Body.String())
 			require.Contains(t, failure, tc.wantError)
+			require.NotContains(t, rec.Body.String(), "private-upstream:443")
 			require.Equal(t, 1, strings.Count(failure, "data:"), "the handler must not append a fallback frame")
 			require.Equal(t, "Upstream request failed", (<-opsErrorLogQueue).entry.ErrorMessage)
 		})

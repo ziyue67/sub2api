@@ -585,6 +585,24 @@ func TestClassifySelectionFailureError_AccountRateLimitWithUpstream404StillUpgra
 	require.Equal(t, "rate_limit_error", got.ErrType)
 }
 
+func TestClassifySelectionFailureError_ExcelBPSCooldown(t *testing.T) {
+	fallback := noAccountErrorClassification{Status: http.StatusServiceUnavailable, ErrType: "api_error"}
+	for _, tc := range []struct {
+		summary string
+		want    int
+	}{
+		{"excel_bps_rate_limited=2", http.StatusTooManyRequests},
+		{"rate_limited=0 excel_bps_rate_limited=2", http.StatusTooManyRequests},
+		{"excel_bps_rate_limited=0 rate_limited=2", http.StatusTooManyRequests},
+		{"excel_bps_rate_limited=0 excluded=2", http.StatusServiceUnavailable},
+		{"other_excel_bps_rate_limited=2", http.StatusServiceUnavailable},
+	} {
+		err := fmt.Errorf("no available OpenAI accounts supporting model: excel_bps_rate_limited=1 (pool=2, filtered: %s)", tc.summary)
+		got := classifySelectionFailureError(err, fallback)
+		require.Equal(t, tc.want, got.Status, tc.summary)
+	}
+}
+
 func TestClassifyNoAccountSelectionErrorFromGin_ChannelModelRestrictedReturns404(t *testing.T) {
 	c := newTestGinContextWithRequest()
 	fd := &fakeDiagnoser{resp: service.ModelAvailabilityDiagnosis{
