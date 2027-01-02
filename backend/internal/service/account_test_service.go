@@ -1434,10 +1434,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		return s.sendHTTPErrorAndEnd(c, resp.StatusCode, fmt.Sprintf("API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
-	// Process SSE stream
-	_, handlerTiming := c.Request.Context().Value(accountTestStartKey{}).(time.Time)
-	if handlerTiming || account.OpenAIRequestProxyEnabled() || s.openaiGatewayService != nil && s.openaiGatewayService.codexTicketChatHeld(account.ID) {
-		return s.processOpenAIStream(accountTestResponseContext(c, resp), resp.Body)
+	// Timing instrumentation must not change whether a probe requires text.
+	if account.OpenAIRequestProxyEnabled() || s.openaiGatewayService != nil && s.openaiGatewayService.codexTicketChatHeld(account.ID) {
+		return s.processOpenAIStream(accountMetadataProbeContext(c, resp), resp.Body)
 	}
 	return s.processOpenAIStream(accountTextProbeContext(c, resp), resp.Body)
 }
@@ -1874,7 +1873,7 @@ func (s *AccountTestService) testGrokResponsesConnection(c *gin.Context, ctx con
 		return s.sendHTTPErrorAndEnd(c, resp.StatusCode, fmt.Sprintf("Grok Responses API returned %d: %s", resp.StatusCode, string(body)))
 	}
 
-	return s.processOpenAIStream(accountTestResponseContext(c, resp), resp.Body)
+	return s.processOpenAIStream(accountMetadataProbeContext(c, resp), resp.Body)
 }
 
 func (s *AccountTestService) testGrokImageGeneration(c *gin.Context, ctx context.Context, account *Account, authToken, modelID, prompt, imageDataURL string) error {
@@ -3577,20 +3576,18 @@ func (s *AccountTestService) processClaudeStream(c *gin.Context, body io.Reader)
 }
 
 const (
-	accountTestRequireTextKey = "account_test_require_text"
-	responsesNoTextError      = "Responses test finished without text output"
+	accountTestAllowEmptyTextKey = "account_test_allow_empty_text"
+	responsesNoTextError         = "Responses test finished without text output"
 )
 
 func accountTextProbeContext(c *gin.Context, resp *http.Response) *gin.Context {
-	c.Set(accountTestRequireTextKey, true)
+	c.Set(accountTestAllowEmptyTextKey, false)
 	return accountTestResponseContext(c, resp)
 }
 
-func (s *AccountTestService) finishEmptyTextStream(c *gin.Context, message string) error {
-	if !c.GetBool(accountTestRequireTextKey) {
-		return nil
-	}
-	return s.sendErrorAndEnd(c, message)
+func accountMetadataProbeContext(c *gin.Context, resp *http.Response) *gin.Context {
+	c.Set(accountTestAllowEmptyTextKey, true)
+	return accountTestResponseContext(c, resp)
 }
 
 // processOpenAIChatCompletionsStream processes SSE chunks from the
@@ -3615,7 +3612,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			}
 		}
 		if !seenText {
-			return s.finishEmptyTextStream(c, "Chat Completions test finished without text output")
+			return s.sendErrorAndEnd(c, "Chat Completions test finished without text output")
 		}
 		s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
 		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
@@ -3830,7 +3827,7 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 				}
 				if accountTestContent(c, text) {
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
-				} else if c.GetBool(accountTestRequireTextKey) {
+				} else if !c.GetBool(accountTestAllowEmptyTextKey) {
 					return s.sendErrorAndEnd(c, responsesNoTextError)
 				}
 			}

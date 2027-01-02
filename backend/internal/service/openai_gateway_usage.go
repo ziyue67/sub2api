@@ -876,15 +876,8 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 	}
 
 	if result != nil && result.ImageCount > 0 {
-		// 按张计费只对专用图片端点生效；命中时图片价与 websearch/tool 附加费叠加，
-		// 混合请求（非图片端点）继续走 token 计费，不丢文本与检索费用。
-		if imageCountBillingApplies(apiKey, result.ImageEndpoint) {
-			return addToolSurchargeCost(
-				s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier),
-				toolSurchargeCost,
-			), nil
-		}
-		if resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey); resolved == nil || resolved.Mode != BillingModeToken {
+		resolved := s.resolveOpenAIChannelPricing(ctx, billingModel, apiKey)
+		if !imageBillingUsesTokenCard(apiKey, result.ImageEndpoint, result.ImageSize, resolved, tokens) {
 			return addToolSurchargeCost(
 				s.calculateOpenAIImageCost(ctx, billingModel, apiKey, result, imageMultiplier),
 				toolSurchargeCost,
@@ -945,7 +938,10 @@ func (s *OpenAIGatewayService) calculateOpenAIRecordUsageCost(
 		toolSurchargeCost = addToolSurchargeCost(toolSurchargeCost, searchCost)
 	}
 
-	if !usageTokensHaveBillableUnits(tokens) && toolSurchargeCost != nil {
+	// Standalone searches have no token charge. Keep resolved image and
+	// per-request billing even when no tokens were reported.
+	if !usageTokensHaveBillableUnits(tokens) && toolSurchargeCost != nil &&
+		(tokenCost == nil || tokenCost.BillingMode == string(BillingModeToken)) {
 		return toolSurchargeCost, nil
 	}
 

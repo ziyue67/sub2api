@@ -640,7 +640,7 @@ describe('user KeysView column settings', () => {
     const wrapper = await mountView()
     await getButtonByText(wrapper, 'Create API Key').trigger('click')
     await wrapper.get('[data-tour="key-form-name"]').setValue('daily')
-    wrapper.getComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 42)
+    await chooseRouting(wrapper, 42)
     await wrapper.get('#key-daily-quota').setValue('10.25')
     await wrapper.get('#key-form').trigger('submit')
     await flushPromises()
