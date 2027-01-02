@@ -615,6 +615,8 @@ async function loadRegistrationSettings(): Promise<void> {
     emailVerifyEnabled.value = serverRequiresEmailVerification || settings.email_verify_enabled
     promoCodeEnabled.value = settings.promo_code_enabled
     invitationCodeEnabled.value = settings.invitation_code_enabled
+    if (!promoCodeEnabled.value) formData.promo_code = ''
+    if (!invitationCodeEnabled.value) formData.invitation_code = ''
     affiliateEnabled.value = settings.affiliate_enabled || settings.agent_reseller_enabled === true
     turnstileEnabled.value = !settings.captcha_scenes && settings.turnstile_enabled
     turnstileSiteKey.value = settings.turnstile_site_key || ''
@@ -1160,6 +1162,8 @@ async function handleRegister(): Promise<void> {
         registration.turnstile_token = undefined
         registration.tencent_captcha_ticket = undefined
         registration.tencent_captcha_randstr = undefined
+        registration.promo_code = formData.promo_code || undefined
+        registration.invitation_code = formData.invitation_code || undefined
       }
     }
     if (emailVerifyEnabled.value) {

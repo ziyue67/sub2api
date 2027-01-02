@@ -191,6 +191,26 @@ describe('RegisterView', () => {
     wrapper.unmount()
   })
 
+  it('drops hidden codes when the registration settings change before verification', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce({ ...checkboxSettings, invitation_code_enabled: true, promo_code_enabled: true })
+      .mockResolvedValueOnce({ ...checkboxSettings, email_verify_enabled: true, invitation_code_enabled: false, promo_code_enabled: false })
+    registerMock.mockRejectedValueOnce({ reason: 'EMAIL_VERIFY_REQUIRED', code: 400 })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await fillRegistration(wrapper)
+    await wrapper.get('#invitation_code').setValue('invite')
+    await wrapper.get('#promo_code').setValue('promo')
+    await wrapper.get('#login-agreement-consent').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    const pending = JSON.parse(sessionStorage.getItem('register_data')!)
+    expect(pending).not.toHaveProperty('promo_code')
+    expect(pending).not.toHaveProperty('invitation_code')
+    wrapper.unmount()
+  })
+
   it('keeps the email requirement through failed refresh and rechecks the new terms', async () => {
     getPublicSettingsMock.mockResolvedValueOnce(checkboxSettings)
       .mockRejectedValueOnce(new Error('offline'))
