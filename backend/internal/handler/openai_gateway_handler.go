@@ -10,12 +10,14 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/requesttiming"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/transporttrace"
 	"io"
+	"net"
 	"net/http"
 	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -1472,6 +1474,11 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					switchCount = 0
 					continue
 				}
+				if errors.Is(err, service.ErrChannelModelRestricted) {
+					cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform, err)
+					h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
+					return
+				}
 				if legacyCompact && errors.Is(err, service.ErrNoAvailableCompactAccounts) {
 					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
 					h.handleStreamingAwareError(c, http.StatusServiceUnavailable, "compact_not_supported", "No available accounts support /responses/compact", streamStarted)
@@ -1502,7 +1509,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 						return
 					}
 				}
-				cls := classifyNoAccountErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform)
+				cls := classifyNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform, err)
 				cls = classifySelectionFailureError(err, cls)
 				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 				if !cls.ModelNotFound {
@@ -1539,10 +1546,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					certifyGroupExhausted()
 				}
 				h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
-			} else if lastPolicyFailure.denied() {
+			} else if shouldRespondCompositePoolPolicyFailureOnSelectionError(lastPolicyFailure, err) {
 				respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
 					h.handleStreamingAwareError(cc, status, code, message, streamStarted)
 				})
+			} else if lastPolicyFailure.isChannelRestrictionOnly() {
+				cls := classifyNoAccountErrorWithContext(c, selectionCtx, h.gatewayService, apiKey, forwardModel, reqModel, requestPlatform)
+				cls = classifySelectionFailureError(err, cls)
+				cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+				if !cls.ModelNotFound {
+					markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+				}
+				h.handleStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 			} else {
 				h.handleFailoverExhaustedSimple(c, 502, streamStarted)
 			}
@@ -1698,7 +1713,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		// 平台、这两个维度被跳过；不得只后扣不预检）。检查为纯读，不写 RPM/计数，
 		// 不得以重复调用 CheckBillingEligibility 代替。deny 不占并发槽：
 		//   - pinned（prevID 状态归属）请求：直接回原 policy 错误（配额 429+重试
-		//     头 / 渠道 503），不换账号、不删 previousID、不改绑定；
+		//     头 / 渠道 404），不换账号、不删 previousID、不改绑定；
 		//   - 无状态请求：记 deniedPlatforms 后按 masked 候选池整平台重选，
 		//     候选全部被业务限制时按原语义终止，不误报 model unsupported。
 		attemptPolicy := compositePoolAttemptPolicy{AttemptCtx: c.Request.Context(), Mapping: attemptChannelMapping}
@@ -1720,14 +1735,18 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 				if attemptPolicy.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
-				lastPolicyFailure = attemptPolicy.Failure
+				lastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(lastPolicyFailure, attemptPolicy.Failure)
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不会把原 sticky 账号当 platform mismatch
 				// 清掉粘性绑定；其它平台成功后按用户目标正常改绑。
 				failedAccountIDs[account.ID] = struct{}{}
 				_, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
-					respondCompositePoolAttemptPolicyFailure(c, attemptPolicy.Failure, streamAwareWrite)
+					if lastFailoverErr != nil {
+						h.handleFailoverExhausted(c, lastFailoverErr, streamStarted)
+					} else {
+						respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, streamAwareWrite)
+					}
 					return
 				}
 				continue
@@ -2493,6 +2512,13 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		return
 	}
 	reqModel := modelResult.String()
+	// In composite groups the route has already chosen this name, so it is final.
+	if apiKey.Group == nil || apiKey.Group.Platform != service.PlatformComposite {
+		if model := service.NormalizeClaudeCodeLongContextModel(reqModel); strings.TrimSpace(model) != "" {
+			reqModel = model
+			body = h.gatewayService.ReplaceModelInBody(body, reqModel)
+		}
+	}
 	ensureCompositeTargetPlatform(c, apiKey, reqModel)
 	if !openAICompatibleTextTargetAllowed(c, apiKey, reqModel) {
 		h.anthropicErrorResponse(c, http.StatusBadRequest, "invalid_request_error", "Model is not supported by this OpenAI-compatible endpoint for composite groups")
@@ -2655,7 +2681,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			)
 			if len(failedAccountIDs) == 0 {
 				if err != nil {
-					cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel)
+					cls := classifyOpenAICompatibleNoAccountSelectionErrorFromGin(c, h.gatewayService, apiKey, currentRoutingModel, reqModel, err)
 					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
 					if !cls.ModelNotFound {
 						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
@@ -2666,10 +2692,17 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 			} else {
 				if lastFailoverErr != nil {
 					h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
-				} else if lastPolicyFailure.denied() {
+				} else if shouldRespondCompositePoolPolicyFailureOnSelectionError(lastPolicyFailure, err) {
 					respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
 						h.anthropicStreamingAwareError(cc, status, code, message, streamStarted)
 					})
+				} else if lastPolicyFailure.isChannelRestrictionOnly() {
+					cls := classifyNoAccountErrorWithContext(c, selectionCtx, h.gatewayService, apiKey, currentRoutingModel, reqModel, openAICompatibleRequestPlatform(selectionCtx, apiKey))
+					cls = customizeCompositeNoAccountResponse(c, apiKey, err, cls)
+					if !cls.ModelNotFound {
+						markOpsRoutingCapacityLimitedIfNoAvailable(c, err)
+					}
+					h.anthropicStreamingAwareError(c, cls.Status, cls.ErrType, cls.Message, streamStarted)
 				} else {
 					h.anthropicStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 				}
@@ -2712,15 +2745,19 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 				if attemptPolicyMsg.Failure.deniesPlatform() {
 					poolDenials.deny(account.Platform)
 				}
-				lastPolicyFailure = attemptPolicyMsg.Failure
+				lastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(lastPolicyFailure, attemptPolicyMsg.Failure)
 				// 同时排除该账号：下一轮 masked ctx 下 sticky 层对 excluded 账号
 				// 提前返回（不 clear），不清掉原 sticky 粘性绑定。
 				failedAccountIDs[account.ID] = struct{}{}
 				_, ok := compositePoolSelectionRetryContext(c.Request.Context(), poolDenials)
 				if !ok {
-					respondCompositePoolAttemptPolicyFailure(c, attemptPolicyMsg.Failure, func(cc *gin.Context, status int, code, message string) {
-						h.anthropicStreamingAwareError(cc, status, code, message, streamStarted)
-					})
+					if lastFailoverErr != nil {
+						h.handleAnthropicFailoverExhausted(c, lastFailoverErr, streamStarted)
+					} else {
+						respondCompositePoolAttemptPolicyFailure(c, lastPolicyFailure, func(cc *gin.Context, status int, code, message string) {
+							h.anthropicStreamingAwareError(cc, status, code, message, streamStarted)
+						})
+					}
 					return
 				}
 				continue
@@ -3037,34 +3074,30 @@ func resolveOpenAIMessagesMetadataSession(c *gin.Context, sessionHash, promptCac
 
 // anthropicErrorResponse writes an error in Anthropic Messages API format.
 func (h *OpenAIGatewayHandler) anthropicErrorResponse(c *gin.Context, status int, errType, message string) {
-	c.JSON(status, gin.H{
-		"type": "error",
-		"error": gin.H{
-			"type":    errType,
-			"message": message,
-		},
-	})
+	h.anthropicStreamingAwareError(c, status, errType, message, false)
 }
 
 // anthropicStreamingAwareError handles errors that may occur during streaming,
 // using Anthropic SSE error format.
 func (h *OpenAIGatewayHandler) anthropicStreamingAwareError(c *gin.Context, status int, errType, message string, streamStarted bool) {
-	if streamStarted {
-		flusher, ok := c.Writer.(http.Flusher)
-		if ok {
-			errPayload, _ := json.Marshal(gin.H{
-				"type": "error",
-				"error": gin.H{
-					"type":    errType,
-					"message": message,
-				},
-			})
-			fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", errPayload) //nolint:errcheck
-			flusher.Flush()
-		}
+	h.anthropicStreamingAwareErrorWithCode(c, status, errType, "", message, streamStarted)
+}
+
+func (h *OpenAIGatewayHandler) anthropicStreamingAwareErrorWithCode(c *gin.Context, status int, errType, code, message string, streamStarted bool) {
+	detail := gin.H{"type": errType, "message": message}
+	if code != "" {
+		detail["code"] = code
+	}
+	payload := gin.H{"type": "error", "error": detail}
+	if !streamStarted {
+		c.JSON(status, payload)
 		return
 	}
-	h.anthropicErrorResponse(c, status, errType, message)
+	data, _ := json.Marshal(payload)
+	if _, err := fmt.Fprintf(c.Writer, "event: error\ndata: %s\n\n", data); err != nil {
+		_ = c.Error(err)
+	}
+	c.Writer.Flush()
 }
 
 // handleAnthropicFailoverExhausted maps upstream failover errors to Anthropic format.
@@ -4117,14 +4150,14 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		}
 		reason := "read_error"
 		peerCloseStatus := coderws.CloseStatus(err)
-		peerDisconnected := errors.Is(err, io.EOF) || peerCloseStatus == coderws.StatusNormalClosure || peerCloseStatus == coderws.StatusGoingAway
+		earlyDisconnect := isOpenAIWSClientEarlyDisconnect(err)
 		switch {
 		case closedByServer && localClose.StatusCode() == coderws.StatusPolicyViolation && errors.Is(err, context.DeadlineExceeded):
 			reason = "first_message_timeout"
-		case peerDisconnected:
-			reason = "peer_disconnected"
 		case errors.Is(err, context.Canceled):
 			reason = "request_canceled"
+		case earlyDisconnect:
+			reason = "peer_disconnected"
 		}
 		fields := []zap.Field{
 			zap.Error(err),
@@ -4134,12 +4167,19 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 			zap.Duration("read_timeout", firstMessageTimeout),
 			zap.String("reason", reason),
 		}
-		if reason == "peer_disconnected" || reason == "request_canceled" {
-			reqLog.Info("openai.websocket_read_first_message_failed", fields...)
-		} else {
-			reqLog.Warn("openai.websocket_read_first_message_failed", fields...)
+		if earlyDisconnect {
+			reqLog.Debug("openai.websocket_client_closed_before_first_message", fields...)
+			// Preserve the structured close diagnostics for explicit close frames and cancellations.
+			if reason == "request_canceled" || peerCloseStatus == coderws.StatusNormalClosure || peerCloseStatus == coderws.StatusGoingAway {
+				reqLog.Info("openai.websocket_read_first_message_failed", fields...)
+			}
+			if peerCloseStatus == coderws.StatusNormalClosure {
+				closeOpenAIClientWS(wsConn, coderws.StatusNormalClosure, "")
+			}
+			return
 		}
-		if !closedByServer && peerCloseStatus == -1 && !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) {
+		reqLog.Warn("openai.websocket_read_first_message_failed", fields...)
+		if !closedByServer && peerCloseStatus == -1 {
 			closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "missing first response.create message")
 		}
 		return
@@ -4590,6 +4630,14 @@ func (h *OpenAIGatewayHandler) dispatchResponsesWS(c *gin.Context, wsConn *coder
 			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
 			return false
 		}
+		// A turn-1 continuation pinned to previous_response_id cannot switch to
+		// another account unless full-input replay cleared previousResponseID.
+		// Short-circuit here instead of falling into a spurious 400
+		// previous_response_not_found on the next account.
+		if previousResponseID != "" && requestPlatform == service.PlatformOpenAI {
+			closeOpenAIWSFailoverExhausted(c, wsConn, failoverErr)
+			return false
+		}
 		if ctx.Err() != nil {
 			return false
 		}
@@ -4640,6 +4688,7 @@ func (h *OpenAIGatewayHandler) dispatchResponsesWS(c *gin.Context, wsConn *coder
 	wsPricingCtx, _ := h.gatewayService.WithOpenAIRequestPricingContext(ctx, apiKey.GroupID)
 	ctx = service.WithOpenAIEncryptedReasoningAffinity(wsPricingCtx, firstMessage)
 	wsPoolDenials := newCompositePoolPlatformDenials()
+	var wsLastPolicyFailure compositePoolAttemptPolicyFailure
 
 	for {
 		if !service.OpenAIWSIngressCanFailover(ctx, c) {
@@ -4742,6 +4791,11 @@ func (h *OpenAIGatewayHandler) dispatchResponsesWS(c *gin.Context, wsConn *coder
 			)
 			if lastFailoverErr != nil {
 				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+			} else if wsLastPolicyFailure.QuotaErr != nil {
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+			} else if errors.Is(err, service.ErrChannelModelRestricted) && (len(failedAccountIDs) == 0 || wsLastPolicyFailure.isChannelRestrictionOnly()) {
+				service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+				closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is not enabled in this channel (channel pricing restriction)")
 			} else {
 				closeOpenAIWSNoAccount(c, wsConn, err)
 			}
@@ -4766,11 +4820,17 @@ func (h *OpenAIGatewayHandler) dispatchResponsesWS(c *gin.Context, wsConn *coder
 				if attemptPolicyWS.Failure.deniesPlatform() {
 					wsPoolDenials.deny(account.Platform)
 				}
+				wsLastPolicyFailure = mergeCompositePoolAttemptPolicyFailure(wsLastPolicyFailure, attemptPolicyWS.Failure)
 				failedAccountIDs[account.ID] = struct{}{}
 				_, ok := compositePoolSelectionRetryContext(ctx, wsPoolDenials)
 				if !ok {
-					if attemptPolicyWS.Failure.QuotaErr != nil {
+					if lastFailoverErr != nil {
+						closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+					} else if wsLastPolicyFailure.QuotaErr != nil {
 						closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "billing check failed")
+					} else if wsLastPolicyFailure.ChannelRestricted {
+						service.MarkOpsClientBusinessLimited(c, service.OpsClientBusinessLimitedReasonLocalModelConfiguration)
+						closeOpenAIClientWS(wsConn, coderws.StatusPolicyViolation, "model is not enabled in this channel (channel pricing restriction)")
 					} else {
 						closeOpenAIClientWS(wsConn, coderws.StatusTryAgainLater, "no available account")
 					}
@@ -4783,6 +4843,10 @@ func (h *OpenAIGatewayHandler) dispatchResponsesWS(c *gin.Context, wsConn *coder
 			if selection.ReleaseFunc != nil {
 				selection.ReleaseFunc()
 				selection.ReleaseFunc = nil
+			}
+			if lastFailoverErr != nil {
+				closeOpenAIWSFailoverExhausted(c, wsConn, lastFailoverErr)
+				return
 			}
 			reqLog.Warn("openai.websocket_previous_response_not_found",
 				zap.Int64("account_id", account.ID),
@@ -5866,6 +5930,10 @@ func (h *OpenAIGatewayHandler) ensureResponsesDependencies(c *gin.Context, reqLo
 	reqLog.Error("openai.handler_dependencies_missing", zap.Strings("missing_dependencies", missing))
 
 	if c != nil && c.Writer != nil && !c.Writer.Written() {
+		if GetInboundEndpoint(c) == EndpointMessages {
+			h.anthropicErrorResponse(c, http.StatusServiceUnavailable, "api_error", "Service temporarily unavailable")
+			return false
+		}
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"error": gin.H{
 				"type":    "api_error",
@@ -6418,6 +6486,13 @@ func (h *OpenAIGatewayHandler) handleStreamingAwareErrorWithCode(
 		} else {
 			service.MarkOpsStreamError(c, errType, message, status)
 		}
+	}
+	// Messages shares admission with Responses, but the error envelope follows the inbound protocol.
+	if GetInboundEndpoint(c) == EndpointMessages {
+		h.anthropicStreamingAwareErrorWithCode(c, status, errType, code, message, streamStarted)
+		return
+	}
+	if streamStarted {
 		// /v1/responses 的严格 SDK（Codex CLI）要求终止事件必须属于
 		// response.completed/failed/incomplete/cancelled 集合。
 		// 通用 `event: error` 帧不被识别为终止事件，会导致
@@ -6734,9 +6809,12 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 			closeStatus = coderws.StatusTryAgainLater
 			writeErrorFrame = true
 		} else if failoverErr.Stage == service.GatewayFailureStageAccountAuth {
-			intendedStatus = http.StatusServiceUnavailable
-			errorType = "api_error"
-			message = service.GrokCredentialUnavailableClientMessage
+			intendedStatus, message = credentialFailoverClientResponse(failoverErr)
+			if failoverErr.Reason == service.OpenAIUpstreamAccessStateReason {
+				errorType = "upstream_error"
+			} else {
+				errorType = "api_error"
+			}
 			closeStatus = coderws.StatusTryAgainLater
 		} else {
 			switch failoverErr.StatusCode {
@@ -6745,7 +6823,8 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 				errorType = "rate_limit_error"
 				message = "upstream rate limit exceeded, please retry later"
 				closeStatus = coderws.StatusTryAgainLater
-			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			case 529, http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout,
+				520, 521, 522, 523, 524:
 				intendedStatus = failoverErr.StatusCode
 				message = "upstream service temporarily unavailable"
 				closeStatus = coderws.StatusTryAgainLater
@@ -6754,6 +6833,11 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 				errorType = "authentication_error"
 				message = "upstream websocket authentication failed"
 				closeStatus = coderws.StatusPolicyViolation
+			case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUpgradeRequired, http.StatusNotImplemented:
+				intendedStatus = http.StatusBadGateway
+				errorType = "upstream_error"
+				message = "upstream websocket handshake rejected"
+				closeStatus = coderws.StatusInternalError
 			}
 		}
 	}
@@ -6781,6 +6865,30 @@ func closeOpenAIWSFailoverExhausted(c *gin.Context, conn *coderws.Conn, failover
 	}
 	service.MarkOpsStreamFailure(c, errorType, errorCode, message, intendedStatus)
 	closeOpenAIClientWS(conn, closeStatus, message)
+}
+
+// isOpenAIWSClientEarlyDisconnect reports whether ReadOpenAIWSClientMessage
+// ended because the client closed/dropped the socket or canceled the request
+// before sending the first frame (as opposed to the server's read timeout or a
+// frame/size protocol violation).
+func isOpenAIWSClientEarlyDisconnect(err error) bool {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, context.Canceled) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	switch coderws.CloseStatus(err) {
+	case coderws.StatusNormalClosure, coderws.StatusGoingAway, coderws.StatusNoStatusRcvd, coderws.StatusAbnormalClosure:
+		return true
+	default:
+		return false
+	}
 }
 
 func writeContentModerationWSError(ctx context.Context, conn *coderws.Conn, decision *service.ContentModerationDecision) {

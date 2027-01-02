@@ -197,8 +197,9 @@ func (r *contentModerationRepository) CountFlaggedByUserSince(ctx context.Contex
 	if userID <= 0 {
 		return 0, nil
 	}
-	// SQL 中的上游拒绝 action 字面量须与 service.ContentModerationAction* 保持一致。
-	// 'cyber_log_only' / 'risk_control_log_only' 为白名单或仅留证模式；这些事件保留证据但绝不转化为封号处罚。
+	// SQL 中的上游拒绝 action / highest_category 字面量须与 service.ContentModeration* 保持一致。
+	// 'cyber_log_only' / 'risk_control_log_only' 为白名单或仅留证模式；这些事件（含历史已落库的
+	// openai_safety:invalid_prompt）保留证据但绝不转化为封号处罚。
 	var count int
 	err := r.db.QueryRowContext(ctx, `
 WITH last_auto_ban AS (
@@ -212,6 +213,7 @@ WHERE user_id = $1
   AND flagged = TRUE
   AND action <> 'hash_block'
   AND action <> 'image_safety'
+  AND highest_category <> 'openai_safety:invalid_prompt'
   AND mode <> 'cyber_log_only'
   AND mode <> 'risk_control_log_only'
   AND ($3::bool IS FALSE OR action NOT IN ('cyber_policy', 'claude_safeguard', 'openai_safety'))
@@ -292,7 +294,7 @@ func buildContentModerationLogWhere(filter service.ContentModerationLogFilter) (
 		add("l.endpoint = $%d", endpoint)
 	}
 	if search := strings.TrimSpace(filter.Search); search != "" {
-		like := "%" + search + "%"
+		like := "%" + escapeLikePattern(search) + "%"
 		args = append(args, like, like, like, like, like)
 		idx := len(args) - 4
 		where = append(where, fmt.Sprintf("(l.request_id ILIKE $%d OR l.user_email ILIKE $%d OR l.api_key_name ILIKE $%d OR l.model ILIKE $%d OR l.input_excerpt ILIKE $%d)", idx, idx+1, idx+2, idx+3, idx+4))

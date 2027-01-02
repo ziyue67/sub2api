@@ -87,7 +87,7 @@ func TestGatewayManagementCreateValidatesBeforeWritesAndBindsExplicitGroups(t *t
 		created, err := svc.CreateAccount(context.Background(), &CreateAccountInput{Name: a.Name, Platform: a.Platform, Type: a.Type,
 			Credentials: a.Credentials, Concurrency: 2, GroupIDs: []int64{1, 2, 3}})
 		if oauthOnly {
-			require.Error(t, err)
+			require.ErrorIs(t, err, ErrGatewayAccountGroup)
 			require.Nil(t, repo.createAccount)
 			require.Empty(t, repo.bindGroupsCalls)
 		} else {

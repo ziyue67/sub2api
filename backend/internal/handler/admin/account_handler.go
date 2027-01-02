@@ -3433,8 +3433,9 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 				return
 			}
 		}
-		// OpenAI 自动透传会绕过常规模型改写，测试/模型列表也应回落到默认模型集。
-		if account.IsOpenAIPassthroughEnabled() {
+		// OpenAI 自动透传会绕过常规模型改写，未开启"透传时按账号模型筛选"时回落到默认模型集；
+		// 开启筛选后映射键即账号模型白名单，与非透传账号一样优先返回已配置的精确模型键。
+		if account.IsOpenAIPassthroughEnabled() && !account.IsOpenAIPassthroughModelFilterEnabled() {
 			response.Success(c, openai.DefaultModels)
 			return
 		}
@@ -3445,23 +3446,44 @@ func (h *AccountHandler) respondAvailableModels(c *gin.Context, account *service
 			return
 		}
 
-		// Return mapped models
-		var models []openai.Model
+		defaultByID := make(map[string]openai.Model, len(openai.DefaultModels))
+		for _, dm := range openai.DefaultModels {
+			defaultByID[dm.ID] = dm
+		}
+
+		requestedModels := make([]string, 0, len(mapping))
+		for rawModel := range mapping {
+			requestedModel := strings.TrimSpace(rawModel)
+			if requestedModel == "" || strings.Contains(requestedModel, "*") {
+				continue
+			}
+			if !account.IsModelSupported(requestedModel) {
+				continue
+			}
+			requestedModels = append(requestedModels, requestedModel)
+		}
+		if len(requestedModels) == 0 {
+			response.Success(c, openai.DefaultModels)
+			return
+		}
+		sort.Strings(requestedModels)
+
+		models := make([]openai.Model, 0, len(requestedModels))
+		seen := make(map[string]struct{}, len(requestedModels))
 		if account.IsOpenAIModelMappingAliases() {
 			models = append(models, openai.DefaultModels...)
-		}
-		for requestedModel := range mapping {
-			var found bool
-			for _, dm := range openai.DefaultModels {
-				if dm.ID == requestedModel {
-					if !account.IsOpenAIModelMappingAliases() {
-						models = append(models, dm)
-					}
-					found = true
-					break
-				}
+			for id := range defaultByID {
+				seen[id] = struct{}{}
 			}
-			if !found {
+		}
+		for _, requestedModel := range requestedModels {
+			if _, exists := seen[requestedModel]; exists {
+				continue
+			}
+			seen[requestedModel] = struct{}{}
+			if dm, found := defaultByID[requestedModel]; found {
+				models = append(models, dm)
+			} else {
 				models = append(models, openai.Model{
 					ID:          requestedModel,
 					Object:      "model",
@@ -3977,7 +3999,9 @@ func (h *AccountHandler) BatchRefreshTier(c *gin.Context) {
 	accounts := make([]*service.Account, 0)
 
 	if len(req.AccountIDs) == 0 {
-		allAccounts, _, err := h.adminService.ListAccounts(ctx, 1, 10000, "gemini", "oauth", "", "", 0, "", "name", "asc")
+		allAccounts, err := listAllPages(func(page, pageSize int) ([]service.Account, int64, error) {
+			return h.adminService.ListAccounts(ctx, page, pageSize, "gemini", "oauth", "", "", 0, "", "name", "asc")
+		}, func(account service.Account) int64 { return account.ID })
 		if err != nil {
 			response.ErrorFrom(c, err)
 			return

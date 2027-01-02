@@ -28,7 +28,9 @@ func TestBatchImageNewSnapshotUsesOneMoneyQuantum(t *testing.T) {
 		req := validBatchImageSubmitRequest()
 		req.ImageSize = "1K"
 		req.Items = req.Items[:1]
-		price, err := svc.resolvePricingSnapshot(context.Background(), BatchImageOwner{GroupID: &groupID}, req, BatchImageProviderGeminiAPI, &account)
+		group, err := svc.GroupRepo.GetByIDLite(t.Context(), groupID)
+		require.NoError(t, err)
+		price, err := svc.resolvePricingSnapshot(context.Background(), BatchImageOwner{GroupID: &groupID}, group, req, BatchImageProviderGeminiAPI, &account)
 		require.NoError(t, err)
 		require.Equal(t, tc.want, price.HoldAmount)
 		require.Equal(t, price.HoldAmount, price.EstimatedCost)

@@ -16,6 +16,10 @@ type autoConfigGroups struct {
 }
 
 func (s autoConfigGroups) GetByID(context.Context, int64) (*Group, error) { return s.group, s.err }
+func (s autoConfigGroups) GetByIDLite(ctx context.Context, id int64) (*Group, error) {
+	return s.GetByID(ctx, id)
+}
+
 func TestOAuthAutoConfigInitialFieldsAndScope(t *testing.T) {
 	cfg := DefaultOAuthAutoConfig()
 	cfg.Enabled = true

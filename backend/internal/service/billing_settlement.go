@@ -274,36 +274,26 @@ func (s *BillingService) getDefaultImagePrice(model string, imageSize string) fl
 }
 
 func (s *BillingService) defaultImageUnitPrice(model string, imageSize string) (float64, string) {
+	if unit, currency, ok := s.knownImageUnitPrice(model, imageSize); ok {
+		return unit, currency
+	}
+	return scaleImageBasePriceBySize(defaultImageGenerationPrice, imageSize), "USD"
+}
+
+func (s *BillingService) knownImageUnitPrice(model string, imageSize string) (float64, string, bool) {
 	if price, ok := getDefaultGrokImagineImagePrice(model, imageSize); ok {
-		return price, "USD"
+		return price, "USD", true
 	}
 	if price, ok := getDefaultGeminiNanoBanana3ImagePrice(model, imageSize); ok {
-		return price, "USD"
+		return price, "USD", true
 	}
-
-	basePrice, currency := defaultImageGenerationPrice, "USD"
-
-	// 从 PricingService 获取 output_cost_per_image
-	if s.pricingService != nil {
+	if s != nil && s.pricingService != nil {
 		pricing := s.pricingService.GetModelPricing(model)
-		if pricing != nil && pricing.OutputCostPerImage > 0 {
-			basePrice = pricing.OutputCostPerImage
-			currency = pricing.OriginalCurrency()
+		if isCatalogImageGenerationPricing(pricing) {
+			return scaleImageBasePriceBySize(pricing.OutputCostPerImage, imageSize), pricing.OriginalCurrency(), true
 		}
 	}
-
-	// 2K 尺寸 1.5 倍，4K 尺寸翻倍，8K 尺寸 4 倍
-	if imageSize == "2K" {
-		return basePrice * 1.5, currency
-	}
-	if imageSize == "4K" {
-		return basePrice * 2, currency
-	}
-	if imageSize == "8K" {
-		return basePrice * 4, currency
-	}
-
-	return basePrice, currency
+	return 0, "", false
 }
 
 func (s *BillingService) defaultVideoUnitPrice(model string, resolution string) (float64, string) {

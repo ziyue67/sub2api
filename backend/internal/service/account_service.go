@@ -573,14 +573,18 @@ func (s *AccountService) Delete(ctx context.Context, id int64) error {
 }
 
 func (s *AccountService) validateGroupIDsExist(ctx context.Context, groupIDs []int64) error {
+	return validateGroupIDsExist(ctx, s.groupRepo, groupIDs)
+}
+
+func validateGroupIDsExist(ctx context.Context, groupRepo GroupRepository, groupIDs []int64) error {
 	if len(groupIDs) == 0 {
 		return nil
 	}
-	if s.groupRepo == nil {
+	if groupRepo == nil {
 		return fmt.Errorf("group repository not configured")
 	}
 
-	if batchChecker, ok := s.groupRepo.(groupExistenceBatchChecker); ok {
+	if batchChecker, ok := groupRepo.(groupExistenceBatchChecker); ok {
 		existsByID, err := batchChecker.ExistsByIDs(ctx, groupIDs)
 		if err != nil {
 			return fmt.Errorf("check groups exists: %w", err)
@@ -597,7 +601,7 @@ func (s *AccountService) validateGroupIDsExist(ctx context.Context, groupIDs []i
 	}
 
 	for _, groupID := range groupIDs {
-		_, err := s.groupRepo.GetByID(ctx, groupID)
+		_, err := groupRepo.GetByID(ctx, groupID)
 		if err != nil {
 			return fmt.Errorf("get group: %w", err)
 		}

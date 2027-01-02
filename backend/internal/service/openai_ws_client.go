@@ -190,6 +190,7 @@ func (d *coderOpenAIWSClientDialer) Dial(
 	// With no selected proxy, let coder/websocket use the current DefaultClient
 	// so custom clients, DefaultTransport, and environment proxies keep working.
 	if regionalEligible && d.upstreamRoutes != nil {
+		accountID := upstreamroute.AccountIDFromContext(ctx)
 		base := opts.HTTPClient
 		if base == nil {
 			base = http.DefaultClient
@@ -198,7 +199,7 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		clone.CheckRedirect = func(req *http.Request, via []*http.Request) error {
 			// Also guard a direct first hop redirecting into a regional rule:
 			// it must not silently use the original direct transport.
-			_, nextRegion := d.upstreamRoutes.MatchForAccount(req.URL, upstreamroute.AccountIDFromContext(ctx))
+			_, nextRegion := d.upstreamRoutes.MatchForAccount(req.URL, accountID)
 			if region != "" || nextRegion != "" {
 				return http.ErrUseLastResponse
 			}
@@ -213,8 +214,12 @@ func (d *coderOpenAIWSClientDialer) Dial(
 		opts.HTTPClient = &clone
 	}
 
+	// The upgraded HTTP connection may outlive its initiating request.
+	dialCtx := &openAIWSOperationContext{}
+	dialCtx.request.Store(&ctx)
+	defer dialCtx.release()
 	dialStart := time.Now()
-	conn, resp, err := coderws.Dial(ctx, targetURL, opts)
+	conn, resp, err := coderws.Dial(dialCtx, targetURL, opts)
 	transporttrace.RecordUpstreamWSDial(ctx, targetURL, time.Since(dialStart), err == nil)
 	if region != "" {
 		parsed, _ := url.Parse(targetURL)
@@ -397,6 +402,24 @@ func (c *coderOpenAIWSClientConn) UpstreamPingCount() int64 {
 
 var _ openaiwsv2.FrameConn = (*coderOpenAIWSClientConn)(nil)
 
+// openAIWSOperationContext forwards cancellation, deadlines and values only
+// during a handshake or write, even if the connection retains the context.
+type openAIWSOperationContext struct {
+	request atomic.Pointer[context.Context]
+}
+
+func (c *openAIWSOperationContext) release() {
+	background := context.Background()
+	c.request.Store(&background)
+}
+
+func (c *openAIWSOperationContext) Deadline() (time.Time, bool) {
+	return (*c.request.Load()).Deadline()
+}
+func (c *openAIWSOperationContext) Done() <-chan struct{} { return (*c.request.Load()).Done() }
+func (c *openAIWSOperationContext) Err() error            { return (*c.request.Load()).Err() }
+func (c *openAIWSOperationContext) Value(key any) any     { return (*c.request.Load()).Value(key) }
+
 func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) error {
 	if c == nil || c.conn == nil {
 		return errOpenAIWSConnClosed
@@ -414,7 +437,10 @@ func (c *coderOpenAIWSClientConn) WriteJSON(ctx context.Context, value any) erro
 		}
 		return c.WriteFrame(ctx, coderws.MessageText, payload)
 	}
-	return wsjson.Write(ctx, c.conn, value)
+	writeCtx := &openAIWSOperationContext{}
+	writeCtx.request.Store(&ctx)
+	defer writeCtx.release()
+	return wsjson.Write(writeCtx, c.conn, value)
 }
 
 func (c *coderOpenAIWSClientConn) ReadMessage(ctx context.Context) ([]byte, error) {
@@ -470,7 +496,10 @@ func (c *coderOpenAIWSClientConn) WriteFrame(ctx context.Context, msgType coderw
 			payload = normalizeOpenAIRequestLocaleTimezone(ctx, c.timezoneBinding.account, payload, "ws", name)
 		}
 	}
-	return c.conn.Write(ctx, msgType, payload)
+	writeCtx := &openAIWSOperationContext{}
+	writeCtx.request.Store(&ctx)
+	defer writeCtx.release()
+	return c.conn.Write(writeCtx, msgType, payload)
 }
 
 func (c *coderOpenAIWSClientConn) Ping(ctx context.Context) error {

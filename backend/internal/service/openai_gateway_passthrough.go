@@ -2743,6 +2743,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 
 	usage := &OpenAIUsage{}
 	imageCounter := newOpenAIImageOutputCounter()
+	streamDoneItems := newResponsesStreamOutputItems()
 	var firstTokenMs *int
 	responseID := ""
 	ctx = requesttiming.ResponseContext(ctx, resp)
@@ -3236,6 +3237,12 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthroughWithImage(
 			}
 			s.parseSSEUsageBytesWithType(dataBytes, eventType, usage)
 			APIKeyGroupFailoverFromContext(ctx).observeProgress(usage, false)
+			streamDoneItems.Observe(dataBytes)
+			if output := gjson.GetBytes(dataBytes, "response.output"); output.IsArray() && len(output.Array()) == 0 && gjson.ValidBytes(dataBytes) {
+				if filledData, filled := normalizeResponsesStreamingTerminalOutput(dataBytes, nil, streamDoneItems, nil); filled {
+					line = "data: " + string(filledData)
+				}
+			}
 		}
 		if line == "" {
 			earlyMetadataPending = pluginMetadataEvent.boundary() && earlyPluginEvents

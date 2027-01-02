@@ -32,6 +32,7 @@ const (
 	opsStreamKey                 = "ops_stream"
 	opsAccountIDKey              = "ops_account_id"
 	opsRoutingCapacityLimitedKey = "ops_routing_capacity_limited"
+	opsChannelModelRestrictedKey = "ops_channel_model_restricted"
 	opsDedicatedErrorRecordedKey = "ops_dedicated_error_recorded"
 
 	opsUpstreamModelKey = service.OpsUpstreamModelKey
@@ -1427,7 +1428,7 @@ func OpsErrorLoggerMiddleware(ops *service.OpsService) gin.HandlerFunc {
 				entry.UpstreamErrorDetail = nil
 			}
 		}
-		suppressOpsUpstreamAttributionForClientRejection(entry)
+		suppressOpsUpstreamAttributionForLocalRejection(entry)
 		if status := c.GetInt(service.OpsContextRejectionStatusKey); status > 0 {
 			entry.UpstreamStatusCode = &status
 		}
@@ -1824,7 +1825,7 @@ func logOpsStreamErrorValue(c *gin.Context, ops *service.OpsService, wireStatus 
 		entry.UpstreamStatusCode, entry.UpstreamErrorMessage, entry.UpstreamErrorDetail = nil, nil, nil
 		entry.UpstreamErrors = nil
 	}
-	suppressOpsUpstreamAttributionForClientRejection(entry)
+	suppressOpsUpstreamAttributionForLocalRejection(entry)
 	if streamErr.RequestScoped && streamErr.Code == "context_length_exceeded" && streamErr.UpstreamStatus > 0 {
 		status := streamErr.UpstreamStatus
 		entry.UpstreamStatusCode = &status
@@ -2050,8 +2051,8 @@ func applyOpsContextRejectionDetail(c *gin.Context, entry *service.OpsInsertErro
 	}
 }
 
-func suppressOpsUpstreamAttributionForClientRejection(entry *service.OpsInsertErrorLogInput) {
-	if entry == nil || entry.ErrorOwner != "client" || !entry.IsBusinessLimited {
+func suppressOpsUpstreamAttributionForLocalRejection(entry *service.OpsInsertErrorLogInput) {
+	if entry == nil || !entry.IsBusinessLimited || (entry.ErrorOwner != "client" && entry.ErrorPhase != "routing") {
 		return
 	}
 	entry.AccountID = nil
@@ -2559,6 +2560,10 @@ func classifyOpsErrorLog(c *gin.Context, errType, message, code string, status i
 	upstreamError := upstreamTerminal || hasOpsUpstreamErrorContext(c)
 	accountAuthFailure := !upstreamTerminal && hasOpsAccountAuthFailure(c)
 	if localModelConfiguration {
+		// Channel pricing is a gateway routing policy, not a client capability error.
+		if c.GetBool(opsChannelModelRestrictedKey) {
+			return "routing", true, "platform", "gateway"
+		}
 		// The requested model is outside this group's configured capabilities.
 		// This is a client rejection, not a platform or account failure.
 		phase = "request"

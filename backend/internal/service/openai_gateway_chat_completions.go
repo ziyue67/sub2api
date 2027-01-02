@@ -78,6 +78,23 @@ func parseChatRequestForBridge(body []byte, platform string, req *apicompat.Chat
 	return nil
 }
 
+func writeChatResponsesLiteError(c *gin.Context, err error) {
+	param := "tools"
+	var validationErr *openAIResponsesLiteValidationError
+	if errors.As(err, &validationErr) {
+		param = validationErr.param
+	}
+	setOpsUpstreamError(c, http.StatusBadRequest, err.Error(), "")
+	if gatewaySSEStarted(c) {
+		writeGatewayCCError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	MarkResponseCommitted(c)
+	c.JSON(http.StatusBadRequest, gin.H{"error": gin.H{
+		"type": "invalid_request_error", "message": err.Error(), "param": param,
+	}})
+}
+
 // ForwardAsChatCompletions accepts a Chat Completions request body, converts it
 // to OpenAI Responses API format, forwards to the OpenAI upstream, and converts
 // the response back to Chat Completions format.
@@ -270,8 +287,17 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}()
 
 	// 1. Parse Chat Completions request
+	responsesLite := account.IsOpenAI() && c != nil && c.Request != nil && isOpenAIResponsesLiteHeader(c.GetHeader(responsesLiteHeader))
 	var chatReq apicompat.ChatCompletionsRequest
 	if err := parseChatRequestForBridge(body, account.Platform, &chatReq); err != nil {
+		// Shared fields such as reasoning can fail Chat decoding before the
+		// Lite validator gets to report the offending Responses parameter.
+		if isResponsesShape && responsesLite && json.Valid(body) {
+			if _, _, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(body, account); liteErr != nil {
+				writeChatResponsesLiteError(c, liteErr)
+				return nil, liteErr
+			}
+		}
 		message := "Failed to parse request body"
 		if account.Platform == PlatformKimi {
 			message = err.Error()
@@ -387,6 +413,17 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 	logger.L().Debug("openai chat_completions: model mapping applied", logFields...)
 
+	if responsesLite {
+		liteBody, changed, liteErr := normalizeOpenAIResponsesLitePayloadForAccount(responsesBody, account)
+		if liteErr != nil {
+			writeChatResponsesLiteError(c, liteErr)
+			return nil, liteErr
+		}
+		if changed {
+			responsesBody = liteBody
+		}
+	}
+
 	if account.UsesOpenAICodexProtocol() {
 		var reqBody map[string]any
 		if err := json.Unmarshal(responsesBody, &reqBody); err != nil {
@@ -399,6 +436,7 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 		codexResult := applyCodexOAuthTransformWithOptions(reqBody, codexOAuthTransformOptions{
 			SkipDefaultInstructions:             !isResponsesShape,
 			OmitPromotedSystemMessagesFromInput: !isResponsesShape && !isJSONObjectFormat,
+			ResponsesLite:                       responsesLite,
 		})
 		if codexResult.Error != nil {
 			MarkResponseCommitted(c)

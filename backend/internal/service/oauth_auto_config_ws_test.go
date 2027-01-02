@@ -84,9 +84,12 @@ func TestOAuthAutoConfigWSOverridesImports(t *testing.T) {
 				require.Equal(t, "unchanged", input.Extra["keep"])
 				require.Equal(t, false, input.Extra["openai_passthrough"], "initialization must not change other transport gates")
 				require.Equal(t, mode, input.Extra["openai_oauth_responses_websockets_v2_mode"])
+				require.Equal(t, mode != OpenAIWSIngressModeOff, input.Extra["openai_oauth_responses_websockets_v2_enabled"])
 				account := &Account{Platform: input.Platform, Type: input.Type, Extra: input.Extra}
 				require.Equal(t, mode, account.ResolveOpenAIResponsesWebSocketV2Mode(OpenAIWSIngressModeCtxPool))
-				require.Equal(t, mode != OpenAIWSIngressModeOff, account.IsOpenAIResponsesWebSocketV2Enabled(), "typed toggle must override legacy WS opt-ins")
+				// HTTP bridge accepts WS ingress but uses HTTP upstream.
+				wantUpstreamWS := mode == OpenAIWSIngressModeCtxPool || mode == OpenAIWSIngressModePassthrough
+				require.Equal(t, wantUpstreamWS, account.IsOpenAIResponsesWebSocketV2Enabled(), "explicit mode must override legacy WS opt-ins")
 				require.Equal(t, accelerate, account.IsOpenAIOAuthWSSSEAccelerationEnabled())
 			})
 		}

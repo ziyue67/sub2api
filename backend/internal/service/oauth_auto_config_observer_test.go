@@ -69,6 +69,7 @@ func TestCreateAccountObserverBindsSelectedGroupWithAutoConfig(t *testing.T) {
 	repo := &autoConfigAccountRepo{}
 	svc := &adminServiceImpl{
 		settingService: NewSettingService(&accountOpsSettingsStub{raw: string(raw)}, nil),
+		groupRepo:      autoConfigGroups{group: &Group{ID: 25, Platform: PlatformOpenAI, Status: StatusActive}},
 		accountRepo:    repo,
 	}
 	created, err := svc.CreateAccount(WithObserverScope(t.Context(), []int64{25}), &CreateAccountInput{
