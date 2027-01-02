@@ -26,6 +26,7 @@ const {
 const publicSettings = {
   registration_enabled: true,
   email_verify_enabled: false,
+  login_agreement_enabled: false,
   promo_code_enabled: false,
   invitation_code_enabled: false,
   affiliate_enabled: true,
@@ -38,6 +39,15 @@ const publicSettings = {
   oidc_oauth_enabled: false,
   github_oauth_enabled: false,
   google_oauth_enabled: false
+}
+
+const checkboxSettings = {
+  ...publicSettings,
+  turnstile_enabled: false,
+  login_agreement_enabled: true,
+  login_agreement_mode: 'checkbox',
+  login_agreement_revision: 'v1',
+  login_agreement_documents: [{ id: 'terms', title: 'Terms' }]
 }
 
 const routeQuery = vi.hoisted(() => ({} as { redirect?: string }))
@@ -70,6 +80,7 @@ vi.mock('@/api/auth', async () => {
   const actual = await vi.importActual<typeof import('@/api/auth')>('@/api/auth')
   return {
     ...actual,
+    validateInvitationCode: vi.fn().mockResolvedValue({ valid: true }),
     getPublicSettings: (...args: unknown[]) => getPublicSettingsMock(...args)
   }
 })
@@ -84,7 +95,6 @@ function mountRegister() {
           template: '<div data-testid="turnstile-widget" />',
           methods: { verifyAction: verifyActionMock, reset: vi.fn() }
         },
-        LoginAgreementPrompt: true,
         EmailOAuthButtons: true,
         LinuxDoOAuthSection: true,
         WechatOAuthSection: true,
@@ -96,6 +106,12 @@ function mountRegister() {
   })
 }
 
+async function fillRegistration(wrapper: ReturnType<typeof mountRegister>) {
+  await wrapper.get('#email').setValue('user@example.com')
+  await wrapper.get('#password').setValue('secret-123')
+  await wrapper.get('#confirmPassword').setValue('secret-123')
+}
+
 describe('RegisterView', () => {
   beforeEach(() => {
     getPublicSettingsMock.mockReset()
@@ -105,9 +121,98 @@ describe('RegisterView', () => {
     verifyActionMock.mockReset()
     appStoreMock.cachedPublicSettings = null
     sessionStorage.removeItem('register_data')
+    localStorage.removeItem('sub2api_login_agreement_consent')
     verifyActionMock.mockResolvedValue({ token: 'ticket', randstr: 'randstr' })
     getPublicSettingsMock.mockResolvedValue(publicSettings)
     registerMock.mockResolvedValue({})
+  })
+
+  it('allows typing before consent but blocks button and form submission until accepted', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce(checkboxSettings)
+    const wrapper = mountRegister()
+    await flushPromises()
+    for (const id of ['email', 'password', 'confirmPassword', 'affiliate_code']) {
+      expect(wrapper.get('#' + id).attributes('disabled')).toBeUndefined()
+    }
+    await fillRegistration(wrapper)
+    expect(wrapper.get('[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(registerMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    await wrapper.get('#login-agreement-consent').setValue(true)
+    expect(wrapper.get('[type="submit"]').attributes('disabled')).toBeUndefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    null,
+    { ...publicSettings, email_verify_enabled: undefined },
+    { ...publicSettings, login_agreement_enabled: undefined },
+    { ...checkboxSettings, login_agreement_documents: [] }
+  ])('blocks registration on failed or incomplete settings and preserves input on retry (%#)', async (settings) => {
+    if (settings) getPublicSettingsMock.mockResolvedValueOnce(settings)
+    else getPublicSettingsMock.mockRejectedValueOnce(new Error('offline'))
+    getPublicSettingsMock.mockResolvedValueOnce({ ...publicSettings, turnstile_enabled: false, email_verify_enabled: true })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await fillRegistration(wrapper)
+    expect(wrapper.get('[type="submit"]').attributes('disabled')).toBeDefined()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(registerMock).not.toHaveBeenCalled()
+    expect(pushMock).not.toHaveBeenCalled()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    expect(registerMock).not.toHaveBeenCalled()
+  })
+
+  it('honors EMAIL_VERIFY_REQUIRED despite stale settings and carries the invitation to verification', async () => {
+    getPublicSettingsMock.mockResolvedValue({ ...checkboxSettings, invitation_code_enabled: true })
+    registerMock.mockRejectedValueOnce({ reason: 'EMAIL_VERIFY_REQUIRED', code: 400 })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await fillRegistration(wrapper)
+    await wrapper.get('#invitation_code').setValue('invite')
+    await wrapper.get('#login-agreement-consent').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(getPublicSettingsMock).toHaveBeenCalledTimes(2)
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
+    expect(JSON.parse(sessionStorage.getItem('register_data')!)).toEqual({
+      email: 'user@example.com', password: 'secret-123', invitation_code: 'invite'
+    })
+    wrapper.unmount()
+  })
+
+  it('keeps the email requirement through failed refresh and rechecks the new terms', async () => {
+    getPublicSettingsMock.mockResolvedValueOnce(checkboxSettings)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ...checkboxSettings, login_agreement_revision: 'v2' })
+    registerMock.mockRejectedValueOnce({ reason: 'EMAIL_VERIFY_REQUIRED' })
+    const wrapper = mountRegister()
+    await flushPromises()
+    await fillRegistration(wrapper)
+    await wrapper.get('#login-agreement-consent').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(pushMock).not.toHaveBeenCalled()
+    expect(sessionStorage.getItem('register_data')).toBeNull()
+    await wrapper.get('#login-agreement-consent').setValue(true)
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+    expect(registerMock).toHaveBeenCalledOnce()
+    expect(pushMock).toHaveBeenCalledWith('/email-verify')
   })
 
   it('does not flash the promo-code field before disabled settings finish loading', async () => {

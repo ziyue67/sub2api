@@ -49,7 +49,7 @@
               required
               autofocus
               autocomplete="email"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               class="input pl-11"
               :class="{ 'input-error': errors.email }"
               :placeholder="t('auth.emailPlaceholder')"
@@ -72,14 +72,14 @@
               :type="showPassword ? 'text' : 'password'"
               required
               autocomplete="new-password"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               class="input pl-11 pr-11"
               :class="{ 'input-error': errors.password }"
               :placeholder="t('auth.createPasswordPlaceholder')"
             />
             <button
               type="button"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               @click="showPassword = !showPassword"
               class="absolute inset-y-0 right-0 flex items-center pr-3.5 text-gray-400 transition-colors hover:text-gray-600 dark:hover:text-dark-300"
             >
@@ -107,14 +107,14 @@
               :type="showConfirmPassword ? 'text' : 'password'"
               required
               autocomplete="new-password"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               class="input pl-11 pr-11"
               :class="{ 'input-error': errors.confirmPassword }"
               :placeholder="t('auth.confirmRegisterPasswordPlaceholder')"
             />
             <button
               type="button"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               @click="showConfirmPassword = !showConfirmPassword"
               class="absolute inset-y-0 right-0 flex items-center pr-3.5 text-gray-400 transition-colors hover:text-gray-600 dark:hover:text-dark-300"
             >
@@ -137,7 +137,7 @@
               id="invitation_code"
               v-model="formData.invitation_code"
               type="text"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               class="input pl-11 pr-10"
               :class="{
                 'border-green-500 focus:border-green-500 focus:ring-green-500': invitationValidation.valid,
@@ -185,7 +185,7 @@
               id="affiliate_code"
               v-model="formData.aff_code"
               type="text"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               class="input pl-11"
               :placeholder="t('auth.invitationCodePlaceholder')"
             />
@@ -206,7 +206,7 @@
               id="promo_code"
               v-model="formData.promo_code"
               type="text"
-              :disabled="registrationActionDisabled"
+              :disabled="registrationInputDisabled"
               class="input pl-11 pr-10"
               :class="{
                 'border-green-500 focus:border-green-500 focus:ring-green-500': promoValidation.valid,
@@ -270,6 +270,13 @@
           @reject="rejectLoginAgreement"
           @open="showAgreementModal = true"
         />
+
+        <div v-if="settingsFailed" role="alert" class="text-sm text-red-600 dark:text-red-400">
+          {{ t('auth.registrationSettingsFailed') }}
+          <button type="button" class="ml-1 font-medium underline" @click="loadRegistrationSettings">
+            {{ t('common.retry') }}
+          </button>
+        </div>
 
         <!-- Submit Button -->
         <button
@@ -426,6 +433,8 @@ const appStore = useAppStore()
 
 const isLoading = ref<boolean>(false)
 const settingsLoaded = ref<boolean>(false)
+const settingsFailed = ref(false)
+let serverRequiresEmailVerification = false
 const errorMessage = ref<string>('')
 const showPassword = ref<boolean>(false)
 const showConfirmPassword = ref<boolean>(false)
@@ -551,8 +560,9 @@ const agreementGateActive = computed(
   () => loginAgreementEnabled.value && !agreementAccepted.value
 )
 
+const registrationInputDisabled = computed(() => isLoading.value || lotteryVisitLoading.value)
 const registrationActionDisabled = computed(
-  () => isLoading.value || !settingsLoaded.value || agreementGateActive.value || lotteryVisitLoading.value
+  () => registrationInputDisabled.value || !settingsLoaded.value || agreementGateActive.value
 )
 
 let affiliateCapturePromise: Promise<void> | null = null
@@ -583,12 +593,26 @@ function syncAffiliateReferralCode(): string {
 onMounted(async () => {
   syncAffiliateReferralCode()
   await captureLotteryInvitation()
+  await loadRegistrationSettings()
+})
 
+async function loadRegistrationSettings(): Promise<void> {
+  settingsLoaded.value = false
+  settingsFailed.value = false
   try {
     const settings = await getPublicSettings()
+    if (
+      typeof settings.registration_enabled !== 'boolean' ||
+      typeof settings.email_verify_enabled !== 'boolean' ||
+      typeof settings.invitation_code_enabled !== 'boolean' ||
+      typeof settings.login_agreement_enabled !== 'boolean' ||
+      (settings.login_agreement_enabled && !settings.login_agreement_documents?.some(doc => doc.title?.trim()))
+    ) {
+      throw new Error('Incomplete registration settings')
+    }
     useSceneRules = !!settings.captcha_scenes
     registrationEnabled.value = settings.registration_enabled
-    emailVerifyEnabled.value = settings.email_verify_enabled
+    emailVerifyEnabled.value = serverRequiresEmailVerification || settings.email_verify_enabled
     promoCodeEnabled.value = settings.promo_code_enabled
     invitationCodeEnabled.value = settings.invitation_code_enabled
     affiliateEnabled.value = settings.affiliate_enabled || settings.agent_reseller_enabled === true
@@ -615,7 +639,7 @@ onMounted(async () => {
     applyLoginAgreementSettings(settings)
 
     // Read promo code from URL parameter only if promo code is enabled
-    if (promoCodeEnabled.value) {
+    if (promoCodeEnabled.value && !formData.promo_code) {
       const promoParam = route.query.promo as string
       if (promoParam) {
         formData.promo_code = promoParam
@@ -623,15 +647,12 @@ onMounted(async () => {
         await validatePromoCodeDebounced(promoParam)
       }
     }
-    syncAffiliateReferralCode()
+    settingsLoaded.value = true
   } catch (error) {
     console.error('Failed to load public settings:', error)
-    loginAgreementEnabled.value = false
-    agreementAccepted.value = true
-  } finally {
-    settingsLoaded.value = true
+    settingsFailed.value = true
   }
-})
+}
 
 async function captureLotteryInvitation() {
   const code = route.query.lottery_invite
@@ -1044,6 +1065,8 @@ function validateForm(): boolean {
 // ==================== Form Handlers ====================
 
 async function handleRegister(): Promise<void> {
+  if (!settingsLoaded.value || !registrationEnabled.value || registrationInputDisabled.value) return
+
   // Clear previous error
   errorMessage.value = ''
 
@@ -1090,7 +1113,7 @@ async function handleRegister(): Promise<void> {
     }
   }
 
-  if (!(await acquireActionProof())) {
+  if (!(await acquireActionProof()) || registrationActionDisabled.value) {
     return
   }
 
@@ -1102,37 +1125,13 @@ async function handleRegister(): Promise<void> {
     if (affiliateCapturePromise) {
       await affiliateCapturePromise
     }
+    if (agreementGateActive.value) return
     const affCode = formData.aff_code.trim() || loadAffiliateReferralCode()
     if (affCode) {
       formData.aff_code = affCode
     }
 
-    // If email verification is enabled, redirect to verification page
-    if (emailVerifyEnabled.value) {
-      // Store registration data in sessionStorage
-      sessionStorage.setItem(
-        'register_data',
-        JSON.stringify({
-          email: formData.email,
-          pending_redirect: appRedirect.value,
-          password: formData.password,
-          turnstile_token:
-            turnstileEnabled.value || aliyunCaptchaEnabled.value ? turnstileToken.value : undefined,
-          tencent_captcha_ticket: tencentCaptchaEnabled.value ? tencentTicket.value : undefined,
-          tencent_captcha_randstr: tencentCaptchaEnabled.value ? tencentCaptchaRandstr.value : undefined,
-          promo_code: formData.promo_code || undefined,
-          invitation_code: formData.invitation_code || undefined,
-          ...(affCode ? { aff_code: affCode } : {})
-        })
-      )
-
-      // Navigate to email verification page
-      await router.push('/email-verify')
-      return
-    }
-
-    // Otherwise, directly register
-    await authStore.register({
+    const registration = {
       email: formData.email,
       password: formData.password,
       turnstile_token:
@@ -1142,7 +1141,32 @@ async function handleRegister(): Promise<void> {
       promo_code: formData.promo_code || undefined,
       invitation_code: formData.invitation_code || undefined,
       ...(affCode ? { aff_code: affCode } : {})
-    })
+    }
+    if (!emailVerifyEnabled.value) {
+      try {
+        await authStore.register(registration)
+      } catch (error) {
+        if (extractApiErrorCode(error) !== 'EMAIL_VERIFY_REQUIRED') throw error
+
+        // The registration response takes precedence over stale public settings, even after a retry.
+        serverRequiresEmailVerification = true
+        await loadRegistrationSettings()
+        if (!settingsLoaded.value || !registrationEnabled.value) return
+        if (captchaEnabled.value || agreementGateActive.value || !validateForm()) {
+          appStore.showWarning(t('auth.registrationRequirementsChanged'))
+          return
+        }
+        // The rejected request may already have consumed a one-time proof.
+        registration.turnstile_token = undefined
+        registration.tencent_captcha_ticket = undefined
+        registration.tencent_captcha_randstr = undefined
+      }
+    }
+    if (emailVerifyEnabled.value) {
+      sessionStorage.setItem('register_data', JSON.stringify({ ...registration, pending_redirect: appRedirect.value }))
+      await router.push('/email-verify')
+      return
+    }
     clearAffiliateReferralCode()
 
     // Show success toast

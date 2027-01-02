@@ -282,6 +282,8 @@ export default {
     dontHaveAccount: "Don't have an account?",
     alreadyHaveAccount: 'Already have an account?',
     registrationDisabled: 'Registration is currently disabled. Please contact the administrator.',
+    registrationSettingsFailed: 'Could not load registration settings. Retry before submitting.',
+    registrationRequirementsChanged: 'Registration requirements changed. Review the form to continue with email verification.',
     emailLabel: 'Email',
     emailPlaceholder: 'Enter your email',
     passwordLabel: 'Password',
